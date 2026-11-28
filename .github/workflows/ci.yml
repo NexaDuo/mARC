@@ -32,6 +32,8 @@ env:
   # (GH_TOKEN/GITHUB_TOKEN/COPILOT_GITHUB_TOKEN unset) — they only read/copy the
   # local marketplace directory, same no-auth-needed shape as `claude plugin
   # install`. No secret is required for this gate.
+  # scripts/test_harness_upgrade.py (#368) depends on this pin COPYING a local
+  # plugin into ~/.copilot/installed-plugins (1.0.114 loads it live instead).
   COPILOT_CLI_VERSION: "1.0.72"
 
 jobs:
@@ -1032,8 +1034,9 @@ jobs:
           node-version: "22"
 
       # The checkout is shallow and only holds the PR ref; the upgrade tests
-      # (#368) archive origin/main from it. Same credential-free fetch the
-      # Claude Code upgrade step uses.
+      # (#368) archive origin/main from it. actions/checkout persists the
+      # read-only GITHUB_TOKEN in .git/config and this fetch uses it (the
+      # same fetch the Claude Code upgrade step does); no extra secret.
       - name: Fetch origin/main for the upgrade-path tests
         run: git fetch --depth=1 origin main
 

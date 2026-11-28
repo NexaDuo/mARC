@@ -33,6 +33,12 @@ commands are version-driven and a real upgrade always bumps the version.
   stale-file      an old-build-only file survives the upgrade
   drop-component  a component is missing from the upgraded install
   inside-checkout the consumer dir is placed inside the checkout
+  extra-version   (codex) an extra version dir is left in the plugin cache
+
+Copilot dependency: the CI pin (COPILOT_CLI_VERSION, 1.0.72) COPIES a local
+plugin into $COPILOT_HOME/installed-plugins. Newer CLIs (1.0.114 observed)
+load a local plugin live from its source path and copy nothing, so this test
+reports a named failure if the copy is missing; revisit it when the pin moves.
 """
 from __future__ import annotations
 
@@ -46,7 +52,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from local_test_marketplace import prepare  # noqa: E402
 from test_installed_harness import base_env, sh  # noqa: E402
@@ -179,6 +185,12 @@ class Codex(Harness):
         listing = json.loads(self.run("codex", "plugin", "list", "--json").stdout)["installed"]
         check(any(p["pluginId"] == "marc@nexaduo" and p["enabled"] and p["installed"] for p in listing),
               f"{label}: plugin list shows marc@nexaduo installed and enabled")
+        want = read_version(self.src(build))
+        shown = [p.get("version") for p in listing if p["pluginId"] == "marc@nexaduo"]
+        check(shown == [want], f"{label}: plugin list shows version {want} (saw {shown})")
+        cache = os.path.dirname(self.installed)  # <CODEX_HOME>/plugins/cache/nexaduo/marc/<version>
+        versions = sorted(os.listdir(cache))
+        check(versions == [want], f"{label}: exactly one version dir in the plugin cache (saw {versions})")
         check(os.path.realpath(self.installed).startswith(os.path.realpath(self.ctx["CODEX_HOME"])),
               f"{label}: installed copy is under the temp CODEX_HOME")
         missing = [c for c in self.components(build) if not os.path.exists(os.path.join(self.installed, c))]
@@ -197,6 +209,10 @@ class Copilot(Harness):
     def install_build(self, build):
         self.run("copilot", "plugin", "marketplace", "add", self.market)
         self.run("copilot", "plugin", "install", "marc@nexaduo")
+        if not os.path.isdir(self.installed):
+            check(False, f"copilot CLI did not copy the plugin to {self.installed}; pin changed?")
+            print("\ncopilot: aborting (see the FAIL above)")
+            raise SystemExit(1)
 
     def upgrade(self, build):
         self.run("copilot", "plugin", "update", "marc@nexaduo")
@@ -243,6 +259,8 @@ def assert_content(h: Harness, build: str, label: str, absent: str | None = None
     got = digest(h.installed)
     bad = sorted(k for k, v in want.items() if got.get(k) != v)
     check(not bad, f"{label}: installed files equal the build's (differing: {bad[:5]})")
+    extra = sorted(k for k in got if k not in want)
+    check(not extra, f"{label}: installed copy has no file the build lacks (extra: {extra[:5]})")
     if absent:
         check(absent not in got, f"{label}: file only the old build had ({absent}) is gone")
 
@@ -251,13 +269,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("harness", choices=sorted(HARNESSES))
     ap.add_argument("--prev-ref", default="origin/main")
-    ap.add_argument("--seed-break", choices=("no-update", "no-bump", "stale-file", "drop-component", "inside-checkout"))
+    ap.add_argument("--seed-break", choices=("no-update", "no-bump", "stale-file", "drop-component", "inside-checkout", "extra-version"))
     args = ap.parse_args()
     seed = args.seed_break
 
     with tempfile.TemporaryDirectory(prefix=f"marc-{args.harness}-upgrade-") as tmp:
-        consumer = os.path.join(ROOT, ".marc-consumer-368") if seed == "inside-checkout" else os.path.join(tmp, "consumer")
-        os.makedirs(consumer, exist_ok=True)
+        if seed == "inside-checkout":
+            consumer = tempfile.mkdtemp(dir=ROOT, prefix=".marc-consumer-368-")  # new path, never reused
+        else:
+            consumer = os.path.join(tmp, "consumer")
+            os.makedirs(consumer)
         try:
             h = HARNESSES[args.harness](tmp, consumer)
             h.setup()
@@ -301,6 +322,8 @@ def main() -> int:
             if seed == "stale-file":
                 with open(os.path.join(h.installed, STALE), "w", encoding="utf-8") as f:
                     f.write("survivor\n")
+            if seed == "extra-version" and args.harness == "codex":
+                os.makedirs(os.path.join(os.path.dirname(h.installed), "9.9.9-extra"))
             if seed == "drop-component":
                 h.drop_component(pr)
 
