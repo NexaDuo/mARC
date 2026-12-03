@@ -141,6 +141,18 @@ When pressure rises, stop admitting lower-priority work within delegated scope;
 protect in-progress atomic operations and record the next eligible work. Unknown
 quota is unknown, not zero or unlimited. Recheck before resuming admission.
 
+<!-- rules:origin-required -->
+- **Balance quota across harnesses.** With more than one harness configured, each
+  periodic review lists every harness's quota (window, used fraction, reset, source)
+  via `python3 "{{ bundled_scripts_dir }}/harness_quota.py" --imbalance`. One harness
+  at or above its first containment band while another is below half its window is
+  an imbalance: before any pause or throttle, propose moving eligible work (read-only
+  analysis, cross-validation evidence, roles the consumer's routes allow) to the
+  harness with headroom. Security-review routing and owner-pinned routes change only
+  by owner decision. Record readings, proposal and decision. An unreadable or stale
+  quota is unknown, never idle. (origin: #485 · 2026-12-03)
+<!-- /rules:origin-required -->
+
 User summaries name the observed artifact and its stage. "Inventory recorded at
 <commit>; implementation pending" is accurate when only inventory exists.
 Owner requests include the impact, options, recommendation and exact action;

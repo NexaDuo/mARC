@@ -212,6 +212,11 @@ metrics with the prior record: quality/rework, throughput, tokens/cache, quota,
 CI waits and resource pressure. Apply only delegated adjustments; plan, cost or
 infrastructure authority outside that scope stays with the user.
 
+Quota in that comparison is per harness (use `harness_quota.py`, see the operating
+contract): name the busiest harness's consumers by category (writing, review,
+read-only analysis, validation) and put any rerouting proposal next to the capacity
+recommendation.
+
 <!-- rules:origin-required -->
 Include a capacity recommendation (add or pause a team) from the compared metrics;
 the user decides, and ownership changes follow the concurrency protocol.
