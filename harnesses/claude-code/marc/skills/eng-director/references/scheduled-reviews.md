@@ -1,0 +1,58 @@
+# Scheduled reviews
+
+Read before creating, changing or restoring a periodic review. The adapter is
+`scripts/director_schedule.py` (stdlib only; run `discover`, `plan`, `fire`,
+`observe`, `list`, `show`, `pause`, `resume-schedule`, `cancel`, `reconcile`).
+
+<!-- rules:origin-required -->
+- **Use only for a periodic review the user explicitly asked for, with
+  explicit limits** (expiry, attempts, runtime, scope). Installing the plugin
+  never installs or enables a schedule. Compatible with #69/#123/#156: no
+  unbounded loop, no timer-driven backlog reconciliation. Each run reviews only
+  the user's stated scope; claims, review gates and acceptance still apply.
+  (origin: #487 · 2026-12-03)
+- **Show, then write, then opt in.** `plan` prints the record and the OS entry
+  (cron, systemd timer or `schtasks`) that would call `fire`; `--write` saves
+  the record to a private `--state-dir` (never the plugin cache or repo). The
+  adapter never installs the OS entry; the user does, after approving it.
+  (origin: #487 · 2026-12-03)
+- **Exit 0, a PID or a created schedule is never proof.** `fire` records
+  `enqueued` at most. `received`, `review_started` and `completed` come only
+  from `observe`, reading the target transcript for the request ref. No
+  evidence leaves the state unchanged. Report monitoring as restored only after
+  an observed `completed` for the current ref. (origin: #487 · 2026-12-03)
+- **The message is coordination text only** (`[marc-review <ref>] ...`). It
+  never carries or answers a permission, model or approval request, and the
+  adapter never auto-approves. Never run `exec resume` against a live
+  conversation to work around a missing transport. (origin: #487 · 2026-12-03)
+<!-- /rules:origin-required -->
+
+## States
+
+`scheduled`, `send_attempted` (durable before the send), `enqueued` (send exited
+0), `received` (ref seen in a user message), `review_started` (later activity in
+that turn), `completed` (turn completed), `failed` (send exited non-zero;
+retried with the same ref only up to `max_attempts`, on a later `fire`),
+`ambiguous` (timeout or interrupted send; never blindly retried, only
+`observe` evidence or window expiry resolves it), `coalesced` (a request was
+already pending; nothing sent), `expired`, `target_changed` (the binding file no
+longer matches the planned harness, thread and owner; nothing sent, re-plan),
+`unsupported` (no external sender, e.g. Claude Code).
+
+One request is pending per schedule window. Late or missed runs, or a machine
+that was off, produce at most one pending request, never a catch-up burst.
+`pause` and `cancel` stop new fires; `cancel` also prints the OS entry to remove.
+A `--resume` warning with exit 0 is still only `enqueued`.
+
+## Backends and what is proven
+
+- Codex: `codex queue --thread <id> --message <text>` (`--resume` only when
+  `discover` lists it; versions differ, never assume). Observation reads the
+  rollout under `${CODEX_HOME:-~/.codex}/sessions` or `--transcript`.
+- Claude Code: no external sender; a native in-conversation scheduler is
+  `unknown` unless proven in the session. Use `unsupported` honestly.
+- OS clocks (cron, systemd timer, `schtasks`) are candidates: lines are printed,
+  none has been installed or run.
+- **Tested so far: hermetic fakes only** (fake `codex`, synthetic transcripts,
+  fake clock). Real Codex delivery to an idle or busy thread is unproven and
+  needs owner authorization (disposable thread, model calls, a daemon).
