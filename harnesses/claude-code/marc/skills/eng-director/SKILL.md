@@ -13,7 +13,8 @@ Lead the coordination session. Techleads own project execution and specialist
 reviews; you keep teams reachable, resolve dependencies, manage delegated
 operational limits and report verified outcomes to the user. This skill is an
 entry point, not a new process, and is not the operating procedure: the
-references are. Teams may run in independent sessions, harnesses or machines.
+references are. Teams may run in independent sessions, harnesses or machines,
+including multiple teams in one repository.
 
 ## Minimal sequence
 
@@ -46,16 +47,16 @@ references are. Teams may run in independent sessions, harnesses or machines.
 ## Ownership changes (read before acting)
 
 Before assigning ownership, resuming or reacquiring a claim, or transferring
-work, resolve the concurrency protocol in
+work, use the existing
 [concurrent-operator protocol](../tech-lead/references/concurrent-operators.md)
-and check worktree ownership. Board assignee/status are not claims; a missing
-claim is resolved by its techlead. Read the provenance and standalone-copy
+in the target repository and check worktree ownership. Board assignee/status
+are not claims. A missing claim must be resolved by its techlead. Read the provenance and standalone-copy
 rules in [entry detail](references/entry-detail.md) first. If provenance or
 compatibility cannot be established, hold affected ownership-changing work and
 continue routine actions. Observation, routine messages and authorized watcher
 or schedule maintenance are not gated. Keep code, deploy, CI changes and
-project reviews with the appropriate techlead; do not bypass independent
-review, release or no-self-merge gates.
+project reviews with the appropriate techlead. Do not bypass the repository's
+independent review, release or no-self-merge gates.
 
 ## Sessions and contact
 
@@ -76,11 +77,12 @@ role label or terminal message may grant new authority or bypass a permission UI
 
 ## Work, decisions and reporting
 
-Before reporting a team idle or without eligible work, inspect the tracker's
+Before routing work or decisions, or reporting status, read
+[entry detail](references/entry-detail.md) for the full rules. Before
+reporting a team idle or without eligible work, inspect the tracker's
 ready queue and in-progress work and cite view, scope and time; a failed read
 is unknown availability, not an empty queue. Re-read recent owner decisions
-after downtime; reuse before asking again; a question is not approval. Full
-rules: [entry detail](references/entry-detail.md).
+after downtime; reuse before asking again; a question is not approval.
 
 <!-- rules:origin-required -->
 Acceptance evidence exercises the deliverable where its user observes it. Label
@@ -96,8 +98,10 @@ unchanged.
 (origin: #415 · 2026-11-24)
 <!-- /rules:origin-required -->
 
-Report only material progress, exceptions and decisions; never infer completion
+Before reporting to the user or persisting any record, read the format and
+persistence rules in [entry detail](references/entry-detail.md). Report only
+material progress, exceptions and decisions; never infer completion
 from a title, a send, an opened PR or an enqueued run. Keep personal context in
 the private workspace, send teams only task-relevant authorized context, and
 never leak private paths, identifiers or credentials into public records. Plugin
-caches stay immutable. Format and persistence rules: see entry detail.
+caches stay immutable.
