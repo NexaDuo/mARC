@@ -12,9 +12,12 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent / "harness_quota.py"
 
 
-def rl(primary=None, secondary=None):
-    w = lambda u: None if u is None else {"used_percent": u, "window_minutes": 10080, "resets_at": 1796888296}
-    return {"limit_id": "codex", "primary": w(primary), "secondary": w(secondary)}
+RESET = int(time.time()) + 3 * 86400
+
+
+def rl(primary=None, secondary=None, resets=RESET, pwin=10080):
+    w = lambda u, m: None if u is None else {"used_percent": u, "window_minutes": m, "resets_at": resets}
+    return {"limit_id": "codex", "primary": w(primary, pwin), "secondary": w(secondary, 10080)}
 
 
 class QuotaTest(unittest.TestCase):
@@ -41,7 +44,13 @@ class QuotaTest(unittest.TestCase):
         r = subprocess.run([sys.executable, str(SCRIPT), "--codex-home", str(self.home), *args],
                            env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
+        return json.loads(r.stdout, parse_constant=lambda c: self.fail("non-standard JSON " + c))
+
+    def raw(self, obj, name="rollout-a.jsonl", **kw):
+        return self.rollout([json.dumps(obj)], name=name, **kw)
+
+    def codex_row(self, *args):
+        return self.rows(self.run_q("--harness", "codex", *args), "codex")[0]
 
     def rows(self, d, h):
         return [r for r in d["harnesses"] if r["harness"] == h]
@@ -51,7 +60,7 @@ class QuotaTest(unittest.TestCase):
         r = self.rows(self.run_q(), "codex")[0]
         self.assertEqual((r["status"], r["used_percent"], r["window"]), ("ok", 12.5, 10080))
         self.assertTrue(r["source"].endswith("rollout-a.jsonl"))
-        self.assertEqual(r["resets_at"], "2026-12-10T07:38:16Z")
+        self.assertEqual(r["resets_at"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(RESET)))
 
     def test_stale_is_unknown_with_reading(self):
         self.rollout([self.line(9, age_s=10 * 3600)], age_s=10 * 3600)
@@ -82,7 +91,7 @@ class QuotaTest(unittest.TestCase):
 
     def test_claude_statusline_json(self):
         f = self.tmp / "sl.json"
-        f.write_text(json.dumps({"rate_limits": {"five_hour": {"used_percentage": 40, "resets_at": 1796888296},
+        f.write_text(json.dumps({"rate_limits": {"five_hour": {"used_percentage": 40, "resets_at": RESET},
                                                    "seven_day": {"used_percentage": 85}}}))
         d = self.run_q("--harness", "claude", "--claude-statusline-json", str(f))
         got = {r["window"]: r["used_percent"] for r in d["harnesses"]}
@@ -123,6 +132,112 @@ class QuotaTest(unittest.TestCase):
                        "--claude-statusline-json", self.sl(60))
         self.assertEqual(d["imbalance"], "yes")
 
+    def test_issue_case_with_unknown_harnesses(self):
+        self.rollout([self.line(4)])
+        d = self.run_q("--imbalance", "--harness", "claude", "--harness", "codex", "--harness", "antigravity",
+                       "--harness", "copilot", "--claude-statusline-json", self.sl(85))
+        self.assertEqual(d["imbalance"], "yes")
+        self.assertEqual(d["unknown_harnesses"], ["antigravity", "copilot"])
+        self.assertEqual(d["detail"], {"claude": 85.0, "codex": 4.0})
+
+    def test_unknown_only_when_fewer_than_two_ok(self):
+        self.rollout([self.line(4)])
+        d = self.run_q("--imbalance", "--harness", "claude", "--harness", "codex")
+        self.assertEqual((d["imbalance"], d["unknown_harnesses"], d["detail"]), ("unknown", ["claude"], {"codex": 4.0}))
+        d = self.run_q("--imbalance", "--harness", "claude")
+        self.assertEqual((d["imbalance"], d["detail"]), ("unknown", {}))
+
+    def test_unknown_not_treated_as_cool(self):
+        d = self.imb(85, None)
+        self.assertEqual((d["imbalance"], d["unknown_harnesses"]), ("unknown", ["codex"]))
+
+    def test_band_below_cool_threshold_refused(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--imbalance", "--band", "30"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--band", r.stderr)
+
+    def test_newest_file_wins_across_nested_dirs(self):
+        self.rollout([self.line(70)], age_s=600, name="old.jsonl")
+        other = self.home / "sessions" / "2026" / "11" / "30"
+        other.mkdir(parents=True)
+        p = other / "new.jsonl"
+        p.write_text(self.line(11) + "\n")
+        self.assertEqual(self.codex_row()["used_percent"], 11.0)
+        old = time.time() - 7200
+        os.utime(p, (old, old))
+        self.assertEqual(self.codex_row()["used_percent"], 70.0)
+
+    def test_fallback_when_newest_lacks_rate_limits(self):
+        self.rollout([self.line(33)], age_s=600, name="older.jsonl")
+        self.rollout(['{"payload": {"type": "message"}}'], name="newest.jsonl")
+        r = self.codex_row()
+        self.assertEqual(r["used_percent"], 33.0)
+        self.assertTrue(r["source"].endswith("older.jsonl"))
+
+    def test_two_windows(self):
+        self.raw({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                  "payload": {"rate_limits": rl(20, 90, pwin=300)}})
+        d = self.run_q("--harness", "codex")
+        self.assertEqual({r["window"]: r["used_percent"] for r in d["harnesses"]}, {300: 20.0, 10080: 90.0})
+
+    def test_malformed_but_valid_json_never_crashes(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        bad = [
+            {"payload": [1], "rate_limits": 1},
+            {"payload": "rate_limits"},
+            {"payload": {"rate_limits": "x"}},
+            {"payload": {"rate_limits": {"primary": "x", "secondary": [1]}}},
+            {"timestamp": ts, "payload": {"rate_limits": {"primary": {"used_percent": 5, "resets_at": 1e20}}}},
+            {"timestamp": 1e300, "payload": {"rate_limits": rl(5)}},
+        ]
+        self.rollout([json.dumps(b) for b in bad] + ["[" * 100000, "NaN", '{"rate_limits": NaN}'])
+        r = self.codex_row()
+        self.assertEqual(r["status"], "unknown")
+        self.assertEqual(self.run_q("--imbalance")["imbalance"], "unknown")
+
+    def test_resets_at_milliseconds_treated_as_ms(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.raw({"timestamp": ts, "payload": {"rate_limits": rl(8, resets=RESET * 1000)}})
+        r = self.codex_row()
+        self.assertEqual((r["status"], r["resets_at"]), ("ok", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(RESET))))
+
+    def test_used_percent_range(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for bad in (-1, 100.5, 1e9, float("nan"), float("inf")):
+            self.raw({"timestamp": ts, "payload": {"rate_limits": rl(bad)}})
+            self.assertEqual(self.codex_row()["status"], "unknown", bad)
+        self.raw({"timestamp": ts, "payload": {"rate_limits": rl(100)}})
+        self.assertEqual(self.codex_row()["status"], "ok")
+
+    def test_future_timestamp_unknown(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        self.raw({"timestamp": ts, "payload": {"rate_limits": rl(2)}})
+        r = self.codex_row()
+        self.assertEqual((r["status"], r["reason"]), ("unknown", "future"))
+
+    def test_reset_window_unknown(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.raw({"timestamp": ts, "payload": {"rate_limits": rl(90, resets=int(time.time()) - 60)}})
+        r = self.codex_row()
+        self.assertEqual((r["status"], r["reason"]), ("unknown", "window_reset"))
+
+    def test_source_redacted(self):
+        self.rollout([self.line(1)])
+        r = self.codex_row()
+        self.assertEqual(r["source"], "$CODEX_HOME/sessions/2026/12/03/rollout-a.jsonl")
+        f = self.tmp / "sub" / "sl.json"
+        f.parent.mkdir()
+        f.write_text(json.dumps({"rate_limits": {"seven_day": {"used_percentage": 1}}}))
+        r = self.run_q("--harness", "claude", "--claude-statusline-json", str(f))["harnesses"][0]
+        self.assertEqual(r["source"], "~/sub/sl.json")
+        self.assertNotIn(str(self.tmp), json.dumps(r))
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, True))
+        (outside / "x.json").write_text("{}")
+        r = self.run_q("--harness", "claude", "--claude-statusline-json", str(outside / "x.json"))["harnesses"][0]
+        self.assertEqual(r["source"], "x.json")
+
     def test_read_only_and_text(self):
         self.rollout([self.line(2)])
         before = sorted(str(p) for p in self.tmp.rglob("*"))
@@ -131,6 +246,7 @@ class QuotaTest(unittest.TestCase):
                            env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0)
         self.assertIn("imbalance: unknown", r.stdout)
+        self.assertIn("unknown_harnesses: claude, antigravity, copilot", r.stdout)
         self.assertEqual(before, sorted(str(p) for p in self.tmp.rglob("*")))
 
 

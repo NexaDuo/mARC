@@ -11,6 +11,7 @@ config or route.
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 
@@ -19,20 +20,45 @@ WINDOW_KEYS = {"primary": None, "secondary": None, "five_hour": 300, "seven_day"
 MAX_FILES = 60  # newest rollout files to scan before giving up
 
 
+SKEW_S = 300  # tolerated clock skew for "observed in the future"
+MS_CUTOFF = 1e11  # epoch numbers above this are milliseconds (seconds stay < 1e11 until year 5138)
+
+
 def iso(ts):
-    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def parse_ts(v):
-    """epoch seconds or ISO string -> epoch float, else None."""
+    """epoch seconds (>1e11 read as milliseconds) or ISO string -> finite epoch seconds, else None."""
     try:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
-            return float(v)
-        if isinstance(v, str):
-            return dt.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        pass
-    return None
+            f = float(v)
+            if not math.isfinite(f):
+                return None
+            f = f / 1000.0 if abs(f) > MS_CUTOFF else f
+        elif isinstance(v, str):
+            f = dt.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+        else:
+            return None
+        return f if iso(f) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def redact(path, home):
+    """Render a path without the local home: $CODEX_HOME/..., ~/..., else the basename."""
+    ap = os.path.abspath(path)
+    for prefix, label in ((os.path.abspath(home), "$CODEX_HOME"), (os.path.expanduser("~"), "~")):
+        if ap == prefix or ap.startswith(prefix.rstrip(os.sep) + os.sep):
+            return label + ap[len(prefix.rstrip(os.sep)):]
+    return os.path.basename(ap)
+
+
+def num(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
 
 
 def windows_from(rl):
@@ -45,9 +71,10 @@ def windows_from(rl):
         if not isinstance(w, dict):
             continue
         used = w.get("used_percent", w.get("used_percentage"))
-        if isinstance(used, bool) or not isinstance(used, (int, float)):
+        if not num(used) or not 0 <= used <= 100:
             continue
         win = w.get("window_minutes", default_win)
+        win = int(win) if num(win) and win > 0 and win == int(win) else default_win
         out.append((win, float(used), parse_ts(w.get("resets_at"))))
     return out
 
@@ -56,15 +83,24 @@ def reading(harness, path, rl, observed, now, max_age_h):
     wins = windows_from(rl)
     if not wins:
         return [unknown(harness, "no usable rate_limits in reading", path)]
-    stale = observed is None or now - observed > max_age_h * 3600
     rows = []
     for win, used, resets in wins:
+        if observed is None:
+            why = "stale"
+        elif observed > now + SKEW_S:
+            why = "future"
+        elif resets is not None and resets <= now:
+            why = "window_reset"  # the window rolled over after this reading
+        elif now - observed > max_age_h * 3600:
+            why = "stale"
+        else:
+            why = None
         rows.append({
             "harness": harness, "window": win, "used_percent": used,
             "resets_at": iso(resets) if resets else None, "source": path,
             "observed_at": iso(observed) if observed else None,
-            "status": "unknown" if stale else "ok",
-            **({"reason": "stale"} if stale else {}),
+            "status": "unknown" if why else "ok",
+            **({"reason": why} if why else {}),
         })
     return rows
 
@@ -97,44 +133,50 @@ def codex_rows(home, now, max_age_h):
                         continue
                     try:
                         obj = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue  # malformed line: skip
-                    rl = (obj.get("payload") or {}).get("rate_limits") if isinstance(obj, dict) else None
+                    payload = obj.get("payload") if isinstance(obj, dict) else None
+                    rl = payload.get("rate_limits") if isinstance(payload, dict) else None
                     if windows_from(rl):
-                        found = (rl, parse_ts(obj.get("timestamp")) or mtime)
+                        # a present-but-unparseable timestamp is unknown, not silently the file mtime
+                        found = (rl, parse_ts(obj["timestamp"]) if "timestamp" in obj else mtime)
         except OSError:
             continue
         if found:
-            return reading("codex", p, found[0], found[1], now, max_age_h)
+            return reading("codex", redact(p, home), found[0], found[1], now, max_age_h)
     return [unknown("codex", "no rate_limits reading in recent sessions")]
 
 
-def file_rows(harness, path, now, max_age_h):
+def file_rows(harness, path, now, max_age_h, home):
+    src = redact(path, home)
     try:
         with open(path, encoding="utf-8") as fh:
             obj = json.load(fh)
         mtime = os.stat(path).st_mtime
-    except (OSError, ValueError) as e:
-        return [unknown(harness, f"unreadable source: {type(e).__name__}", path)]
+    except (OSError, ValueError, RecursionError) as e:
+        return [unknown(harness, f"unreadable source: {type(e).__name__}", src)]
     rl = obj.get("rate_limits") if isinstance(obj, dict) else None
-    return reading(harness, path, rl, mtime, now, max_age_h)
+    return reading(harness, src, rl, mtime, now, max_age_h)
 
 
 def imbalance(rows, band):
-    """('yes'|'no'|'unknown', detail). Harness level = max used across windows."""
+    """('yes'|'no'|'unknown', levels, unknown_harnesses). Level = max used across a harness's
+    windows. Only harnesses with all-ok rows are compared; the rest are listed, never idle."""
     per = {}
     for r in rows:
         per.setdefault(r["harness"], []).append(r)
-    if len(per) < 2:
-        return "unknown", "fewer than two harnesses compared"
-    level = {}
+    level, unk = {}, []
     for h, rs in per.items():
-        if any(r["status"] != "ok" for r in rs):
-            return "unknown", f"{h} reading unknown"
-        level[h] = max(r["used_percent"] for r in rs)
+        if all(r["status"] == "ok" for r in rs):
+            level[h] = max(r["used_percent"] for r in rs)
+        else:
+            unk.append(h)
+    if len(level) < 2:
+        return "unknown", level, unk
+    cool_below = 50  # --band is >= 50, so hot (>= band) and cool (< 50) never overlap
     hot = [h for h, v in level.items() if v >= band]
-    cool = [h for h, v in level.items() if v < 50]
-    return ("yes" if hot and cool else "no"), level
+    cool = [h for h, v in level.items() if v < cool_below]
+    return ("yes" if hot and cool else "no"), level, unk
 
 
 def main(argv=None):
@@ -148,6 +190,8 @@ def main(argv=None):
     ap.add_argument("--reading", action="append", default=[], metavar="HARNESS=FILE")
     ap.add_argument("--text", action="store_true")
     a = ap.parse_args(argv)
+    if not 50 <= a.band <= 100:
+        ap.error("--band must be within 50..100 (the cool threshold is 50)")
 
     now = dt.datetime.now(dt.timezone.utc).timestamp()
     files = {}
@@ -163,16 +207,17 @@ def main(argv=None):
     rows = []
     for h in a.harness or HARNESSES:
         if h in files:
-            rows += file_rows(h, files[h], now, a.max_age)
+            rows += file_rows(h, files[h], now, a.max_age, home)
         elif h == "codex":
             rows += codex_rows(home, now, a.max_age)
         else:
             rows.append(unknown(h, "no local reading"))
     result = {"harnesses": rows}
     if a.imbalance:
-        state, detail = imbalance(rows, a.band)
+        state, levels, unk = imbalance(rows, a.band)
         result["imbalance"] = state
-        result["detail"] = detail
+        result["detail"] = levels  # always a dict (empty when nothing comparable)
+        result["unknown_harnesses"] = unk
         result["band_percent"] = a.band
         result["proposal_scope"] = (
             "proposal only: read-only analysis, cross-validation evidence, roles the "
@@ -185,10 +230,11 @@ def main(argv=None):
                   f"src={r['source']}")
         if a.imbalance:
             print(f"imbalance: {result['imbalance']}")
+            print("unknown_harnesses: " + (", ".join(result["unknown_harnesses"]) or "none"))
             if result["imbalance"] == "yes":
                 print(result["proposal_scope"])
     else:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2, allow_nan=False))
     return 0
 
 
