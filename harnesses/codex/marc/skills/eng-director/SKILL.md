@@ -28,6 +28,7 @@ including multiple teams in one repository.
    [the operating contract](references/operating-contract.md) and
    [operations and recovery](references/operations.md). After context loss,
    reload them; memory of a previous workflow does not substitute.
+   Before changing a schedule, also read [scheduled reviews](references/scheduled-reviews.md).
 3. Establish target, existing mandate, inspected adapter, expected
    acknowledgment and stop condition before acting. Report a summary or a gap.
 4. Route work with the minimal work record (objective, acceptance evidence,
