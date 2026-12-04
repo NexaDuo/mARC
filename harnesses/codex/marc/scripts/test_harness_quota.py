@@ -249,6 +249,70 @@ class QuotaTest(unittest.TestCase):
         self.assertIn("unknown_harnesses: claude, antigravity, copilot", r.stdout)
         self.assertEqual(before, sorted(str(p) for p in self.tmp.rglob("*")))
 
+    def stamp(self):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def test_huge_integers_unknown_no_crash(self):
+        big = int("9" * 400)
+        for field in ("used_percent", "window_minutes", "resets_at"):
+            w = {"used_percent": 5, "window_minutes": 10080, "resets_at": RESET}
+            w[field] = big
+            self.raw({"timestamp": self.stamp(), "payload": {"rate_limits": {"primary": w}}})
+            r = self.codex_row("--imbalance")
+            if field == "window_minutes":
+                self.assertEqual(r["status"], "ok")
+            else:
+                self.assertEqual(r["status"], "unknown", field)
+        self.raw({"timestamp": big, "payload": {"rate_limits": rl(5)}})
+        self.assertEqual(self.codex_row()["status"], "unknown")
+
+    def test_bad_resets_at_unknown(self):
+        self.raw({"timestamp": self.stamp(), "payload": {"rate_limits": rl(5, resets="not-a-date")}})
+        r = self.codex_row()
+        self.assertEqual((r["status"], r["reason"]), ("unknown", "bad_resets_at"))
+
+    def test_redact_root_or_empty_home(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import harness_quota as hq
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(hq.redact("/etc/x/y.json", "/"), "y.json")
+        self.assertEqual(hq.redact("/etc/x/y.json", ""), "y.json")
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = "/"
+        try:
+            self.assertEqual(hq.redact("/etc/x/y.json", "/other"), "y.json")
+        finally:
+            os.environ["HOME"] = old if old is not None else ""
+
+    def test_imbalance_hot_with_non_ok_sibling_window(self):
+        f = self.tmp / "cl.json"
+        f.write_text(json.dumps({"rate_limits": {
+            "five_hour": {"used_percentage": 3, "resets_at": int(time.time()) - 60},
+            "seven_day": {"used_percentage": 85, "resets_at": RESET}}}))
+        self.raw({"timestamp": self.stamp(), "payload": {"rate_limits": rl(5)}})
+        d = self.run_q("--harness", "claude", "--harness", "codex", "--imbalance",
+                       "--claude-statusline-json", str(f))
+        self.assertEqual(d["imbalance"], "yes")
+        self.assertEqual(d["detail"]["claude"], 85.0)
+        # same shape but low ok window + non-ok sibling: not cool, listed unknown
+        f.write_text(json.dumps({"rate_limits": {
+            "five_hour": {"used_percentage": 3, "resets_at": int(time.time()) - 60},
+            "seven_day": {"used_percentage": 10, "resets_at": RESET}}}))
+        d = self.run_q("--harness", "claude", "--harness", "codex", "--imbalance",
+                       "--claude-statusline-json", str(f))
+        self.assertEqual(d["imbalance"], "unknown")
+        self.assertIn("claude", d["unknown_harnesses"])
+
+    def test_naive_timestamp_is_utc(self):
+        naive = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        self.raw({"timestamp": naive, "payload": {"rate_limits": rl(5)}})
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp), "TZ": "Pacific/Kiritimati"}
+        r = subprocess.run([sys.executable, str(SCRIPT), "--harness", "codex", "--codex-home", str(self.home)],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(r.stdout)["harnesses"][0]["status"], "ok", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

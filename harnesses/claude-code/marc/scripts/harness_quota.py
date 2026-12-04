@@ -40,7 +40,10 @@ def parse_ts(v):
                 return None
             f = f / 1000.0 if abs(f) > MS_CUTOFF else f
         elif isinstance(v, str):
-            f = dt.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+            d = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+            if d.tzinfo is None:  # naive timestamps are read as UTC, never the host's local zone
+                d = d.replace(tzinfo=dt.timezone.utc)
+            f = d.timestamp()
         else:
             return None
         return f if iso(f) else None
@@ -51,18 +54,27 @@ def parse_ts(v):
 def redact(path, home):
     """Render a path without the local home: $CODEX_HOME/..., ~/..., else the basename."""
     ap = os.path.abspath(path)
-    for prefix, label in ((os.path.abspath(home), "$CODEX_HOME"), (os.path.expanduser("~"), "~")):
+    for raw, label in ((home, "$CODEX_HOME"), (os.path.expanduser("~"), "~")):
+        if not raw:
+            continue
+        prefix = os.path.abspath(raw)
+        if not prefix.strip(os.sep):
+            continue  # "/" as a home would print the full path
         if ap == prefix or ap.startswith(prefix.rstrip(os.sep) + os.sep):
             return label + ap[len(prefix.rstrip(os.sep)):]
     return os.path.basename(ap)
 
 
 def num(v):
-    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return abs(v) < 2**53  # also keeps float()/isfinite() from raising OverflowError on huge ints
+    return isinstance(v, float) and math.isfinite(v)
 
 
 def windows_from(rl):
-    """Normalize a rate_limits object to [(window_minutes, used_percent, resets_at_epoch)]."""
+    """Normalize a rate_limits object to [(window_minutes, used_percent|None, resets_at_epoch|None, bad_resets)]."""
     out = []
     if not isinstance(rl, dict):
         return out
@@ -71,21 +83,27 @@ def windows_from(rl):
         if not isinstance(w, dict):
             continue
         used = w.get("used_percent", w.get("used_percentage"))
-        if not num(used) or not 0 <= used <= 100:
-            continue
         win = w.get("window_minutes", default_win)
         win = int(win) if num(win) and win > 0 and win == int(win) else default_win
-        out.append((win, float(used), parse_ts(w.get("resets_at"))))
+        resets = parse_ts(w.get("resets_at"))
+        bad_resets = w.get("resets_at") is not None and resets is None
+        if not num(used) or not 0 <= used <= 100:
+            used = None  # kept as an unknown window so it can never read as "cool"
+        out.append((win, None if used is None else float(used), resets, bad_resets))
     return out
 
 
 def reading(harness, path, rl, observed, now, max_age_h):
     wins = windows_from(rl)
-    if not wins:
+    if not any(w[1] is not None for w in wins):
         return [unknown(harness, "no usable rate_limits in reading", path)]
     rows = []
-    for win, used, resets in wins:
-        if observed is None:
+    for win, used, resets, bad_resets in wins:
+        if used is None:
+            why = "bad_used_percent"
+        elif bad_resets:
+            why = "bad_resets_at"
+        elif observed is None:
             why = "stale"
         elif observed > now + SKEW_S:
             why = "future"
@@ -137,7 +155,7 @@ def codex_rows(home, now, max_age_h):
                         continue  # malformed line: skip
                     payload = obj.get("payload") if isinstance(obj, dict) else None
                     rl = payload.get("rate_limits") if isinstance(payload, dict) else None
-                    if windows_from(rl):
+                    if any(w[1] is not None for w in windows_from(rl)):
                         # a present-but-unparseable timestamp is unknown, not silently the file mtime
                         found = (rl, parse_ts(obj["timestamp"]) if "timestamp" in obj else mtime)
         except OSError:
@@ -160,22 +178,27 @@ def file_rows(harness, path, now, max_age_h, home):
 
 
 def imbalance(rows, band):
-    """('yes'|'no'|'unknown', levels, unknown_harnesses). Level = max used across a harness's
-    windows. Only harnesses with all-ok rows are compared; the rest are listed, never idle."""
+    """('yes'|'no'|'unknown', levels, unknown_harnesses). Level = max used across ok windows.
+    HOT: any ok window >= band (a non-ok sibling window cannot cool it). COOL: all windows
+    ok and below 50. Anything else is listed as unknown, never idle."""
     per = {}
     for r in rows:
         per.setdefault(r["harness"], []).append(r)
-    level, unk = {}, []
+    cool_below = 50  # --band is >= 50, so hot (>= band) and cool (< 50) never overlap
+    level, unk, hot, cool = {}, [], [], []
     for h, rs in per.items():
-        if all(r["status"] == "ok" for r in rs):
-            level[h] = max(r["used_percent"] for r in rs)
+        ok = [r["used_percent"] for r in rs if r["status"] == "ok"]
+        if ok and max(ok) >= band:
+            level[h] = max(ok)
+            hot.append(h)
+        elif ok and len(ok) == len(rs):
+            level[h] = max(ok)  # all ok, below band: comparable; cool only under the cool threshold
+            if max(ok) < cool_below:
+                cool.append(h)
         else:
             unk.append(h)
     if len(level) < 2:
         return "unknown", level, unk
-    cool_below = 50  # --band is >= 50, so hot (>= band) and cool (< 50) never overlap
-    hot = [h for h, v in level.items() if v >= band]
-    cool = [h for h, v in level.items() if v < cool_below]
     return ("yes" if hot and cool else "no"), level, unk
 
 
