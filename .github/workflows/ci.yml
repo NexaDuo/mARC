@@ -109,6 +109,9 @@ jobs:
       - name: Version parity (VERSION vs every stamped copy)
         run: python3 scripts/bump_version.py --check
 
+      - name: Skill prompt size gate, Codex 8,000 B injection cap (#486)
+        run: python3 scripts/test_skill_prompt_size.py
+
       - name: Doc link check (README, docs/*.md, landing-page and llms.txt repo links)
         run: python3 scripts/check_doc_links.py && python3 scripts/test_check_doc_links.py
 
