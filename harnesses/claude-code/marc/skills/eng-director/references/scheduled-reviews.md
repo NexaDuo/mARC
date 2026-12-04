@@ -13,8 +13,9 @@ Read before creating, changing or restoring a periodic review. The adapter is
   (origin: #487 · 2026-12-03)
 - **Show, then write, then opt in.** `plan` prints the record and the OS entry
   (cron, systemd timer or `schtasks`) that would call `fire`; `--write` saves
-  the record to a private `--state-dir` (0700/0600, symlinks refused; never the
-  plugin tree or `~/.claude/plugins`). The
+  the record to a private `--state-dir` (0700/0600, symlinks refused; an existing
+  dir must be yours and not group/world-writable; never a plugin root or
+  `~/.claude/plugins`). The
   adapter never installs the OS entry; the user does, after approving it.
   (origin: #487 · 2026-12-03)
 - **Exit 0, a PID or a created schedule is never proof.** `fire` records
@@ -29,53 +30,51 @@ Read before creating, changing or restoring a periodic review. The adapter is
 <!-- /rules:origin-required -->
 
 - **The plan is hashed.** `plan --write` stores a sha256 of the exact message
-  template (prompt, scope title, thread, server, flags). `fire` recomputes it and
-  refuses with `plan_changed` on any mismatch or invalid field. Prompts are one
-  printable line, at most 500 chars, never containing the `[marc-review` marker.
-  Bounds: window 60..604800 s, attempts 1..5, runtime 10..600 s.
+  template (prompt, scope title, thread, server, owner, flags) plus `expires_at`
+  and every bound. `fire` recomputes it and refuses with `plan_changed` on any
+  mismatch or invalid field. Prompts are one printable line, at most 500 chars,
+  never containing the `[marc-review` marker. Bounds: window 60..604800 s,
+  `stale_after_windows` (K) 1..5, runtime 10..600 s.
   (origin: #487 · 2026-12-03)
 
 ## States
 
-`scheduled`, `send_attempted` (durable before the send), `enqueued` (send exited
-0), `received` (ref seen in a user message), `review_started` (later activity in
-that turn), `completed` (turn completed), `failed` (send exited non-zero;
-retried with the same ref only up to `max_attempts`, on a later `fire`),
-`ambiguous` (timeout or interrupted send; never blindly retried),
-`blocked_authorization` (send output mentioned approval/auth; never
-auto-approved), `coalesced` (a request was already pending; nothing sent),
-`expired` (never sent, or owner-resolved), `target_missing` (no rollout file for
-the thread under `CODEX_HOME`; nothing sent), `plan_changed`, `target_changed` (the binding file no
-longer matches the planned harness, thread and owner; nothing sent, re-plan),
-`unsupported` (no external sender, e.g. Claude Code).
+Each ref gets exactly one exec; a missed delivery is accepted, a duplicate is not.
+`fire` sends only when the schedule is `active` and no ref is outstanding. Absence
+from the transcript never proves a send did not happen (it can sit in the Codex
+queue), so there is no same-ref retry.
 
-Outstanding requests (`enqueued`, `received`, `review_started`, `ambiguous`,
-`blocked_authorization`) never expire by the clock: a window ending does not
-withdraw the item from the Codex queue, so further fires coalesce until
-`observe` records evidence or the owner runs `cancel-request --ref <ref>` /
-`reconcile --resolve <ref>`. A resolved ref stays observable: later evidence
-marks it `late_delivered`. Late or missed runs, or a machine that was off,
-produce at most one outstanding request, never a catch-up burst. A failed send
-is retried with the same ref only inside the window; later it is a new request.
-`pause` and `cancel` stop new fires; `cancel` also prints the OS entry to remove.
-A `--resume` warning with exit 0 is still only `enqueued`.
+| Class | States | Blocks `fire` | `observe` |
+|---|---|---|---|
+| never sent | `target_changed`, `unsupported`, `target_missing`, `plan_changed`, `not_sent` (codex absent or spawn error; a leftover `scheduled`) | no, next fire uses a fresh ref | ignored |
+| outstanding | `enqueued` (exit 0), `unconfirmed` (any non-zero exit, timeout, connection, auth/approval text, a leftover `send_attempted`; the reason is kept in the note), `received`, `review_started` | yes | advances only `enqueued/unconfirmed` > `received` > `review_started` > `completed` |
+| final | `completed`, `resolved` (owner `cancel-request --ref` / `reconcile --resolve`, outstanding only), `stale_unconfirmed` (outstanding more than K windows after the send) | no | adds `late_received` / `late_completed` only, never changes the state |
+
+Two consecutive refs going `stale_unconfirmed` with no evidence set the schedule
+to `stalled` (no send; shown by `list`/`reconcile`). Late evidence on either ref,
+or the owner's `resume-schedule`, clears it; `expires_at` caps it anyway. Late
+runs or a machine that was off produce at most one outstanding ref, never a
+catch-up burst. `pause` and `cancel` stop new fires; `cancel` also prints the OS
+entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
 
 ## Backends and what is proven
 
 - Codex: `codex queue --thread <id> --message <text>` (`--resume` only when the
-  plan opted in AND `discover` lists it; `--remote <server>` only when the
-  binding names a non-local server, the plan recorded the same one and the help
-  lists the flag, otherwise `unsupported`; versions differ, never assume).
-  Binding `server` defaults to `local` and must equal the plan. Observation reads the
-  rollout under `${CODEX_HOME:-~/.codex}/sessions` or `--transcript`.
+  plan opted in AND `discover` lists it; versions differ, never assume). The
+  thread must be the conversation UUID, matched exactly against the rollout file
+  name under `${CODEX_HOME:-~/.codex}/sessions` (or `--transcript`). Local server
+  only: `plan` refuses any other `--server`. Remote is a candidate, not supported:
+  a remote thread leaves no local transcript, so nothing could ever be observed.
 - Claude Code: no external sender; a native in-conversation scheduler is
   `unknown` unless proven in the session. Use `unsupported` honestly.
 - OS clocks (cron, systemd timer, `schtasks`) are candidates: lines are printed
   (print only), none has been installed or run. POSIX lines use shell quoting
   and the `--timezone` (`CRON_TZ`, systemd `OnCalendar` suffix); the Windows line
-  uses `list2cmdline` quoting, is untested, and runs in local time.
-- **Candidates only (no live server here).** `blocked_authorization` and
-  `failed`/`connection` come from text matches on the send output; a thread
+  uses `list2cmdline` quoting, is untested, and runs in local time. `CRON_TZ=`
+  changes the zone of every later line in that crontab and is ignored by some
+  crons (Debian/Ubuntu); check your cron before relying on it.
+- **Candidates only (no live server here).** The auth and connection notes
+  come from text matches on the send output; a thread
   whose turn waits on approval after delivery looks like a stuck
   `review_started` and is not detected. `target_missing` means no rollout file,
   which can also be an unflushed or relocated session (fail closed).

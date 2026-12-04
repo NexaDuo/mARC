@@ -8,17 +8,20 @@ coordination message and records `enqueued` at most. Delivery, start and
 completion are advanced only by `observe`, from transcript evidence carrying the
 request ref. Exit 0 from a send, a PID or a created schedule is never proof.
 
-States: scheduled > send_attempted > enqueued > received > review_started >
-completed | failed | expired | ambiguous | coalesced | target_changed | unsupported.
+Each ref is exec'd at most once (a missed delivery is accepted, a duplicate is not).
+Request states: never sent (terminal, non-blocking): target_changed, unsupported,
+target_missing, plan_changed, not_sent. Outstanding (block new sends): enqueued,
+unconfirmed, received, review_started. Final (non-blocking, `observe` only adds
+late_received / late_completed annotations): completed, resolved (owner),
+stale_unconfirmed (outstanding for more than stale_after_windows windows).
+Two consecutive stale refs with no evidence set the schedule to `stalled`.
 
-State lives in `--state-dir` (no default; refused inside the plugin tree or the
-~/.claude/plugins cache; dirs 0700, files 0600, symlinks refused). Stored: the
-plan (prompt, scope, binding, sha256 of the message template), refs and states.
-Never stored or printed: transcripts, secrets. `fire` re-checks the template
-hash and refuses (`plan_changed`) on mismatch. Outstanding requests (enqueued,
-received, review_started, ambiguous, blocked_authorization) never expire on
-their own: they block new sends until `observe` or an explicit owner
-`cancel-request` / `reconcile --resolve`. Test hook: `--now ISO` / MARC_SCHEDULE_NOW.
+State lives in `--state-dir` (no default; refused inside a plugin root or the
+~/.claude/plugins cache; an existing dir must be owned by us and not group/world
+writable; dirs 0700, files 0600, symlinks refused). Stored: the plan (prompt,
+scope, binding, sha256 of the message template and every bound), refs and states.
+Never stored or printed: transcripts, secrets. `fire` re-checks the hash and
+refuses (`plan_changed`) on mismatch. Test hook: `--now ISO` / MARC_SCHEDULE_NOW.
 """
 import argparse
 import hashlib
@@ -37,18 +40,19 @@ import director_contact_probe as probe  # noqa: E402  (read-only helpers, reused
 
 SCRIPT = os.path.abspath(__file__)
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-THREAD_RE = re.compile(r"^(?!-)(?!\.+$)[A-Za-z0-9._-]{1,128}$")
-SERVER_RE = re.compile(r"^(?!-)[A-Za-z0-9._:/@-]{1,200}$")
-SPEC_RE = {"cron": re.compile(r"^[A-Za-z0-9*/,@ -]{1,100}$"),
-           "systemd": re.compile(r"^[A-Za-z0-9*/,:.~ -]{1,100}$"),
-           "schtasks": re.compile(r"^[A-Za-z0-9/:_ -]{1,100}$")}
-REF_RE = re.compile(r"^r-[0-9a-f]{12}$")
-PENDING_TERMINAL = {"completed", "failed", "expired", "coalesced", "target_changed", "unsupported",
-                    "plan_changed", "target_missing"}
-OBSERVABLE = ("enqueued", "received", "review_started", "ambiguous", "blocked_authorization")
-SENT_EVIDENCE = ("send_attempted", "enqueued", "ambiguous")
-ORDER = ["send_attempted", "enqueued", "received", "review_started", "completed"]
+# every pattern is used with fullmatch (a `$` anchor would accept a trailing newline)
+ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+THREAD_RE = re.compile(r"(?!-)(?!\.+\Z)[A-Za-z0-9._-]{1,128}")
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+ROLLOUT_RE = re.compile(r"rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(" + UUID_RE.pattern + ")")
+SPEC_RE = {"cron": re.compile(r"[A-Za-z0-9*/,@ -]{1,100}"),
+           "systemd": re.compile(r"[A-Za-z0-9*/,:.~ -]{1,100}"),
+           "schtasks": re.compile(r"[A-Za-z0-9/:_ -]{1,100}")}
+REF_RE = re.compile(r"r-[0-9a-f]{12}")
+NEVER_SENT = {"target_changed", "unsupported", "target_missing", "plan_changed", "not_sent"}
+OUTSTANDING = {"enqueued", "unconfirmed", "received", "review_started"}
+FINAL = {"completed", "resolved", "stale_unconfirmed"}
+RANK = {"enqueued": 0, "unconfirmed": 0, "received": 1, "review_started": 2, "completed": 3}
 MAX_PROMPT = 500
 KEEP_REQUESTS = 50
 
@@ -79,9 +83,14 @@ def out(obj):
 
 
 def check_sid(sid):
-    if not isinstance(sid, str) or not ID_RE.match(sid):
+    if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
         raise Refused(f"bad schedule id {sid!r}")
     return sid
+
+
+def is_plugin_root(d):
+    """Only a real plugin root (has a manifest), not any dir that holds a scripts/ copy."""
+    return any(os.path.exists(os.path.join(d, m)) for m in (".claude-plugin", "plugin.json", "compile.json"))
 
 
 def state_dir(args, create=False):
@@ -90,11 +99,17 @@ def state_dir(args, create=False):
     p = Path(args.state_dir).expanduser()
     real = os.path.realpath(p)
     plugin_cache = os.path.realpath(os.path.expanduser("~/.claude/plugins"))
-    for bad in (PLUGIN_ROOT, plugin_cache):
+    bads = [plugin_cache] + ([PLUGIN_ROOT] if is_plugin_root(PLUGIN_ROOT) else [])
+    for bad in bads:
         if real == bad or real.startswith(bad + os.sep):
             raise Refused("state dir must be a private workspace, not the plugin tree/cache")
     if p.is_symlink() or (p / "schedules").is_symlink():
         raise Refused("state dir or schedules dir is a symlink")
+    for d in (p, p / "schedules"):
+        if d.exists():
+            st = d.stat()
+            if (hasattr(os, "getuid") and st.st_uid != os.getuid()) or st.st_mode & 0o022:
+                raise Refused(f"state dir {d.name!r} must be owned by you and not group/world-writable")
     if create:
         p.mkdir(mode=0o700, parents=True, exist_ok=True)
         (p / "schedules").mkdir(mode=0o700, exist_ok=True)
@@ -182,7 +197,25 @@ def set_state(req, state, t, note=None):
 
 
 def is_pending(req):
-    return req["state"] not in PENDING_TERMINAL
+    return req["state"] in OUTSTANDING
+
+
+def stale_after(rec):
+    return rec["stale_after_windows"] * rec["window_seconds"]
+
+
+def trailing_stale(rec):
+    """Consecutive most-recent sent refs that went stale with no evidence (computed, not stored)."""
+    n = 0
+    for r in reversed(rec["requests"]):
+        if r["state"] in NEVER_SENT:
+            continue
+        if r["state"] == "stale_unconfirmed" and not (
+                r.get("late_received") or r.get("late_completed") or r.get("owner_ack")):
+            n += 1
+        else:
+            break
+    return n
 
 
 # ---------------------------------------------------------------- discover
@@ -213,7 +246,7 @@ def discover():
 def backend_lines(sid, spec, backend, tz, sd, binding_path):
     """Printed only, never executed. POSIX quoting via shlex; the Windows line uses
     list2cmdline plus escaped quotes (best effort, untested here)."""
-    if not SPEC_RE[backend].match(spec or ""):
+    if not SPEC_RE[backend].fullmatch(spec or ""):
         raise Refused(f"backend spec has characters not allowed for {backend}")
     argv = ["python3", SCRIPT, "fire", "--schedule", sid, "--state-dir", str(sd), "--binding", binding_path]
     if backend == "cron":
@@ -240,11 +273,11 @@ def check_text(name, s, cap):
         raise Refused(f"{name} must not contain the [marc-review marker")
 
 
-def check_bounds(window, attempts, runtime):
+def check_bounds(window, stale, runtime):
     if not (isinstance(window, int) and 60 <= window <= 7 * 86400):
         raise Refused("window_seconds must be 60..604800")
-    if not (isinstance(attempts, int) and 1 <= attempts <= 5):
-        raise Refused("max_attempts must be 1..5")
+    if not (isinstance(stale, int) and 1 <= stale <= 5):
+        raise Refused("stale_after_windows must be 1..5")
     if not (isinstance(runtime, int) and 10 <= runtime <= 600):
         raise Refused("max_runtime must be 10..600")
 
@@ -252,8 +285,10 @@ def check_bounds(window, attempts, runtime):
 def template_hash(rec):
     b = rec["binding"]
     payload = json.dumps({"msg": build_message(rec, "<ref>"), "thread": b["thread_id"],
-                          "server": b["server"], "harness": b["harness"],
-                          "resume": bool(rec.get("resume"))}, sort_keys=True)
+                          "server": b["server"], "harness": b["harness"], "owner": b.get("owner"),
+                          "resume": bool(rec.get("resume")), "expires_at": rec.get("expires_at"),
+                          "window": rec.get("window_seconds"), "stale": rec.get("stale_after_windows"),
+                          "runtime": rec.get("max_runtime")}, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -261,13 +296,14 @@ def validate_rec(rec):
     """Plan-time and fire-time content checks (state files are re-validated, not trusted)."""
     check_sid(rec.get("id"))
     b = rec["binding"]
-    if not THREAD_RE.match(str(b.get("thread_id"))):
-        raise Refused("bad thread id")
-    if not SERVER_RE.match(str(b.get("server"))):
-        raise Refused("bad server")
+    pat = UUID_RE if b.get("harness") == "codex" else THREAD_RE
+    if not pat.fullmatch(str(b.get("thread_id"))):
+        raise Refused("bad thread id (codex needs the conversation UUID)")
+    if b.get("server") != "local":
+        raise Refused("only the local server is supported (remote has no local transcript evidence)")
     check_text("prompt", rec.get("prompt"), MAX_PROMPT)
     check_text("scope title", title_of(rec.get("scope") or ""), 80)
-    check_bounds(rec.get("window_seconds"), rec.get("max_attempts"), rec.get("max_runtime"))
+    check_bounds(rec.get("window_seconds"), rec.get("stale_after_windows"), rec.get("max_runtime"))
 
 
 def cmd_plan(args):
@@ -295,7 +331,7 @@ def cmd_plan(args):
                     "server": args.server},
         "resume": bool(args.resume_flag),
         "scope": args.scope, "prompt": args.prompt, "timezone": args.timezone,
-        "cadence": args.cadence, "expires_at": iso(exp), "max_attempts": args.max_attempts,
+        "cadence": args.cadence, "expires_at": iso(exp), "stale_after_windows": args.stale_after_windows,
         "max_runtime": args.max_runtime, "window_seconds": args.window_seconds,
         "budget_note": args.budget_note or "one short send per window; no LLM loop; no backlog sweep",
         "cancel_procedure": f"director_schedule.py cancel --schedule {sid} --state-dir <dir>; then: {lines['remove']}",
@@ -332,62 +368,87 @@ CONN_HINTS = ("connection refused", "connection reset", "could not connect", "fa
               "network is unreachable", "no route to host", "connection closed", "econnrefused")
 
 
-def send_codex(rec, ref, resume, remote_ok):
+def send_codex(rec, ref, resume):
+    """One exec per ref. Only a spawn failure proves nothing was sent (`not_sent`);
+    anything after the spawn that is not a clean exit 0 is `unconfirmed`."""
     path = probe.find_binary("codex")
     if not path:
-        return "failed", "codex_not_on_path"
+        return "not_sent", "codex_not_on_path"
     b = rec["binding"]
     cmd = [path, "queue", "--thread", b["thread_id"], "--message", build_message(rec, ref)]
-    if b["server"] != "local" and remote_ok:  # only a plan-recorded, binding-confirmed server
-        cmd += ["--remote", b["server"]]
     if resume:
         cmd.append("--resume")
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=rec["max_runtime"], check=False)
-    except subprocess.TimeoutExpired:
-        return "ambiguous", "send_timeout"
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
     except OSError as e:
-        return "failed", type(e).__name__
-    blob = ((r.stdout or "") + "\n" + (r.stderr or "")).lower()
+        return "not_sent", type(e).__name__
+    try:
+        so, se = proc.communicate(timeout=rec["max_runtime"])
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return "unconfirmed", "send_timeout"
+    except OSError as e:
+        return "unconfirmed", type(e).__name__
+    blob = ((so or "") + "\n" + (se or "")).lower()
     if any(h in blob for h in AUTH_HINTS):
-        return "blocked_authorization", "approval_or_auth_required_never_auto_approved"
-    if r.returncode != 0:
+        return "unconfirmed", "blocked_authorization:approval_or_auth_required_never_auto_approved"
+    if proc.returncode != 0:
         if any(h in blob for h in CONN_HINTS):
-            return "failed", "connection"
-        return "failed", f"exit_{r.returncode}"
+            return "unconfirmed", "connection"
+        return "unconfirmed", f"exit_{proc.returncode}"
     note = "exit0_enqueue_only"
-    if "resume" in (r.stderr or "").lower():
+    if "resume" in (se or "").lower():
         note += ";resume_warning"
     return "enqueued", note  # stdout is never trusted as delivery evidence
 
 
-def expire_stale(rec, t):
-    """Only never-sent requests age out. A request that may sit in the Codex queue
-    (enqueued/received/review_started/ambiguous/blocked_authorization) stays
-    outstanding and blocks new sends until observe or an owner resolve."""
+def age_requests(rec, t):
+    """Leftover transient states resolve toward the safe side; outstanding refs older
+    than stale_after_windows windows go stale (final); two stale in a row stall."""
     changed = False
     for req in rec["requests"]:
-        if req["state"] == "send_attempted":
-            set_state(req, "ambiguous", t, "interrupted_send")
+        if req["state"] == "scheduled":
+            set_state(req, "not_sent", t, "interrupted_before_send")
             changed = True
-        elif req["state"] == "scheduled":
-            if (t - parse_ts(req["created_at"])).total_seconds() >= rec["window_seconds"]:
-                set_state(req, "expired", t, "never_sent")
-                changed = True
-    if t >= parse_ts(rec["expires_at"]) and rec["status"] in ("active", "paused"):
+        elif req["state"] == "send_attempted":
+            set_state(req, "unconfirmed", t, "interrupted_send")
+            changed = True
+        if req["state"] in OUTSTANDING and \
+                (t - parse_ts(req.get("attempt_at", req["created_at"]))).total_seconds() > stale_after(rec):
+            set_state(req, "stale_unconfirmed", t, "no_evidence_after_stale_windows")
+            changed = True
+    if t >= parse_ts(rec["expires_at"]) and rec["status"] in ("active", "paused", "stalled"):
         rec["status"] = "expired"
+        changed = True
+    if rec["status"] == "active" and trailing_stale(rec) >= 2:
+        rec["status"] = "stalled"
+        rec.setdefault("status_log", []).append({"at": iso(t), "status": "stalled"})
         changed = True
     return changed
 
 
 def new_request(rec, t):
     ref = "r-" + uuid.uuid4().hex[:12]
-    req = {"ref": ref, "created_at": iso(t), "attempts": 0, "attempt_at": iso(t), "history": []}
+    req = {"ref": ref, "created_at": iso(t), "attempt_at": iso(t), "history": []}
     set_state(req, "scheduled", t)
     rec["requests"].append(req)
-    del rec["requests"][:-KEEP_REQUESTS]
+    while len(rec["requests"]) > KEEP_REQUESTS:  # drop never-sent first, never an outstanding ref
+        i = next((k for k, r in enumerate(rec["requests"][:-1]) if r["state"] in NEVER_SENT), None)
+        if i is None:
+            i = next((k for k, r in enumerate(rec["requests"][:-1]) if r["state"] in ("completed", "resolved")), None)
+        if i is None:
+            break
+        del rec["requests"][i]
     return req
+
+
+def never_sent(sd, rec, req, t, state, note):
+    set_state(req, state, t, note)
+    save(sd, rec)
+    out({"result": state, "ref": req["ref"], "sent": False})
+    return 1
 
 
 def cmd_fire(args):
@@ -397,12 +458,12 @@ def cmd_fire(args):
     with Lock(sd, args.schedule):
         rec = load(sd, args.schedule)
         t = now_utc(args)
-        if expire_stale(rec, t):
+        if age_requests(rec, t):
             save(sd, rec)
         if rec["status"] != "active":
             out({"result": "refused", "reason": rec["status"], "schedule": rec["id"]})
             return 3
-        pend = [r for r in rec["requests"] if is_pending(r) or r["state"] == "blocked_authorization"]
+        pend = [r for r in rec["requests"] if is_pending(r)]
         if pend:
             c = {"ref": pend[-1]["ref"], "at": iso(t)}
             rec.setdefault("coalesced", []).append(c)
@@ -418,10 +479,7 @@ def cmd_fire(args):
         except (Refused, KeyError, TypeError, AttributeError) as e:
             out({"result": "plan_changed", "sent": False, "reason": str(e)[:80], "hint": "re-plan and re-approve"})
             return 1
-        last = rec["requests"][-1] if rec["requests"] else None
-        retry = bool(last and last["state"] == "failed" and last["attempts"] < rec["max_attempts"]
-                     and (t - parse_ts(last["created_at"])).total_seconds() < rec["window_seconds"])
-        req = last if retry else new_request(rec, t)
+        req = new_request(rec, t)
         # target (harness, thread, owner, server) must still be what the schedule was planned for
         b = rec["binding"]
         try:
@@ -431,36 +489,19 @@ def cmd_fire(args):
         except (OSError, ValueError, AttributeError):
             same = False
         if not same:
-            set_state(req, "target_changed", t, "binding_mismatch")
-            save(sd, rec)
-            out({"result": "target_changed", "ref": req["ref"], "sent": False})
-            return 1
+            return never_sent(sd, rec, req, t, "target_changed", "binding_mismatch")
         if b["harness"] != "codex":
-            set_state(req, "unsupported", t, "no_external_sender")
-            save(sd, rec)
-            out({"result": "unsupported", "ref": req["ref"], "sent": False})
-            return 1
+            return never_sent(sd, rec, req, t, "unsupported", "no_external_sender")
         if not find_rollout(b["thread_id"]):
-            set_state(req, "target_missing", t, "no_rollout_for_thread")
-            save(sd, rec)
-            out({"result": "target_missing", "ref": req["ref"], "sent": False})
-            return 1
-        resume, remote_ok = False, False
+            return never_sent(sd, rec, req, t, "target_missing", "no_rollout_for_thread")
+        resume = False
         cpath = probe.find_binary("codex")
         if cpath:
-            h = probe.cli_help(cpath, "queue") or ""
-            resume = bool(rec.get("resume")) and "--resume" in h
-            remote_ok = "--remote" in h
-        if b["server"] != "local" and not remote_ok:
-            set_state(req, "unsupported", t, "remote_flag_not_listed")
-            save(sd, rec)
-            out({"result": "unsupported", "ref": req["ref"], "sent": False})
-            return 1
-        req["attempts"] += 1
+            resume = bool(rec.get("resume")) and "--resume" in (probe.cli_help(cpath, "queue") or "")
         req["attempt_at"] = iso(t)
-        set_state(req, "send_attempted", t, f"attempt_{req['attempts']}")
-        save(sd, rec)  # durable before the send: a crash leaves send_attempted, never silence
-        state, note = send_codex(rec, req["ref"], resume, remote_ok)
+        set_state(req, "send_attempted", t)
+        save(sd, rec)  # durable before the send: a crash leaves send_attempted (-> unconfirmed), never silence
+        state, note = send_codex(rec, req["ref"], resume)
         set_state(req, state, now_utc(args), note)
         save(sd, rec)
         out({"result": state, "ref": req["ref"], "note": note, "scope": title_of(rec["scope"]),
@@ -570,18 +611,25 @@ def scan_claude(lines, refs):
 
 
 def find_rollout(thread_id):
+    """Exact match: the conversation UUID parsed from the rollout file name, never a substring."""
     base = Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")) / "sessions"
-    if not base.is_dir() or not THREAD_RE.match(thread_id):
+    if not base.is_dir() or not UUID_RE.fullmatch(str(thread_id)):
         return None
-    hits = sorted(base.rglob(f"rollout-*{thread_id}*.jsonl"))
-    return hits[-1] if hits else None
+    hits = []
+    for f in base.rglob("rollout-*.jsonl"):
+        m = ROLLOUT_RE.fullmatch(f.stem)
+        if m and m.group(1).lower() == thread_id.lower():
+            hits.append(f)
+    return sorted(hits)[-1] if hits else None
 
 
-def observable(req):
-    if req["state"] in OBSERVABLE:
-        return True
-    # owner-resolved or window-expired, but a send may really have reached the queue
-    return req["state"] == "expired" and any(h["state"] in SENT_EVIDENCE for h in req.get("history", []))
+def annotate(req, flag, t):
+    """Late evidence on a final ref: record it, never change the state (an owner resolve is final)."""
+    if req.get(flag):
+        return False
+    req[flag] = True
+    req.setdefault("history", []).append({"at": iso(t), "note": flag})
+    return True
 
 
 def cmd_observe(args):
@@ -589,7 +637,8 @@ def cmd_observe(args):
     with Lock(sd, args.schedule):
         rec = load(sd, args.schedule)
         t = now_utc(args)
-        refs = [r["ref"] for r in rec["requests"] if observable(r)]
+        refs = [r["ref"] for r in rec["requests"] if r["state"] in OUTSTANDING or r["state"] in
+                ("resolved", "stale_unconfirmed")]
         path = Path(args.transcript) if args.transcript else (
             find_rollout(rec["binding"]["thread_id"]) if rec["binding"]["harness"] == "codex" else None)
         if not refs or not path or not path.is_file():
@@ -599,20 +648,25 @@ def cmd_observe(args):
             scan = scan_claude if rec["binding"]["harness"] == "claude-code" else scan_codex
             ev = scan(fh, refs)
         changed = []
-        sched_over = t >= parse_ts(rec["expires_at"])
         for req in rec["requests"]:
             new = ev.get(req["ref"])
-            if not new or not observable(req):
-                continue
             cur = req["state"]
-            if cur in ("ambiguous", "expired", "blocked_authorization") or ORDER.index(new) > ORDER.index(cur):
-                late = (cur == "expired" or sched_over or
-                        (t - parse_ts(req.get("attempt_at", req["created_at"]))).total_seconds()
-                        >= rec["window_seconds"])
-                set_state(req, new, t, "late_delivered" if late else "transcript_evidence")
-                if late:
-                    req["late_delivered"] = True
-                changed.append({"ref": req["ref"], "state": new, "late_delivered": bool(late)})
+            if not new:
+                continue
+            if cur in OUTSTANDING:
+                if RANK[new] > RANK[cur]:
+                    set_state(req, new, t, "transcript_evidence")
+                    changed.append({"ref": req["ref"], "state": new})
+            elif cur in ("resolved", "stale_unconfirmed"):
+                flag = "late_completed" if new == "completed" else "late_received"
+                if annotate(req, flag, t):
+                    changed.append({"ref": req["ref"], "state": cur, flag: True})
+                if new == "completed":
+                    annotate(req, "late_received", t)
+        if rec["status"] == "stalled" and trailing_stale(rec) < 2:
+            rec["status"] = "active"
+            rec.setdefault("status_log", []).append({"at": iso(t), "status": "active"})
+            changed.append({"schedule": rec["id"], "status": "active"})
         if changed:
             save(sd, rec)
         out({"result": "observed" if changed else "no_evidence", "changed": changed})
@@ -626,7 +680,7 @@ def all_ids(sd, only=None):
     d = sd / "schedules"
     if d.is_symlink() or not d.is_dir():
         return []
-    return sorted(p.stem for p in d.glob("*.json") if ID_RE.match(p.stem))
+    return sorted(p.stem for p in d.glob("*.json") if ID_RE.fullmatch(p.stem))
 
 
 def cmd_list(args):
@@ -654,6 +708,10 @@ def set_status(args, new, allowed):
         rec = load(sd, args.schedule)
         if rec["status"] not in allowed:
             raise Refused(f"cannot move {rec['status']} -> {new}")
+        if new == "active":  # the one owner action that clears a stall: acknowledge the stale refs
+            for r in rec["requests"]:
+                if r["state"] == "stale_unconfirmed":
+                    r["owner_ack"] = True
         rec["status"] = new
         rec.setdefault("status_log", []).append({"at": iso(now_utc(args)), "status": new})
         save(sd, rec)
@@ -663,16 +721,16 @@ def set_status(args, new, allowed):
 
 
 def resolve_request(sd, sid, ref, t):
-    """Explicit owner action: stop blocking on a request. It stays observable, so a
-    delivery that shows up later is still recorded (late_delivered)."""
+    """Explicit owner action, final: an outstanding ref becomes `resolved`. Later
+    evidence is only annotated (late_received / late_completed), never reopens it."""
     with Lock(sd, sid):
         rec = load(sd, sid)
         req = next((r for r in rec["requests"] if r["ref"] == ref), None)
-        if req is None or not REF_RE.match(ref or ""):
+        if req is None or not REF_RE.fullmatch(ref or ""):
             raise Refused(f"unknown request ref {ref!r}")
-        if not (is_pending(req) or req["state"] == "blocked_authorization"):
-            raise Refused(f"request is already {req['state']}")
-        set_state(req, "expired", t, "owner_resolved")
+        if not is_pending(req):
+            raise Refused(f"request is {req['state']}, only an outstanding request can be resolved")
+        set_state(req, "resolved", t, "owner_resolved")
         save(sd, rec)
         return {"id": sid, "resolved": ref}
 
@@ -694,7 +752,7 @@ def cmd_reconcile(args):
         try:
             with Lock(sd, sid):
                 rec = load(sd, sid)
-                if expire_stale(rec, t):
+                if age_requests(rec, t):
                     save(sd, rec)
                 res.append({"id": sid, "status": rec["status"],
                             "pending": [q["ref"] for q in rec["requests"] if is_pending(q)]})
@@ -724,11 +782,12 @@ def main(argv=None):
     for n in ("harness", "thread-id", "owner", "scope", "prompt", "timezone", "cadence", "expires-at",
               "backend-spec", "binding", "id", "budget-note"):
         p.add_argument("--" + n)
-    p.add_argument("--server", default="local", help="Codex server; default local")
+    p.add_argument("--server", default="local", help="only local is supported")
     p.add_argument("--resume", dest="resume_flag", action="store_true",
                    help="opt in to codex queue --resume (only used if discovery lists it)")
     p.add_argument("--backend", default="cron", choices=["cron", "systemd", "schtasks"])
-    p.add_argument("--max-attempts", type=int, default=2, help="1..5")
+    p.add_argument("--stale-after-windows", type=int, default=2,
+                   help="1..5: an unconfirmed ref stops blocking after this many windows")
     p.add_argument("--max-runtime", type=int, default=60, help="seconds, 10..600")
     p.add_argument("--window-seconds", type=int, default=3600, help="seconds, 60..604800")
     p.add_argument("--write", action="store_true", help="persist the record (show-then-write)")
@@ -738,9 +797,9 @@ def main(argv=None):
     p.add_argument("--transcript")
     add("list", cmd_list)
     add("show", cmd_show, sched=True)
-    add("pause", lambda a: set_status(a, "paused", ("active",)), sched=True)
-    add("resume-schedule", lambda a: set_status(a, "active", ("paused",)), sched=True)
-    add("cancel", lambda a: set_status(a, "cancelled", ("active", "paused")), sched=True)
+    add("pause", lambda a: set_status(a, "paused", ("active", "stalled")), sched=True)
+    add("resume-schedule", lambda a: set_status(a, "active", ("paused", "stalled")), sched=True)
+    add("cancel", lambda a: set_status(a, "cancelled", ("active", "paused", "stalled")), sched=True)
     p = add("cancel-request", cmd_cancel_request, sched=True)
     p.add_argument("--ref", required=True)
     p = add("reconcile", cmd_reconcile)

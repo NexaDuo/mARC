@@ -123,6 +123,23 @@ class Base(unittest.TestCase):
         return f
 
 
+    def cli_plan(self, *over, sid="s1"):
+        base = {"--harness": "codex", "--thread-id": THREAD, "--owner": "dir-a",
+                "--scope": "weekly backlog review", "--prompt": "Review the stated scope only.",
+                "--timezone": "UTC", "--cadence": "daily", "--expires-at": EXP,
+                "--backend-spec": "0 9 * * *", "--binding": str(self.binding), "--id": sid}
+        extra = []
+        for o in over:
+            if isinstance(o, tuple):
+                base[o[0]] = o[1]
+            else:
+                extra.append(o)
+        a = ["plan", "--state-dir", str(self.sd), "--write"]
+        for k, v in base.items():
+            a += [k, v]
+        return self.run_cli(*a, *extra)
+
+
 class DiscoverTest(Base):
     def test_discover_with_and_without_resume(self):
         d = json.loads(self.run_cli("discover", env={"SHIM_RESUME": "1"}).stdout)
@@ -158,21 +175,32 @@ class PlanTest(Base):
         self.assertFalse(d["written"])
         self.assertFalse(d["installed"])
         self.assertIn("fire --schedule", d["os_entry_install_after_opt_in"])
-        self.assertEqual(d["schedule"]["max_attempts"], 2)
+        self.assertEqual(d["schedule"]["stale_after_windows"], 2)
         self.assertFalse(self.sd.exists())
 
     def test_backends_and_guards(self):
         for b, needle in (("systemd", "systemd-run"), ("schtasks", "schtasks /Create")):
             d = self.plan(sid="b" + b, extra=("--backend", b, "--backend-spec", "/SC DAILY /ST 09:00"))
             self.assertIn(needle, d["os_entry_install_after_opt_in"])
-        r = self.run_cli("plan", "--state-dir", str(Path(SCRIPT).parent.parent), "--harness", "codex")
+        r = self.run_cli("plan", "--state-dir", str(self.sd), "--harness", "codex", "--server", "ws://box:7")
         self.assertEqual(r.returncode, 2)
 
-    def test_state_dir_required_and_not_in_plugin_tree(self):
-        r = self.run_cli("list")
-        self.assertEqual(r.returncode, 2)
-        r = self.run_cli("list", "--state-dir", str(SCRIPT.parent.parent / "x"))
-        self.assertEqual(r.returncode, 2)
+    def test_state_dir_required(self):
+        self.assertEqual(self.run_cli("list").returncode, 2)
+
+    # REV-11: refuse the real plugin root, not a dir that merely sits next to a scripts/ copy
+    def test_plugin_root_refused_but_standalone_scripts_neighbour_ok(self):
+        for name, marker in (("plug", "plugin.json"), ("standalone", None)):
+            top = self.root / name
+            (top / "scripts").mkdir(parents=True)
+            for f in ("director_schedule.py", "director_contact_probe.py"):
+                (top / "scripts" / f).write_text((SCRIPT.parent / f).read_text())
+            if marker:
+                (top / marker).write_text("{}")
+            r = subprocess.run([sys.executable, str(top / "scripts" / "director_schedule.py"), "list",
+                                "--state-dir", str(top / "state")], capture_output=True, text=True,
+                               env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)})
+            self.assertEqual(r.returncode, 2 if marker else 0, (name, r.stderr))
 
     def test_expired_in_the_past_refused(self):
         r = self.run_cli("plan", "--state-dir", str(self.sd), "--harness", "codex", "--thread-id", THREAD,
@@ -208,23 +236,26 @@ class FireTest(Base):
         self.assertIn("resume_warning", d["note"])
         self.assertEqual(self.show()["requests"][0]["state"], "enqueued")  # stdout 'completed' ignored
 
-    def test_timeout_is_ambiguous_and_not_retried(self):
+    def test_timeout_is_unconfirmed_and_not_retried(self):
         self.plan(extra=("--max-runtime", "10"))
         r, d = self.fire(env={"SHIM_MODE": "sleep"})
-        self.assertEqual((r.returncode, d["result"]), (1, "ambiguous"))
+        self.assertEqual((r.returncode, d["result"]), (1, "unconfirmed"))
         r, d = self.fire(now=T1)
         self.assertEqual(d["result"], "coalesced")
         self.assertEqual(len(self.queue_sends()), 1)
 
-    def test_nonzero_failed_then_bounded_retry_same_ref(self):
+    # REV-9 / SEC-9: exactly one exec per ref, whatever the exit
+    def test_nonzero_exit_never_reexecs_the_same_ref(self):
         self.plan()
         _, d1 = self.fire(env={"SHIM_MODE": "fail"})
-        self.assertEqual(d1["result"], "failed")
+        self.assertEqual((d1["result"], d1["note"]), ("unconfirmed", "exit_7"))
         _, d2 = self.fire(now=T1, env={"SHIM_MODE": "fail"})
-        self.assertEqual((d2["result"], d2["ref"]), ("failed", d1["ref"]))
-        _, d3 = self.fire(now="2026-12-03T12:20:00Z", env={"SHIM_MODE": "fail"})
-        self.assertNotEqual(d3["ref"], d1["ref"])  # cap of 2 reached -> fresh request
-        self.assertEqual(self.show()["requests"][0]["attempts"], 2)
+        self.assertEqual((d2["result"], d2["pending_ref"]), ("coalesced", d1["ref"]))
+        self.assertEqual(len(self.queue_sends()), 1)
+        _, d3 = self.fire(now="2026-12-03T14:00:01Z", env={"SHIM_MODE": "fail"})  # stale: fresh ref
+        self.assertNotEqual(d3["ref"], d1["ref"])
+        refs = [ln.split("[marc-review ")[1].split("]")[0] for ln in self.queue_sends()]
+        self.assertEqual(len(refs), len(set(refs)))
 
     def test_singleton_coalesce(self):
         self.plan()
@@ -292,13 +323,12 @@ class FireTest(Base):
         self.fire()
         for i in range(5):  # machine was off: several late fires
             self.fire(now=f"2026-12-03T1{3 + i}:00:00Z")
-        pend = [q for q in self.show()["requests"] if q["state"] not in
-                ("completed", "failed", "expired", "coalesced", "target_changed", "unsupported")]
+        pend = [q for q in self.show()["requests"] if q["state"] == "enqueued"]
         self.assertLessEqual(len(pend), 1)
+        self.assertEqual(len(self.queue_sends()), 2)  # 12:00, then a fresh ref once stale (>2 windows)
         rec = json.loads(self.run_cli("reconcile", "--state-dir", str(self.sd), now=T_LATE).stdout)
-        self.assertEqual(len(rec[0]["pending"]), 1)  # outstanding stays outstanding (REV-2)
-        self.fire(now=T_LATE)
-        self.assertEqual(len(self.queue_sends()), 1)
+        self.assertEqual(rec[0]["pending"], [])  # both age to stale_unconfirmed: never blocks forever
+        self.assertEqual(rec[0]["status"], "stalled")
 
     def test_list_show_and_clean_state_dir_outside_repo(self):
         self.plan()
@@ -353,22 +383,6 @@ class ObserveTest(Base):
 
 
 class HardeningTest(Base):
-    def cli_plan(self, *over, sid="s1"):
-        base = {"--harness": "codex", "--thread-id": THREAD, "--owner": "dir-a",
-                "--scope": "weekly backlog review", "--prompt": "Review the stated scope only.",
-                "--timezone": "UTC", "--cadence": "daily", "--expires-at": EXP,
-                "--backend-spec": "0 9 * * *", "--binding": str(self.binding), "--id": sid}
-        extra = []
-        for o in over:
-            if isinstance(o, tuple):
-                base[o[0]] = o[1]
-            else:
-                extra.append(o)
-        a = ["plan", "--state-dir", str(self.sd), "--write"]
-        for k, v in base.items():
-            a += [k, v]
-        return self.run_cli(*a, *extra)
-
     # REV-1
     def test_retry_after_window_is_new_request_and_enqueue_stays_observable(self):
         self.plan()
@@ -379,24 +393,11 @@ class HardeningTest(Base):
         self.run_cli("reconcile", "--state-dir", str(self.sd), now="2026-12-04T12:01:00Z")
         st = {q["ref"]: q for q in self.show()["requests"]}
         self.assertEqual(st[b["ref"]]["state"], "enqueued")
+        self.assertEqual(st[a["ref"]]["state"], "stale_unconfirmed")
         self.assertIn("attempt_at", st[b["ref"]])
-        _, c = self.fire(now="2026-12-06T00:00:00Z")
+        _, c = self.fire(now="2026-12-04T12:30:00Z")
         self.assertEqual(c["result"], "coalesced")
         self.assertEqual(len(self.queue_sends()), 2)
-
-    def test_owner_resolved_but_delivered_is_late_delivered(self):
-        self.plan()
-        _, a = self.fire()
-        r = self.run_cli("reconcile", "--state-dir", str(self.sd), "--schedule", "s1",
-                         "--resolve", a["ref"], now=T1)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.show()["requests"][0]["state"], "expired")
-        self.rollout(a["ref"])
-        o = json.loads(self.run_cli("observe", "--state-dir", str(self.sd), "--schedule", "s1", now=T_LATE).stdout)
-        self.assertEqual(o["result"], "observed")
-        q = self.show()["requests"][0]
-        self.assertEqual(q["state"], "completed")
-        self.assertTrue(q["late_delivered"])
 
     # REV-2
     def test_two_fires_an_hour_apart_one_send(self):
@@ -409,13 +410,13 @@ class HardeningTest(Base):
     def test_cancel_request_unblocks_and_ambiguous_blocks(self):
         self.plan(extra=("--max-runtime", "10"))
         _, a = self.fire(env={"SHIM_MODE": "sleep"})
-        self.assertEqual(a["result"], "ambiguous")
-        _, d = self.fire(now="2026-12-04T12:00:00Z")
+        self.assertEqual(a["result"], "unconfirmed")
+        _, d = self.fire(now=T1)
         self.assertEqual(d["result"], "coalesced")
         r = self.run_cli("cancel-request", "--state-dir", str(self.sd), "--schedule", "s1",
-                         "--ref", a["ref"], now="2026-12-04T12:01:00Z")
+                         "--ref", a["ref"], now="2026-12-03T12:11:00Z")
         self.assertEqual(r.returncode, 0, r.stderr)
-        _, d = self.fire(now="2026-12-04T12:02:00Z")
+        _, d = self.fire(now="2026-12-03T12:12:00Z")
         self.assertEqual(d["result"], "enqueued")
 
     # REV-3 / SEC-3
@@ -442,17 +443,19 @@ class HardeningTest(Base):
         self.assertEqual(d["result"], "target_changed")
         self.assertEqual(self.queue_sends(), [])
 
-    def test_remote_only_when_planned_and_bound(self):
-        self.plan(extra=("--server", "ws://box:7",))
-        self.binding.write_text(json.dumps({"harness": "codex", "thread_id": THREAD, "owner": "dir-a",
-                                            "server": "ws://box:7"}))
-        _, d = self.fire(env={"SHIM_REMOTE": "0"})
-        self.assertEqual(d["result"], "unsupported")
+    # SEC-11 / REV-10: local only; remote is refused at plan time
+    def test_remote_server_refused_at_plan_and_fire(self):
+        r = self.cli_plan(("--server", "ws://box:7"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("local", r.stderr)
+        self.plan()
+        f = self.sd / "schedules" / "s1.json"
+        rec = json.loads(f.read_text())
+        rec["binding"]["server"] = "ws://box:7"
+        f.write_text(json.dumps(rec))
+        _, d = self.fire()
+        self.assertEqual(d["result"], "plan_changed")
         self.assertEqual(self.queue_sends(), [])
-        self.plan(sid="s2", extra=("--server", "ws://box:7",))
-        _, d = self.fire(sid="s2", now=T1, env={"SHIM_REMOTE": "1"})
-        self.assertEqual(d["result"], "enqueued")
-        self.assertIn("--remote ws://box:7", self.queue_sends()[0])
 
     def test_local_never_uses_remote(self):
         self.plan()
@@ -467,18 +470,19 @@ class HardeningTest(Base):
         self.assertEqual(d["result"], "target_missing")
         self.assertEqual(self.queue_sends(), [])
 
-    def test_auth_required_blocks_and_never_resends(self):
+    def test_auth_required_folds_into_unconfirmed_and_never_resends(self):
         self.plan()
         _, d = self.fire(env={"SHIM_MODE": "auth"})
-        self.assertEqual(d["result"], "blocked_authorization")
-        _, d = self.fire(now="2026-12-05T12:00:00Z")
+        self.assertEqual(d["result"], "unconfirmed")
+        self.assertTrue(d["note"].startswith("blocked_authorization"))
+        _, d = self.fire(now=T1)
         self.assertEqual(d["result"], "coalesced")
         self.assertEqual(len(self.queue_sends()), 1)
 
-    def test_connection_error_is_failed_connection(self):
+    def test_connection_error_is_unconfirmed_connection(self):
         self.plan()
         _, d = self.fire(env={"SHIM_MODE": "conn"})
-        self.assertEqual((d["result"], d["note"]), ("failed", "connection"))
+        self.assertEqual((d["result"], d["note"]), ("unconfirmed", "connection"))
 
     # SEC-1
     def test_prompt_rules(self):
@@ -507,10 +511,12 @@ class HardeningTest(Base):
 
     # SEC-2
     def test_thread_id_validation(self):
-        for bad in ("-x", "a b", "a/b", "..", "x;y", ""):
+        for bad in ("-x", "a b", "a/b", "..", "x;y", "", "my.thread_1-x", THREAD[-12:], THREAD + "\n"):
             r = self.cli_plan(("--thread-id", bad))
             self.assertEqual(r.returncode, 2, repr(bad))
-        self.assertEqual(self.cli_plan(("--thread-id", "my.thread_1-x")).returncode, 0)
+        self.assertEqual(self.cli_plan(("--thread-id", THREAD.upper())).returncode, 0)
+        self.assertEqual(self.cli_plan(("--thread-id", "my.thread_1-x"), ("--harness", "claude-code"),
+                                       sid="s2").returncode, 0)
 
     # SEC-4
     def test_modes_and_symlink_refusal(self):
@@ -530,12 +536,12 @@ class HardeningTest(Base):
 
     # SEC-5 / REV-5
     def test_bounds(self):
-        for k, v in (("--window-seconds", "59"), ("--window-seconds", "0"), ("--max-attempts", "0"),
-                     ("--max-attempts", "6"), ("--max-attempts", "-1"), ("--max-runtime", "9"),
+        for k, v in (("--window-seconds", "59"), ("--window-seconds", "0"), ("--stale-after-windows", "0"),
+                     ("--stale-after-windows", "6"), ("--stale-after-windows", "-1"), ("--max-runtime", "9"),
                      ("--max-runtime", "601")):
             self.assertEqual(self.cli_plan((k, v)).returncode, 2, (k, v))
         self.assertEqual(self.cli_plan(("--window-seconds", "60"), ("--max-runtime", "10"),
-                                       ("--max-attempts", "5")).returncode, 0)
+                                       ("--stale-after-windows", "5")).returncode, 0)
 
     # SEC-6
     def test_resume_requires_plan_opt_in(self):
@@ -617,6 +623,185 @@ class HardeningTest(Base):
                 {"type": "input_text", "text": f"[marc-review {ref}] x"}]}},
             {"type": "response_item", "payload": {"type": "custom_tool_call"}})]
         self.assertEqual(ds.scan_codex(lines, [ref]), {ref: "review_started"})
+
+
+class LifecycleTest(Base):
+    """#487 @arch decision: one exec per ref, terminal never-sent, aging, stall, final resolve."""
+
+    def cli(self, *a, now=T0, **kw):
+        return self.run_cli(*a, "--state-dir", str(self.sd), now=now, **kw)
+
+    def states(self, sid="s1"):
+        return [q["state"] for q in self.show(sid)["requests"]]
+
+    def sent_refs(self):
+        return [ln.split("[marc-review ")[1].split("]")[0] for ln in self.queue_sends()]
+
+    # arch test 1 + 4 / REV-8: an owner resolve is final; late evidence only annotates
+    def test_resolve_then_late_evidence_annotates_and_fire_sends_new_ref(self):
+        self.plan()
+        _, a = self.fire()
+        self.rollout(a["ref"], complete=False)
+        self.cli("cancel-request", "--schedule", "s1", "--ref", a["ref"], now=T1)
+        self.assertEqual(self.states(), ["resolved"])
+        o = json.loads(self.cli("observe", "--schedule", "s1", now=T_LATE).stdout)
+        self.assertEqual(self.states(), ["resolved"])
+        self.assertTrue(self.show()["requests"][0]["late_received"])
+        _, d = self.fire(now=T_LATE)
+        self.assertEqual(d["result"], "enqueued")
+        self.assertNotEqual(d["ref"], a["ref"])
+        self.rollout(a["ref"], complete=True)  # late completed on the resolved ref: annotate only
+        self.cli("observe", "--schedule", "s1", now="2026-12-03T21:00:00Z")
+        q = self.show()["requests"][0]
+        self.assertEqual((q["state"], q["late_completed"]), ("resolved", True))
+        self.assertEqual(self.sent_refs().count(a["ref"]), 1)
+
+    # arch test 3: first stale ref allows a fresh one, the second stalls the schedule
+    def test_two_stale_refs_stall_and_one_owner_action_clears(self):
+        self.plan()
+        _, a = self.fire(env={"SHIM_MODE": "fail"})
+        _, b = self.fire(now="2026-12-03T15:00:00Z")  # a is stale (>2h): fresh ref b
+        self.assertEqual(b["result"], "enqueued")
+        r, c = self.fire(now="2026-12-03T18:00:00Z")  # b stale too: stalled, nothing sent
+        self.assertEqual((r.returncode, c["reason"]), (3, "stalled"))
+        self.assertEqual(len(self.queue_sends()), 2)
+        self.assertEqual(self.states(), ["stale_unconfirmed", "stale_unconfirmed"])
+        _, c = self.fire(now="2026-12-03T19:00:00Z")
+        self.assertEqual(c["reason"], "stalled")
+        self.assertEqual(json.loads(self.cli("list", now=T_LATE).stdout)[0]["status"], "stalled")
+        self.cli("resume-schedule", "--schedule", "s1", now="2026-12-03T19:30:00Z")
+        _, d = self.fire(now="2026-12-03T20:00:00Z")
+        self.assertEqual(d["result"], "enqueued")
+        self.assertEqual(len(self.queue_sends()), 3)
+
+    def test_late_evidence_clears_a_stall(self):
+        self.plan()
+        self.fire(env={"SHIM_MODE": "fail"})
+        _, b = self.fire(now="2026-12-03T15:00:00Z")
+        self.fire(now="2026-12-03T18:00:00Z")
+        self.assertEqual(self.show()["status"], "stalled")
+        self.rollout(b["ref"], complete=False)
+        self.cli("observe", "--schedule", "s1", now="2026-12-03T18:30:00Z")
+        self.assertEqual(self.show()["status"], "active")
+        self.assertEqual(self.states()[1], "stale_unconfirmed")  # state never changed by observe
+
+    def test_stale_boundary_and_stale_ref_not_reopened(self):
+        self.plan()
+        _, a = self.fire()
+        _, d = self.fire(now="2026-12-03T14:00:00Z")  # exactly K windows: still outstanding
+        self.assertEqual(d["result"], "coalesced")
+        _, d = self.fire(now="2026-12-03T14:00:01Z")
+        self.assertEqual(d["result"], "enqueued")
+        self.rollout(a["ref"])
+        self.cli("observe", "--schedule", "s1", now="2026-12-03T14:05:00Z")
+        q = self.show()["requests"][0]
+        self.assertEqual((q["state"], q["late_completed"]), ("stale_unconfirmed", True))
+
+    def test_never_sent_states_do_not_block_and_use_a_fresh_ref(self):
+        self.plan()
+        self.set_binding("019bbbbb-0000-7000-8000-000000000002")
+        _, a = self.fire()
+        self.assertEqual(a["result"], "target_changed")
+        self.set_binding(THREAD)
+        _, b = self.fire(now=T1)
+        self.assertEqual(b["result"], "enqueued")
+        self.assertNotEqual(a["ref"], b["ref"])
+        self.plan(sid="s2")
+        _, c = self.fire(sid="s2", now=T1, path=False)  # codex absent: not_sent, terminal
+        self.assertEqual(c["result"], "not_sent")
+        self.assertEqual(self.states("s2"), ["not_sent"])
+        _, d = self.fire(sid="s2", now="2026-12-03T12:20:00Z")
+        self.assertEqual(d["result"], "enqueued")
+        self.assertNotEqual(c["ref"], d["ref"])
+
+    def test_leftover_transient_states_resolve_to_the_safe_side(self):
+        self.plan()
+        self.plan(sid="s2")
+        for sid, st in (("s1", "scheduled"), ("s2", "send_attempted")):
+            f = self.sd / "schedules" / f"{sid}.json"
+            rec = json.loads(f.read_text())
+            rec["requests"] = [{"ref": "r-aaaaaaaaaaaa", "created_at": T0, "attempt_at": T0,
+                                "state": st, "history": []}]
+            f.write_text(json.dumps(rec))
+        _, d = self.fire(sid="s1", now=T1)
+        self.assertEqual(d["result"], "enqueued")  # never exec'd: not_sent, fresh ref
+        self.assertEqual(self.states("s1")[0], "not_sent")
+        _, d = self.fire(sid="s2", now=T1)
+        self.assertEqual(d["result"], "coalesced")  # may have been sent: unconfirmed, blocks
+        self.assertEqual(self.states("s2"), ["unconfirmed"])
+        self.assertEqual(len(self.queue_sends()), 1)
+
+    def test_resolve_only_from_outstanding(self):
+        self.plan()
+        self.set_binding("019bbbbb-0000-7000-8000-000000000002")
+        _, a = self.fire()
+        r = self.cli("cancel-request", "--schedule", "s1", "--ref", a["ref"])
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.states(), ["target_changed"])
+
+    # SEC-10
+    def test_trailing_newline_refused_everywhere(self):
+        self.assertEqual(self.cli_plan(sid="abc\n").returncode, 2)
+        self.assertEqual(self.cli_plan(("--backend-spec", "0 9 * * *\n")).returncode, 2)
+        self.assertEqual(self.cli_plan(("--thread-id", THREAD + "\n")).returncode, 2)
+        self.assertFalse(self.sd.exists())
+        self.plan()
+        for cmd in ("show", "pause", "observe"):
+            self.assertEqual(self.cli(cmd, "--schedule", "s1\n").returncode, 2, cmd)
+        _, a = self.fire()
+        self.assertEqual(self.cli("cancel-request", "--schedule", "s1", "--ref", a["ref"] + "\n").returncode, 2)
+        self.assertEqual(self.states(), ["enqueued"])
+
+    # SEC-4 rest
+    def test_existing_writable_state_dir_refused(self):
+        self.plan()
+        for d in (self.sd, self.sd / "schedules"):
+            for bad in (0o770, 0o707, 0o777):
+                d.chmod(bad)
+                self.assertEqual(self.cli("list").returncode, 2, (str(d), oct(bad)))
+            d.chmod(0o700)
+        self.assertEqual(self.cli("list").returncode, 0)
+
+    # SEC-1 note: expires_at and every bound are in the hash
+    def test_hash_covers_expiry_and_bounds(self):
+        self.plan()
+        f = self.sd / "schedules" / "s1.json"
+        orig = json.loads(f.read_text())
+        for k, v in (("expires_at", "2027-01-01T00:00:00Z"), ("window_seconds", 7200),
+                     ("stale_after_windows", 3), ("max_runtime", 30)):
+            rec = json.loads(json.dumps(orig))
+            rec[k] = v
+            f.write_text(json.dumps(rec))
+            _, d = self.fire()
+            self.assertEqual(d["result"], "plan_changed", k)
+        self.assertEqual(self.queue_sends(), [])
+
+    # SEC-11: exact thread id match
+    def test_find_rollout_matches_only_the_exact_uuid(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import director_schedule as ds
+        base = self.home / "cx" / "sessions" / "2026" / "12" / "03"
+        for f in base.glob("rollout-*"):
+            f.unlink()  # setUp planted the planned thread's rollout
+        other = "019bbbbb-0000-7000-8000-000000000002"
+        for name in (f"rollout-2026-12-03T12-00-00-{other}-{THREAD}.jsonl",
+                     f"rollout-2026-12-03T12-00-00-x{THREAD}.jsonl",
+                     f"rollout-2026-12-03T12-00-00-{other}.jsonl"):
+            (base / name).write_text("")
+        old = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(self.home / "cx")
+        try:
+            self.assertIsNone(ds.find_rollout(THREAD))
+            self.assertIsNone(ds.find_rollout(THREAD[-12:]))
+            self.assertIsNone(ds.find_rollout(THREAD + "\n"))
+            self.assertEqual(ds.find_rollout(other).name, f"rollout-2026-12-03T12-00-00-{other}.jsonl")
+            self.rollout_text("")
+            self.assertTrue(ds.find_rollout(THREAD).name.endswith(f"-{THREAD}.jsonl"))
+        finally:
+            if old is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old
 
 
 if __name__ == "__main__":
