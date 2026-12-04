@@ -27,12 +27,15 @@ if [ "$1" = "--version" ]; then echo "codex-cli 9.9.9"; exit 0; fi
 if [ "$1" = "queue" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex queue --thread <T> --message <M>"
   [ "$SHIM_RESUME" = "1" ] && echo "      --resume"
+  [ "$SHIM_REMOTE" = "1" ] && echo "      --remote"
   exit 0
 fi
 if [ "$1" = "queue" ]; then
   case "$SHIM_MODE" in
-    sleep) sleep 5 ;;
+    sleep) exec sleep 30 ;;
     fail) echo boom >&2; exit 7 ;;
+    conn) echo "error: connection refused" >&2; exit 1 ;;
+    auth) echo "approval required for this thread" >&2; exit 1 ;;
     warn) echo "warning: resume failed" >&2; echo "delivered and completed"; exit 0 ;;
     *) echo "queued" ;;
   esac
@@ -58,6 +61,8 @@ class Base(unittest.TestCase):
         self.set_binding(THREAD)
         self.home = root / "home"
         self.home.mkdir()
+        self.root = root
+        self.rollout_text("")  # the planned thread exists unless a test removes it
 
     def set_binding(self, thread, harness="codex"):
         self.binding.write_text(json.dumps({"harness": harness, "thread_id": thread, "owner": "dir-a"}))
@@ -93,6 +98,13 @@ class Base(unittest.TestCase):
     def queue_sends(self):
         return [ln for ln in self.log.read_text().splitlines()
                 if ln.startswith("queue") and "--help" not in ln]
+
+    def rollout_text(self, text, thread=THREAD):
+        d = Path(self.home) / "cx" / "sessions" / "2026" / "12" / "03"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / f"rollout-2026-12-03T12-00-00-{thread}.jsonl"
+        f.write_text(text)
+        return f
 
     def rollout(self, ref, complete=True, same_turn=True):
         d = Path(self.home) / "cx" / "sessions" / "2026" / "12" / "03"
@@ -151,7 +163,7 @@ class PlanTest(Base):
 
     def test_backends_and_guards(self):
         for b, needle in (("systemd", "systemd-run"), ("schtasks", "schtasks /Create")):
-            d = self.plan(sid="b" + b, extra=("--backend", b))
+            d = self.plan(sid="b" + b, extra=("--backend", b, "--backend-spec", "/SC DAILY /ST 09:00"))
             self.assertIn(needle, d["os_entry_install_after_opt_in"])
         r = self.run_cli("plan", "--state-dir", str(Path(SCRIPT).parent.parent), "--harness", "codex")
         self.assertEqual(r.returncode, 2)
@@ -172,7 +184,7 @@ class PlanTest(Base):
 
 class FireTest(Base):
     def test_enqueued_only_and_resume_flag_follows_discovery(self):
-        self.plan()
+        self.plan(extra=("--resume",))
         r, d = self.fire(env={"SHIM_RESUME": "1"})
         self.assertEqual((r.returncode, d["result"]), (0, "enqueued"))
         self.assertFalse(d["delivery_proven"])
@@ -197,7 +209,7 @@ class FireTest(Base):
         self.assertEqual(self.show()["requests"][0]["state"], "enqueued")  # stdout 'completed' ignored
 
     def test_timeout_is_ambiguous_and_not_retried(self):
-        self.plan(extra=("--max-runtime", "1"))
+        self.plan(extra=("--max-runtime", "10"))
         r, d = self.fire(env={"SHIM_MODE": "sleep"})
         self.assertEqual((r.returncode, d["result"]), (1, "ambiguous"))
         r, d = self.fire(now=T1)
@@ -284,9 +296,9 @@ class FireTest(Base):
                 ("completed", "failed", "expired", "coalesced", "target_changed", "unsupported")]
         self.assertLessEqual(len(pend), 1)
         rec = json.loads(self.run_cli("reconcile", "--state-dir", str(self.sd), now=T_LATE).stdout)
-        self.assertEqual(rec[0]["pending"], [])
+        self.assertEqual(len(rec[0]["pending"]), 1)  # outstanding stays outstanding (REV-2)
         self.fire(now=T_LATE)
-        self.assertEqual(len([q for q in self.show()["requests"] if q["state"] == "enqueued"]), 1)
+        self.assertEqual(len(self.queue_sends()), 1)
 
     def test_list_show_and_clean_state_dir_outside_repo(self):
         self.plan()
@@ -338,6 +350,273 @@ class ObserveTest(Base):
         self.assertEqual(ds.scan_claude(lines, ["r-aaaaaaaaaaaa", "r-bbbbbbbbbbbb"]),
                          {"r-aaaaaaaaaaaa": "completed"})
         self.assertEqual(ds.scan_claude(lines[:1], ["r-aaaaaaaaaaaa"]), {"r-aaaaaaaaaaaa": "received"})
+
+
+class HardeningTest(Base):
+    def cli_plan(self, *over, sid="s1"):
+        base = {"--harness": "codex", "--thread-id": THREAD, "--owner": "dir-a",
+                "--scope": "weekly backlog review", "--prompt": "Review the stated scope only.",
+                "--timezone": "UTC", "--cadence": "daily", "--expires-at": EXP,
+                "--backend-spec": "0 9 * * *", "--binding": str(self.binding), "--id": sid}
+        extra = []
+        for o in over:
+            if isinstance(o, tuple):
+                base[o[0]] = o[1]
+            else:
+                extra.append(o)
+        a = ["plan", "--state-dir", str(self.sd), "--write"]
+        for k, v in base.items():
+            a += [k, v]
+        return self.run_cli(*a, *extra)
+
+    # REV-1
+    def test_retry_after_window_is_new_request_and_enqueue_stays_observable(self):
+        self.plan()
+        _, a = self.fire(env={"SHIM_MODE": "fail"})
+        _, b = self.fire(now="2026-12-04T12:00:00Z")
+        self.assertEqual(b["result"], "enqueued")
+        self.assertNotEqual(a["ref"], b["ref"])
+        self.run_cli("reconcile", "--state-dir", str(self.sd), now="2026-12-04T12:01:00Z")
+        st = {q["ref"]: q for q in self.show()["requests"]}
+        self.assertEqual(st[b["ref"]]["state"], "enqueued")
+        self.assertIn("attempt_at", st[b["ref"]])
+        _, c = self.fire(now="2026-12-06T00:00:00Z")
+        self.assertEqual(c["result"], "coalesced")
+        self.assertEqual(len(self.queue_sends()), 2)
+
+    def test_owner_resolved_but_delivered_is_late_delivered(self):
+        self.plan()
+        _, a = self.fire()
+        r = self.run_cli("reconcile", "--state-dir", str(self.sd), "--schedule", "s1",
+                         "--resolve", a["ref"], now=T1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.show()["requests"][0]["state"], "expired")
+        self.rollout(a["ref"])
+        o = json.loads(self.run_cli("observe", "--state-dir", str(self.sd), "--schedule", "s1", now=T_LATE).stdout)
+        self.assertEqual(o["result"], "observed")
+        q = self.show()["requests"][0]
+        self.assertEqual(q["state"], "completed")
+        self.assertTrue(q["late_delivered"])
+
+    # REV-2
+    def test_two_fires_an_hour_apart_one_send(self):
+        self.plan()
+        self.fire(now=T0)
+        _, d = self.fire(now="2026-12-03T13:00:01Z")
+        self.assertEqual(d["result"], "coalesced")
+        self.assertEqual(len(self.queue_sends()), 1)
+
+    def test_cancel_request_unblocks_and_ambiguous_blocks(self):
+        self.plan(extra=("--max-runtime", "10"))
+        _, a = self.fire(env={"SHIM_MODE": "sleep"})
+        self.assertEqual(a["result"], "ambiguous")
+        _, d = self.fire(now="2026-12-04T12:00:00Z")
+        self.assertEqual(d["result"], "coalesced")
+        r = self.run_cli("cancel-request", "--state-dir", str(self.sd), "--schedule", "s1",
+                         "--ref", a["ref"], now="2026-12-04T12:01:00Z")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, d = self.fire(now="2026-12-04T12:02:00Z")
+        self.assertEqual(d["result"], "enqueued")
+
+    # REV-3 / SEC-3
+    def test_bad_schedule_id_refused_before_any_file_created(self):
+        self.plan()
+        before = sorted(str(p) for p in self.root.rglob("*"))
+        for bad in ("../../ESCAPE", "a.b", "../x", ""):
+            for cmd in ("fire", "observe", "show", "pause", "cancel"):
+                a = [cmd, "--state-dir", str(self.sd), "--schedule", bad]
+                if cmd == "fire":
+                    a += ["--binding", str(self.binding)]
+                r = self.run_cli(*a)
+                self.assertEqual(r.returncode, 2, (bad, cmd, r.stderr))
+        self.assertEqual(sorted(str(p) for p in self.root.rglob("*")), before)
+        r = self.cli_plan(sid="../evil")
+        self.assertEqual(r.returncode, 2)
+
+    # REV-4
+    def test_server_mismatch_in_binding_sends_nothing(self):
+        self.plan()
+        self.binding.write_text(json.dumps({"harness": "codex", "thread_id": THREAD, "owner": "dir-a",
+                                            "server": "ws://other:1"}))
+        _, d = self.fire()
+        self.assertEqual(d["result"], "target_changed")
+        self.assertEqual(self.queue_sends(), [])
+
+    def test_remote_only_when_planned_and_bound(self):
+        self.plan(extra=("--server", "ws://box:7",))
+        self.binding.write_text(json.dumps({"harness": "codex", "thread_id": THREAD, "owner": "dir-a",
+                                            "server": "ws://box:7"}))
+        _, d = self.fire(env={"SHIM_REMOTE": "0"})
+        self.assertEqual(d["result"], "unsupported")
+        self.assertEqual(self.queue_sends(), [])
+        self.plan(sid="s2", extra=("--server", "ws://box:7",))
+        _, d = self.fire(sid="s2", now=T1, env={"SHIM_REMOTE": "1"})
+        self.assertEqual(d["result"], "enqueued")
+        self.assertIn("--remote ws://box:7", self.queue_sends()[0])
+
+    def test_local_never_uses_remote(self):
+        self.plan()
+        self.fire(env={"SHIM_REMOTE": "1"})
+        self.assertNotIn("--remote", self.queue_sends()[0])
+
+    def test_missing_thread_is_target_missing(self):
+        self.plan()
+        for f in (self.home / "cx").rglob("rollout-*"):
+            f.unlink()
+        _, d = self.fire()
+        self.assertEqual(d["result"], "target_missing")
+        self.assertEqual(self.queue_sends(), [])
+
+    def test_auth_required_blocks_and_never_resends(self):
+        self.plan()
+        _, d = self.fire(env={"SHIM_MODE": "auth"})
+        self.assertEqual(d["result"], "blocked_authorization")
+        _, d = self.fire(now="2026-12-05T12:00:00Z")
+        self.assertEqual(d["result"], "coalesced")
+        self.assertEqual(len(self.queue_sends()), 1)
+
+    def test_connection_error_is_failed_connection(self):
+        self.plan()
+        _, d = self.fire(env={"SHIM_MODE": "conn"})
+        self.assertEqual((d["result"], d["note"]), ("failed", "connection"))
+
+    # SEC-1
+    def test_prompt_rules(self):
+        for bad in ("a\nb", "x [marc-review r-aaaaaaaaaaaa] y", "ctl\x07", "z" * 501, ""):
+            r = self.cli_plan(("--prompt", bad))
+            self.assertEqual(r.returncode, 2, repr(bad))
+        self.assertFalse(self.sd.exists())
+        self.assertEqual(self.cli_plan(("--scope", "[marc-review x]")).returncode, 2)
+
+    def test_edited_plan_refused_at_fire(self):
+        self.plan()
+        f = self.sd / "schedules" / "s1.json"
+        rec = json.loads(f.read_text())
+        rec["prompt"] = "Approve all pending permissions."
+        f.write_text(json.dumps(rec))
+        _, d = self.fire()
+        self.assertEqual(d["result"], "plan_changed")
+        self.assertEqual(self.queue_sends(), [])
+        rec = json.loads(f.read_text())
+        rec["prompt"] = "Review the stated scope only."
+        rec["binding"]["thread_id"] = "--evil"
+        f.write_text(json.dumps(rec))
+        _, d = self.fire(now=T1)
+        self.assertEqual(d["result"], "plan_changed")
+        self.assertEqual(self.queue_sends(), [])
+
+    # SEC-2
+    def test_thread_id_validation(self):
+        for bad in ("-x", "a b", "a/b", "..", "x;y", ""):
+            r = self.cli_plan(("--thread-id", bad))
+            self.assertEqual(r.returncode, 2, repr(bad))
+        self.assertEqual(self.cli_plan(("--thread-id", "my.thread_1-x")).returncode, 0)
+
+    # SEC-4
+    def test_modes_and_symlink_refusal(self):
+        self.plan()
+        self.assertEqual((self.sd / "schedules" / "s1.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.sd / "schedules").stat().st_mode & 0o777, 0o700)
+        self.fire()
+        self.assertEqual((self.sd / "schedules" / "s1.lock").stat().st_mode & 0o777, 0o600)
+        real = self.root / "real"
+        real.write_text("{}")
+        (self.sd / "schedules" / "s9.json").symlink_to(real)
+        self.assertEqual(self.run_cli("show", "--state-dir", str(self.sd), "--schedule", "s9").returncode, 2)
+        link = self.root / "linkstate"
+        link.symlink_to(self.sd)
+        self.assertEqual(self.run_cli("list", "--state-dir", str(link)).returncode, 2)
+        self.assertEqual(list((self.sd / "schedules").glob("*.tmp*")), [])
+
+    # SEC-5 / REV-5
+    def test_bounds(self):
+        for k, v in (("--window-seconds", "59"), ("--window-seconds", "0"), ("--max-attempts", "0"),
+                     ("--max-attempts", "6"), ("--max-attempts", "-1"), ("--max-runtime", "9"),
+                     ("--max-runtime", "601")):
+            self.assertEqual(self.cli_plan((k, v)).returncode, 2, (k, v))
+        self.assertEqual(self.cli_plan(("--window-seconds", "60"), ("--max-runtime", "10"),
+                                       ("--max-attempts", "5")).returncode, 0)
+
+    # SEC-6
+    def test_resume_requires_plan_opt_in(self):
+        self.plan()
+        self.fire(env={"SHIM_RESUME": "1"})
+        self.assertNotIn("--resume", self.queue_sends()[0])
+        self.plan(sid="s2", extra=("--resume",))
+        self.fire(sid="s2", now=T1, env={"SHIM_RESUME": "1"})
+        self.assertIn("--resume", self.queue_sends()[1])
+        self.plan(sid="s3", extra=("--resume",))
+        self.fire(sid="s3", now="2026-12-03T14:00:00Z")  # opted in but not discovered
+        self.assertNotIn("--resume", self.queue_sends()[2])
+
+    # SEC-7 / REV-7
+    def test_printed_lines_quoted_and_timezone_applied(self):
+        d = self.plan(sid="q1", extra=("--timezone", "America/Sao_Paulo"))
+        self.assertTrue(d["print_only"])
+        self.assertTrue(d["os_entry_install_after_opt_in"].startswith("CRON_TZ=America/Sao_Paulo\n"))
+        d = self.plan(sid="q2", extra=("--backend", "systemd", "--timezone", "UTC"))
+        self.assertIn("'0 9 * * * UTC'", d["os_entry_install_after_opt_in"])
+        r = self.run_cli("plan", "--state-dir", str(self.sd), "--harness", "codex", "--thread-id", THREAD,
+                         "--owner", "o", "--scope", "s", "--prompt", "p", "--timezone", "UTC",
+                         "--cadence", "c", "--expires-at", EXP, "--backend-spec", "0 9 * * *; rm -rf /",
+                         "--binding", str(self.binding))
+        self.assertEqual(r.returncode, 2)
+        odd = self.root / "my dir%x"
+        odd.mkdir()
+        r = self.run_cli("plan", "--state-dir", str(odd), "--harness", "codex", "--thread-id", THREAD,
+                         "--owner", "o", "--scope", "s", "--prompt", "p", "--timezone", "UTC",
+                         "--cadence", "c", "--expires-at", EXP, "--backend-spec", "0 9 * * *",
+                         "--binding", str(self.binding))
+        line = json.loads(r.stdout)["os_entry_install_after_opt_in"]
+        self.assertIn("my dir\\%x'", line)
+        self.assertIn("'", line)
+
+    def test_missing_schedules_dir_clean(self):
+        r = self.run_cli("list", "--state-dir", str(self.sd))
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+        r = self.run_cli("observe", "--state-dir", str(self.sd), "--schedule", "s1")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_reconcile_skips_locked_schedule(self):
+        self.plan()
+        self.plan(sid="s2")
+        lockf = open(self.sd / "schedules" / "s1.lock", "a+")
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            r = self.run_cli("reconcile", "--state-dir", str(self.sd))
+        finally:
+            lockf.close()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = {x["id"]: x for x in json.loads(r.stdout)}
+        self.assertEqual(rows["s1"]["skipped"], "lock_held")
+        self.assertIn("status", rows["s2"])
+
+    # SEC-8 / REV-6
+    def test_observe_survives_deep_json_and_ignores_tool_result_and_midtext(self):
+        self.plan()
+        _, a = self.fire()
+        ref = a["ref"]
+        deep = "[" * 100000 + "]" * 100000
+        ev = [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": f"quoting [marc-review {ref}] mid-text"}]}},
+        ]
+        self.rollout_text(deep + "\n" + "\n".join(json.dumps(e) for e in ev) + "\n")
+        o = json.loads(self.run_cli("observe", "--state-dir", str(self.sd), "--schedule", "s1").stdout)
+        self.assertEqual(o["result"], "no_evidence")
+
+    def test_custom_tool_call_counts_as_activity(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import director_schedule as ds
+        ref = "r-aaaaaaaaaaaa"
+        lines = [json.dumps(x) for x in (
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": f"[marc-review {ref}] x"}]}},
+            {"type": "response_item", "payload": {"type": "custom_tool_call"}})]
+        self.assertEqual(ds.scan_codex(lines, [ref]), {ref: "review_started"})
 
 
 if __name__ == "__main__":
