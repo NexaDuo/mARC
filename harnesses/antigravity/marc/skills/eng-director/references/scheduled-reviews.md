@@ -6,7 +6,7 @@ Read before creating, changing or restoring a periodic review. The adapter is
 
 <!-- rules:origin-required -->
 - **Use only for a periodic review the user explicitly asked for, with
-  explicit limits** (expiry, attempts, runtime, scope). Installing the plugin
+  explicit limits** (expiry, stale_after_windows, runtime, scope). Installing the plugin
   never installs or enables a schedule. Compatible with #69/#123/#156: no
   unbounded loop, no timer-driven backlog reconciliation. Each run reviews only
   the user's stated scope; claims, review gates and acceptance still apply.

@@ -685,6 +685,41 @@ class LifecycleTest(Base):
         self.assertEqual(self.show()["status"], "active")
         self.assertEqual(self.states()[1], "stale_unconfirmed")  # state never changed by observe
 
+    def test_resume_from_pause_judges_stale_refs_first(self):  # REV-12
+        self.plan()
+        self.fire(env={"SHIM_MODE": "fail"})
+        self.fire(now="2026-12-03T15:00:00Z")  # a stale, b sent
+        self.cli("pause", "--schedule", "s1", now="2026-12-03T15:30:00Z")
+        self.cli("resume-schedule", "--schedule", "s1", now="2026-12-03T18:00:00Z")  # b stale too
+        self.assertEqual(self.show()["status"], "stalled")
+        r, c = self.fire(now="2026-12-03T18:30:00Z")
+        self.assertEqual(c["reason"], "stalled")
+        self.assertEqual(len(self.queue_sends()), 2)
+
+    def test_stale_ref_with_received_evidence_is_not_a_stall(self):  # REV-13
+        self.plan()
+        _, a = self.fire()
+        self.rollout(a["ref"], complete=False)
+        self.cli("observe", "--schedule", "s1", now="2026-12-03T12:30:00Z")
+        self.fire(now="2026-12-03T15:00:00Z")  # a stale after having been received
+        _, c = self.fire(now="2026-12-03T18:00:00Z")  # b stale with no evidence: only one blind ref
+        self.assertEqual(c["result"], "enqueued")
+        self.assertEqual(len(self.queue_sends()), 3)
+
+    def test_paths_refuse_control_chars_and_print_absolute(self):  # SEC-12
+        for bad in ("/x\n* * * * * touch /tmp/pwned #", "/x\ty", "/x\r"):
+            r = self.cli_plan(("--binding", bad))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("printable", r.stdout + r.stderr)
+        r = self.run_cli("plan", "--state-dir", str(self.sd) + "/a\nb", "--id", "s9")
+        self.assertNotEqual(r.returncode, 0)
+        rel = os.path.relpath(self.binding)
+        r = self.cli_plan(("--binding", rel))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        line = json.loads(r.stdout)["os_entry_install_after_opt_in"]
+        self.assertIn(os.path.realpath(rel), line)
+        self.assertIn(os.path.realpath(str(self.sd)), line)
+
     def test_stale_boundary_and_stale_ref_not_reopened(self):
         self.plan()
         _, a = self.fire()

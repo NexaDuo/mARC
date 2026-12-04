@@ -96,6 +96,7 @@ def is_plugin_root(d):
 def state_dir(args, create=False):
     if not args.state_dir:
         raise Refused("--state-dir is required")
+    check_path("--state-dir", args.state_dir)
     p = Path(args.state_dir).expanduser()
     real = os.path.realpath(p)
     plugin_cache = os.path.realpath(os.path.expanduser("~/.claude/plugins"))
@@ -210,8 +211,9 @@ def trailing_stale(rec):
     for r in reversed(rec["requests"]):
         if r["state"] in NEVER_SENT:
             continue
+        evidence = any(h.get("state") in ("received", "review_started") for h in r.get("history", []))
         if r["state"] == "stale_unconfirmed" and not (
-                r.get("late_received") or r.get("late_completed") or r.get("owner_ack")):
+                evidence or r.get("late_received") or r.get("late_completed") or r.get("owner_ack")):
             n += 1
         else:
             break
@@ -262,6 +264,11 @@ def backend_lines(sid, spec, backend, tz, sd, binding_path):
     return {"install": f'schtasks /Create /TN marc-review-{sid} {spec} /TR "{cmd}"  '
                        f"(runs in the machine's local time; schtasks has no timezone option)",
             "remove": f"schtasks /Delete /TN marc-review-{sid} /F"}
+
+
+def check_path(name, s):
+    if not isinstance(s, str) or not s or not s.isprintable():
+        raise Refused(f"{name} must be one printable line (no newline, tab or control chars)")
 
 
 def check_text(name, s, cap):
@@ -324,7 +331,9 @@ def cmd_plan(args):
     exp = parse_ts(args.expires_at)
     if exp <= now:
         raise Refused("expires_at is not in the future")
-    lines = backend_lines(sid, args.backend_spec, args.backend, args.timezone, sd, os.path.abspath(args.binding))
+    check_path("--binding", args.binding)
+    lines = backend_lines(sid, args.backend_spec, args.backend, args.timezone,
+                          os.path.realpath(os.path.expanduser(str(sd))), os.path.realpath(args.binding))
     rec = {
         "id": sid, "schema": 2, "status": "active", "created_at": iso(now),
         "binding": {"harness": args.harness, "thread_id": args.thread_id, "owner": args.owner,
@@ -708,12 +717,17 @@ def set_status(args, new, allowed):
         rec = load(sd, args.schedule)
         if rec["status"] not in allowed:
             raise Refused(f"cannot move {rec['status']} -> {new}")
-        if new == "active":  # the one owner action that clears a stall: acknowledge the stale refs
+        t = now_utc(args)
+        was = rec["status"]
+        if new == "active" and was == "stalled":  # the owner action that clears a stall: acknowledge the stale refs
             for r in rec["requests"]:
                 if r["state"] == "stale_unconfirmed":
                     r["owner_ack"] = True
         rec["status"] = new
-        rec.setdefault("status_log", []).append({"at": iso(now_utc(args)), "status": new})
+        rec.setdefault("status_log", []).append({"at": iso(t), "status": new})
+        if new == "active" and was == "paused":  # judge stale refs before the next fire, never forget them
+            age_requests(rec, t)
+            new = rec["status"]
         save(sd, rec)
         out({"schedule": rec["id"], "status": new,
              "next": rec["cancel_procedure"] if new == "cancelled" else None})
