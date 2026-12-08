@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { createStyle, stripControls } from '../lib/style.js';
 import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, tempRoots, HARNESSES } from '../lib/main.js';
 import { tagToNpm, npmToTag } from '../lib/version.js';
-import { safeValue, spawnSpec, resolveExecutable, createRunner } from '../lib/process.js';
+import { safeValue, spawnSpec, resolveExecutable, createRunner, COMMAND_TIMEOUT_MS } from '../lib/process.js';
+import { createProgress } from '../lib/progress.js';
 import { classifyMarketplace, enrichMarketplaces, describeSource, redactSource, safeVersion, parsePlugins, parseMarketplaces, marketplaceWarnings, marketplaceMatches, sourceHasPointer, readCatalogSource } from '../lib/lists.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -2048,4 +2049,103 @@ test('#466 round 2 (REV-5/6): a row with no path is worded apart; a missing row 
   const list = JSON.stringify(JSON.parse(fixtures.claude).map(r => r.scope === 'project' ? { ...r, version: '26.11.14' } : r));
   const d = await doctorRun('claude', { list });
   assert.ok(d.text.some(l => l.includes('project path was not reported by the harness')) && !d.text.some(l => l.includes('--all-scopes') || l.includes('no longer exists')), d.text.join('|'));
+});
+
+// #498: progress during slow native commands, and per-harness output.
+function fakeTimers() {
+  const t = { ms: 0, cb: null, cleared: 0, now: () => t.ms,
+    setInterval: cb => { t.cb = cb; return { unref() {} }; }, clearInterval: () => { t.cb = null; t.cleared++; } };
+  t.at = ms => { t.ms = ms; if (t.cb) t.cb(); };
+  return t;
+}
+function fakeStream(isTTY, columns = 80) {
+  const s = { isTTY, columns, chunks: [], write(c) { s.chunks.push(c); return true; } };
+  return s;
+}
+// What a terminal would show after a series of \r-redrawn writes.
+function screen(text) {
+  let line = '';
+  for (const part of text.split('\r')) line = part + line.slice(part.length);
+  return line;
+}
+
+test('progress (TTY): live status line with elapsed time and timeout, cleared afterwards', async () => {
+  const t = fakeTimers(), stream = fakeStream(true);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  let finish;
+  const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+  t.at(100);
+  assert.equal(stream.chunks.length, 0, 'nothing before the show delay');
+  t.at(1200);
+  t.at(12400);
+  const shown = stream.chunks.join('');
+  assert.ok(stream.chunks.every(c => c.startsWith('\r')), 'every frame redraws in place');
+  assert.match(screen(shown), /running codex plugin list --json {2}12s \(timeout 120s\)/);
+  assert.ok(!shown.includes('\x1b') && !shown.includes('\n'), 'no escape sequences, no newline');
+  finish('out');
+  assert.equal(await done, 'out');
+  assert.equal(t.cleared, 1);
+  assert.equal(screen(stream.chunks.join('')).trim(), '', 'the status line is erased');
+});
+
+test('progress (TTY): line fits the terminal width, survives a failing command, ASCII without unicode', async () => {
+  const t = fakeTimers(), stream = fakeStream(true, 30);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  const done = p.track('running codex plugin marketplace list --json', () => new Promise((_, rej) => { t.at(2000); rej(new Error('boom')); }));
+  await assert.rejects(done, /boom/);
+  assert.ok(stream.chunks.slice(0, -1).every(c => c.length <= 30), 'at most columns-1 visible characters');
+  assert.match(stream.chunks[0], /^\r[|/\\-] /);
+  assert.equal(t.cleared, 1);
+  assert.equal(screen(stream.chunks.join('')).trim(), '');
+});
+
+test('progress (non-TTY and TERM=dumb): plain lines only after 10s, then every 30s, no control characters', async () => {
+  for (const [isTTY, env] of [[false, {}], [true, { TERM: 'dumb' }]]) {
+    const t = fakeTimers(), stream = fakeStream(isTTY);
+    const p = createProgress({ stream, env, timeoutMs: 120000, timers: t });
+    assert.equal(p.tty, false);
+    let finish;
+    const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+    t.at(9999);
+    assert.equal(stream.chunks.length, 0, 'a fast command prints nothing');
+    t.at(10000); t.at(39999);
+    assert.deepEqual(stream.chunks, ['running codex plugin list --json: still running after 10s (timeout 120s)\n']);
+    t.at(40000);
+    assert.equal(stream.chunks.length, 2);
+    assert.match(stream.chunks[1], /after 40s \(timeout 120s\)\n$/);
+    finish();
+    await done;
+    const all = stream.chunks.join('');
+    assert.ok(!/[\r\x1b]/.test(all), 'no CR or ESC in non-TTY output');
+    assert.equal(stream.chunks.length, 2, 'nothing written on completion');
+  }
+});
+
+test('install prints each harness section before reading the next harness (#498)', async () => {
+  const events = [];
+  const calls = [];
+  const base = runner(calls);
+  const run = async (h, args, options) => { events.push(`run ${h} ${args.join(' ')}`); return base(h, args, options); };
+  await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'], { release, run, log: l => events.push(`log ${l}`),
+    isTTY: false, env: {}, stdoutIsTTY: false, home: '/nonexistent/home', stderr: fakeStream(false) });
+  const claudeLine = events.findIndex(e => /^log claude: /.test(e));
+  const codexRead = events.indexOf('run codex plugin list --json');
+  assert.ok(claudeLine >= 0 && codexRead >= 0, events.join('\n'));
+  assert.ok(claudeLine < codexRead, `claude section printed before the codex read:\n${events.join('\n')}`);
+});
+
+test('every native command is tracked with its label and the enforced timeout; output clears the status line', async () => {
+  const seen = [];
+  let clears = 0;
+  const progress = { tty: false, clear: () => { clears++; }, track: async (label, fn) => { seen.push(label); return fn(); } };
+  const calls = [];
+  const logs = [];
+  await main(['install', '--dry-run', '--harness', 'codex'], { release, run: runner(calls), log: l => logs.push(l), isTTY: false,
+    env: {}, stdoutIsTTY: false, home: '/nonexistent/home', progress });
+  assert.deepEqual(seen, calls.map(([h, args]) => `running ${h} ${args.join(' ')}`));
+  assert.ok(seen.includes('running codex plugin list --json'));
+  assert.ok(clears >= logs.length && logs.length > 0, 'each log line clears the status line first');
+  assert.equal(COMMAND_TIMEOUT_MS, 120000);
+  const src = await readFile(path.join(ROOT, 'launcher/lib/process.js'), 'utf8');
+  assert.match(src, /}, COMMAND_TIMEOUT_MS\);/, 'the runner enforces the displayed limit');
 });

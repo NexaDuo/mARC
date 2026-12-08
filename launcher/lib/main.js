@@ -3,7 +3,8 @@ import os from 'node:os';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { createRunner, resolveExecutable, safeValue } from './process.js';
+import { createRunner, resolveExecutable, safeValue, COMMAND_TIMEOUT_MS } from './process.js';
+import { createProgress } from './progress.js';
 import { tagToNpm } from './version.js';
 import { createStyle, stripControls } from './style.js';
 import { safeVersion, parsePlugins, describeSource, parseMarketplaces, marketplaceWarnings, marketplaceMatches, sourceHasPointer, readCatalogSource,
@@ -670,7 +671,13 @@ export async function main(argv, { release, run = createRunner(), log = console.
   isTTY = Boolean(process.stdin.isTTY), selectScopes, discover = h => resolveExecutable(h), confirm, confirmLocal, cwd = process.cwd(), tmpRoot,
   env = process.env, platform = process.platform,
   home = (platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir(), stdoutIsTTY = Boolean(process.stdout.isTTY), columns = process.stdout.columns,
-  style = createStyle({ env, isTTY: stdoutIsTTY, platform }) } = {}) {
+  style = createStyle({ env, isTTY: stdoutIsTTY, platform }), stderr = process.stderr,
+  progress = createProgress({ stream: stderr, env, unicode: style.unicode, timeoutMs: COMMAND_TIMEOUT_MS }) } = {}) {
+  // #498: every native command shows what runs, for how long, against which limit;
+  // the status line is cleared before any normal output.
+  const runNative = run, logLine = log;
+  run = (...a) => progress.track(`running ${a[0]} ${(a[1] || []).join(' ')}`, () => runNative(...a));
+  log = (...a) => { progress.clear(); logLine(...a); };
   const opts = parseArgs(argv);
   if (opts.help) { log(HELP); return 0; }
   if (tagToNpm(release.tag) !== release.npm) throw new Error('Invalid embedded release version');
@@ -691,63 +698,66 @@ export async function main(argv, { release, run = createRunner(), log = console.
   if (opts.deprecatedForceLocal) out.deprecated('--force-local is deprecated and ignored; --force now covers local sources with a typed confirmation');
   if (opts.dryRun) out.note('dry run: no changes will be made');
   else if (style.enabled) log('');
-  out.begin(opts.harnesses);
   const fstate = new Map(), ctx = { aborted: false };
-  if (opts.command === 'install') for (const h of opts.harnesses.filter(x => x !== 'agy')) {
-    fstate.set(h, await readState(h, { opts, run, cwd, home, platform, release, env }));
-  }
-  // #466: choose which stale project/local installs to update. Only the chosen,
-  // existing entries are ever written; hints cover the rest.
-  for (const [h, f] of fstate) {
-    if (!f.scoped?.length || !['none', 'update'].includes(f.action)) continue;
-    const labelled = f.scoped.map(e => ({ ...e, label: `${displayProject(e.projectPath, home, platform)}  ${e.scope}  ${safeVersion(e.version)} -> ${release.tag}${e.exists ? '' : '  (missing: directory gone, not updated)'}` }));
-    let chosen = [];
-    if (opts.allScopes) chosen = labelled.filter(e => e.exists);
-    else if (isTTY && !opts.yes && !opts.dryRun) {
-      chosen = selectScopes ? await selectScopes(labelled) : await promptScopes(labelled, log);
-    }
-    const ok = new Set(labelled.filter(e => e.exists).map(e => e.key));
-    f.selected = labelled.filter(e => ok.has(e.key) && (chosen ?? []).some(c => c === e || c?.key === e.key));
-    f.unselected = labelled.filter(e => !f.selected.includes(e));
-  }
-  for (const p of plan(opts)) {
-    const f = fstate.get(p.harness);
-    if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
-    if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
-    if (f?.action === 'error') {
-      out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
-      continue;
-    }
-    const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
-    for (const hint of f?.hints ?? []) if (!chosenKeys.has(hint.key)) out.line(p.harness, 'info', hint.text);
-    // With a user-scope install present, the 'none' branch below prints the same line: say it once.
-    if (f?.scopedBlocked && !f.registered && !f.mine.length) out.line(p.harness, 'warn', NO_MARKET(p.harness));
-    const gone = (f?.unselected ?? []).filter(e => !e.exists), fixable = (f?.unselected ?? []).filter(e => e.exists);
-    if (fixable.length && !opts.allScopes && !opts.scope) out.line(p.harness, 'info', `${p.harness}: ${fixable.length} project/local install(s) out of date; run npx @nexaduo/marc install --all-scopes (or install in a terminal to choose)`);
-    // A missing row is reported once, here (its hint is suppressed in readState).
-    for (const e of gone) out.line(p.harness, opts.allScopes ? 'warn' : 'info', `${p.harness}: skipped ${e.scope} scope at ${displayProject(e.projectPath, home, platform)}: project directory no longer exists; registry entry removal is tracked in #470`);
-    if (['replace', 'update', 'refuse'].includes(f?.action)) {
-      for (const l of forceLines(p.harness, f, opts, home, platform)) out.line(p.harness, l.role, l.text);
-      if (f.action === 'refuse') f.shown = true;
-    } else if (f?.action === 'none' && f.mine.length) {
-      // 'none' with a registered matching marketplace means current; without one the version was never checked.
-      if (!f.registered) out.line(p.harness, 'warn', NO_MARKET(p.harness));
-      else if (!f.note) out.line(p.harness, 'info', `${p.harness}: already current`);
-    }
-    else for (const args of p.commands) out.line(p.harness, 'cmd', `${p.harness} ${args.join(' ')}`);
-    if (f?.selected?.length) {
-      if (f.action !== 'update') out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, 'user')[0].join(' ')}`);
-      for (const e of f.selected) {
-        out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, e.scope)[1].join(' ')}   (cwd ${displayProject(e.projectPath, home, platform)})`);
-        out.line(p.harness, 'warn', `Claude may edit ${displayProject(path.join(e.projectPath, '.claude', settingsFile(e.scope)), home, platform)} (${e.scope} scope)`);
-      }
-    }
-  }
   const replacing = h => fstate.get(h)?.action === 'replace';
   let status = 0;
-  if (opts.harnesses.includes('claude') && opts.command !== 'doctor' && !replacing('claude')) {
-    const scope = opts.scope || 'user';
-    if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
+  // #498: read, choose and print one harness at a time, so a slow harness never
+  // holds back the sections already known.
+  for (const p of plan(opts)) {
+    if (opts.command === 'install' && p.harness !== 'agy') {
+      fstate.set(p.harness, await readState(p.harness, { opts, run, cwd, home, platform, release, env }));
+    }
+    const f = fstate.get(p.harness);
+    // #466: choose which stale project/local installs to update. Only the chosen,
+    // existing entries are ever written; hints cover the rest.
+    if (f?.scoped?.length && ['none', 'update'].includes(f.action)) {
+      const labelled = f.scoped.map(e => ({ ...e, label: `${displayProject(e.projectPath, home, platform)}  ${e.scope}  ${safeVersion(e.version)} -> ${release.tag}${e.exists ? '' : '  (missing: directory gone, not updated)'}` }));
+      let chosen = [];
+      if (opts.allScopes) chosen = labelled.filter(e => e.exists);
+      else if (isTTY && !opts.yes && !opts.dryRun) {
+        chosen = selectScopes ? await selectScopes(labelled) : await promptScopes(labelled, log);
+      }
+      const ok = new Set(labelled.filter(e => e.exists).map(e => e.key));
+      f.selected = labelled.filter(e => ok.has(e.key) && (chosen ?? []).some(c => c === e || c?.key === e.key));
+      f.unselected = labelled.filter(e => !f.selected.includes(e));
+    }
+    const section = () => {
+      if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
+      if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
+      if (f?.action === 'error') {
+        out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
+        return;
+      }
+      const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
+      for (const hint of f?.hints ?? []) if (!chosenKeys.has(hint.key)) out.line(p.harness, 'info', hint.text);
+      // With a user-scope install present, the 'none' branch below prints the same line: say it once.
+      if (f?.scopedBlocked && !f.registered && !f.mine.length) out.line(p.harness, 'warn', NO_MARKET(p.harness));
+      const gone = (f?.unselected ?? []).filter(e => !e.exists), fixable = (f?.unselected ?? []).filter(e => e.exists);
+      if (fixable.length && !opts.allScopes && !opts.scope) out.line(p.harness, 'info', `${p.harness}: ${fixable.length} project/local install(s) out of date; run npx @nexaduo/marc install --all-scopes (or install in a terminal to choose)`);
+      // A missing row is reported once, here (its hint is suppressed in readState).
+      for (const e of gone) out.line(p.harness, opts.allScopes ? 'warn' : 'info', `${p.harness}: skipped ${e.scope} scope at ${displayProject(e.projectPath, home, platform)}: project directory no longer exists; registry entry removal is tracked in #470`);
+      if (['replace', 'update', 'refuse'].includes(f?.action)) {
+        for (const l of forceLines(p.harness, f, opts, home, platform)) out.line(p.harness, l.role, l.text);
+        if (f.action === 'refuse') f.shown = true;
+      } else if (f?.action === 'none' && f.mine.length) {
+        // 'none' with a registered matching marketplace means current; without one the version was never checked.
+        if (!f.registered) out.line(p.harness, 'warn', NO_MARKET(p.harness));
+        else if (!f.note) out.line(p.harness, 'info', `${p.harness}: already current`);
+      }
+      else for (const args of p.commands) out.line(p.harness, 'cmd', `${p.harness} ${args.join(' ')}`);
+      if (f?.selected?.length) {
+        if (f.action !== 'update') out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, 'user')[0].join(' ')}`);
+        for (const e of f.selected) {
+          out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, e.scope)[1].join(' ')}   (cwd ${displayProject(e.projectPath, home, platform)})`);
+          out.line(p.harness, 'warn', `Claude may edit ${displayProject(path.join(e.projectPath, '.claude', settingsFile(e.scope)), home, platform)} (${e.scope} scope)`);
+        }
+      }
+    };
+    section();
+    if (p.harness === 'claude' && opts.command !== 'doctor' && !replacing('claude')) {
+      const scope = opts.scope || 'user';
+      if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
+    }
   }
   out.flush();
   if (opts.dryRun) return [...fstate.values()].some(f => f.action === 'error') ? 1 : status;
