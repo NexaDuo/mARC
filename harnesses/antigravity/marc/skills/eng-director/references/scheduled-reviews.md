@@ -73,7 +73,7 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
   uses `list2cmdline` quoting, is untested, and runs in local time. `CRON_TZ=`
   changes the zone of every later line in that crontab and is ignored by some
   crons (Debian/Ubuntu); check your cron before relying on it.
-- **Candidates only (no live server here).** The auth and connection notes
+- **Candidates only (not exercised by the real run).** The auth and connection notes
   come from text matches on the send output; a thread
   whose turn waits on approval after delivery looks like a stuck
   `review_started` and is not detected. `target_missing` means no rollout file,
@@ -81,6 +81,10 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
 - Evidence can be spoofed by anyone who knows the ref and can write the
   transcript; it is a monitoring signal and grants no authority. The marker
   must start a user message and `tool_result` content is ignored.
-- **Tested so far: hermetic fakes only** (fake `codex`, synthetic transcripts,
-  fake clock). Real Codex delivery to an idle or busy thread is unproven and
-  needs owner authorization (disposable thread, model calls, a daemon).
+- **Tested:** hermetic fakes (fake `codex`, synthetic transcripts, fake
+  clock) and one owner-authorized real run (2026-12-08, #487): codex-cli
+  0.172.0, local unix-socket daemon, disposable thread. Idle: one `fire`, one
+  delivered ref, one completed turn. Busy: no concurrent turn, no
+  interruption, delivered after the active turn. Other Codex versions,
+  `--resume`, remote servers and the Claude Code transcript path remain
+  unproven.
