@@ -73,7 +73,7 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
   uses `list2cmdline` quoting, is untested, and runs in local time. `CRON_TZ=`
   changes the zone of every later line in that crontab and is ignored by some
   crons (Debian/Ubuntu); check your cron before relying on it.
-- **Candidates only (no live server here).** The auth and connection notes
+- **Candidates only (not exercised by the real run).** The auth and connection notes
   come from text matches on the send output; a thread
   whose turn waits on approval after delivery looks like a stuck
   `review_started` and is not detected. `target_missing` means no rollout file,
