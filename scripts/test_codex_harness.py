@@ -77,6 +77,7 @@ class CodexRegression(unittest.TestCase):
     def test_entrypoint_budget_all_harnesses(self):
         for path in (ROOT / 'harnesses').glob('*/marc/skills/tech-lead/SKILL.md'):
             self.assertLessEqual(path.stat().st_size, SKILL_ENTRY_MAX_BYTES, str(path))
+        for path in (ROOT / 'harnesses').glob('*/marc/skills/*/SKILL.md'):
             for target in re.findall(r'\]\((references/[^)#]+)(?:#[^)]*)?\)', path.read_text()):
                 self.assertTrue((path.parent / target).is_file(), f'{path}: {target}')
 

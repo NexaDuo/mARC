@@ -4,7 +4,7 @@
 Codex injects at most 8,000 bytes of a skill's SKILL.md and truncates the rest
 (MAX_SKILL_PROMPT_BYTES in codex-rs/ext/skills/src/render.rs). The worst case
 is the UTF-8 byte length plus one byte per bare LF (a Windows CRLF checkout).
-Codex skills must stay <= LIMIT; eng-director additionally <= MARGIN.
+Codex skills must stay <= LIMIT; eng-director and init additionally <= MARGIN.
 Other harnesses' leader skills are measured and printed only.
 """
 import glob
@@ -15,9 +15,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIMIT = 8000
 MARGIN = 7000
-MARGIN_SKILLS = {"eng-director"}
-# Known-over-limit skills, printed as PENDING on every run (not silently skipped).
-PENDING = {"init": "#486: over the Codex 8,000 B skill limit; rewrite is a follow-up"}
+MARGIN_SKILLS = {"eng-director", "init"}
 
 
 def worst_case_bytes(data: bytes) -> int:
@@ -49,19 +47,10 @@ class CodexSkillSize(unittest.TestCase):
         failures = []
         for name, size in skills:
             print(f"codex/{name}: {size} B")
-            if name in PENDING:
-                print(f"PENDING {name}: {size} B ({PENDING[name]})")
-                continue
             cap = MARGIN if name in MARGIN_SKILLS else LIMIT
             if size > cap:
                 failures.append(f"{name}: {size} B > {cap} B")
         self.assertFalse(failures, "; ".join(failures))
-
-    def test_pending_still_pending(self):
-        sizes = dict(_skills("codex"))
-        for name in PENDING:
-            if name in sizes and sizes[name] <= LIMIT:
-                self.fail(f"{name} is now within the limit; remove it from PENDING")
 
     def test_report_other_harnesses(self):
         for harness in ("claude-code", "copilot", "antigravity"):
