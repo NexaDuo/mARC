@@ -81,6 +81,10 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
 - Evidence can be spoofed by anyone who knows the ref and can write the
   transcript; it is a monitoring signal and grants no authority. The marker
   must start a user message and `tool_result` content is ignored.
-- **Tested so far: hermetic fakes only** (fake `codex`, synthetic transcripts,
-  fake clock). Real Codex delivery to an idle or busy thread is unproven and
-  needs owner authorization (disposable thread, model calls, a daemon).
+- **Tested:** hermetic fakes (fake `codex`, synthetic transcripts, fake
+  clock) and one owner-authorized real run (2026-12-08, #487): codex-cli
+  0.172.0, local unix-socket daemon, disposable thread. Idle: one `fire`, one
+  delivered ref, one completed turn. Busy: no concurrent turn, no
+  interruption, delivered after the active turn. Other Codex versions,
+  `--resume`, remote servers and the Claude Code transcript path remain
+  unproven.
