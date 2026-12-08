@@ -8,6 +8,30 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.8] - 2026-12-08
+
+### Added
+- Eng-director (#485): `harness_quota.py` compares quota across harnesses. An unknown quota is
+  never treated as idle, and rerouting is proposal-only: the director proposes moving eligible
+  work and never moves it on its own.
+- Eng-director (#487): `director_schedule.py`, a bounded, opt-in scheduled-review adapter. It
+  sends at most once per ref, installs no schedule, and records completion from transcript
+  evidence only. Validated in a real Codex idle/busy run.
+
+### Changed
+- Eng-director (#486): the skill entry is now under the Codex 8,000 B skill-injection cap, with
+  detail moved to references. A CI size gate keeps it there.
+- Init (#486): the skill entry is now under the same Codex cap, with detail moved verbatim to
+  references and a link check over all skill entries.
+- Codex read-only profile probe covers a trusted project config (#358).
+- `test_installed_harness.py --source` works for Codex and Copilot (#477).
+- `test_token_sentinel.py` is hermetic across harness copies (#386).
+- Plugin rollback is documented as unsupported, with the `team.toml` consequence (#174).
+
+### Fixed
+- Bench (#282): `manifest.json` is built with `jq`, and `git describe` is hardened against refs
+  that start with `-`.
+
 ## [26.11.27] - 2026-11-27
 
 ### Added
