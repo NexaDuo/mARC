@@ -7,7 +7,7 @@ number in this flow.
 **Batch the probes into ONE block.** Run all discovery in a single Bash
 invocation so onboarding doesn't fire a permission prompt per `gh` call (a dogfood
 run fired ~7). This block is read-only discovery — the **Write confirmations
-below (steps 2-4 of the one rule) are the intentional safety gate and are NOT
+in the entry's one rule (its steps 2-4) are the intentional safety gate and are NOT
 what we are reducing**; every file write still stops for an explicit "yes".
 
 ```bash

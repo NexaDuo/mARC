@@ -55,13 +55,18 @@ safety rules that apply to that step.
 3. **Artifact 3, `enabledPlugins` pin in `.codex/settings.json`.** Read
    [settings pin](references/settings-pin.md) before composing it. Merge, never
    clobber; do not write if `PLUGIN_ID` is empty.
-4. **Wrap up.** The wrap-up text is at the end of the settings-pin reference:
-   summarize written and skipped artifacts with absolute paths.
+4. **Wrap up** (always, even if artifact 3 was declined). Summarize written and
+   skipped artifacts with absolute paths. If `team.toml` was written, remind the
+   user the SessionStart hook prints it next session and its `TODO` fields need
+   filling in. Say `/marc:init` can be re-run to add skipped artifacts.
 
 ## Stop conditions
 - No explicit "yes" for an artifact: skip it and leave the repo untouched.
 - `gh` unauthenticated or a value unreadable: continue with a `TODO`
   placeholder and tell the user what to fill in.
-- `.agents` and `.codex` identical: no legacy migration, no
-  deletion (see the team.toml reference).
+- `.agents` and `.codex` identical: the `.codex/team.toml`
+  legacy move does not apply, so delete nothing. The separate `team.config`
+  migration is unaffected (see the team.toml reference).
+- Existing `team.toml` (new or legacy path): never overwrite without showing the
+  current content and the replacement and getting a "yes" (team.toml reference).
 - Existing `AGENTS.md`: show that it exists and stop for that artifact.
