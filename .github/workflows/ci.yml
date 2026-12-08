@@ -930,6 +930,11 @@ jobs:
       - name: director contact probe self-test
         run: python3 core/scripts/test_director_contact_probe.py
 
+      # 8c-sched. Scheduled-review adapter self-test (issue #487): fake codex shim,
+      #     fake clock, no model call, no OS schedule.
+      - name: director schedule self-test
+        run: python3 core/scripts/test_director_schedule.py
+
       # 8c-quota. Cross-harness quota reader self-test (issue #485): hermetic
       #     CODEX_HOME fixtures, read-only, unknown never zero.
       - name: harness quota self-test
