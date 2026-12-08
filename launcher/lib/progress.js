@@ -18,23 +18,24 @@ const TICK_MS = 250;
 const realTimers = { setInterval, clearInterval, now: () => Date.now() };
 
 export function createProgress({ stream = process.stderr, isTTY = Boolean(stream?.isTTY), env = process.env,
-  unicode = false, columns = stream?.columns, timeoutMs, timers = realTimers } = {}) {
+  unicode = false, columns, timeoutMs, timers = realTimers } = {}) {
   const tty = Boolean(isTTY) && env.TERM !== 'dumb';
   const frames = unicode ? ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] : ['|', '/', '-', '\\'];
   const limit = Math.round(timeoutMs / 1000);
   let active = null, drawn = 0;
   const write = text => { try { stream.write(text); } catch { /* progress is best effort */ } };
-  const width = () => (Number.isInteger(columns) && columns > 1 ? columns - 1 : 79);
+  // Read the width on every draw: the terminal may be resized during a long wait.
+  const width = () => { const c = columns ?? stream?.columns; return Number.isInteger(c) && c > 1 ? c - 1 : 79; };
   const clear = () => {
     if (!drawn) return;
-    write(`\r${' '.repeat(drawn)}\r`);
+    write(`\r${' '.repeat(Math.min(drawn, width()))}\r`);
     drawn = 0;
   };
   const draw = () => {
     const secs = Math.floor((timers.now() - active.start) / 1000);
     let text = `${frames[active.frame++ % frames.length]} ${active.label}  ${secs}s (timeout ${limit}s)`;
     if (text.length > width()) text = text.slice(0, width());
-    write(`\r${text}${' '.repeat(Math.max(0, drawn - text.length))}`);
+    write(`\r${text}${' '.repeat(Math.max(0, Math.min(drawn, width()) - text.length))}`);
     drawn = text.length;
   };
   const tick = () => {

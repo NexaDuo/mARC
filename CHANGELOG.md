@@ -12,7 +12,9 @@ date whose `YY.M.D` is already taken.
 - Launcher (#498): `npx @nexaduo/marc install` no longer sits silent while a harness check runs.
   Each native command shows a live status line (command, elapsed seconds, the 120 s timeout) in a
   terminal, or a plain "still running" line after 10 s when output is not a terminal. Each harness's
-  section prints as soon as its state is read. Plan, consent and exit codes are unchanged.
+  section prints as soon as its state is read, so in plain output the Claude `--scope` warning
+  now closes the Claude section instead of ending the plan. The plan's commands, consent and exit
+  codes are unchanged.
 
 ## [26.12.8] - 2026-12-08
 

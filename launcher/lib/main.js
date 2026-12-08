@@ -184,11 +184,9 @@ const BANNER = [
 
 export function makeOut(log, st, { columns } = {}) {
   const p = st.paint;
-  const pending = new Map();
   const last = new Map();
-  let buffering = false, group = null;
+  let group = null;
   const put = (h, text) => {
-    if (buffering) { if (!pending.has(h)) pending.set(h, []); pending.get(h).push(text); return; }
     if (h !== group) { if (group !== null) log(''); log(p('harness', `# ${h}`)); group = h; }
     log(text);
   };
@@ -206,14 +204,8 @@ export function makeOut(log, st, { columns } = {}) {
     deprecated(text) { log(st.enabled ? p('warn', `! ${text}`) : text); },
     note(text) { if (st.enabled) { log(p('dim', `* ${text}`)); log(''); } },
     cmdLine(text) { log(st.enabled ? `${p('dim', '$ ')}${p('cmd', text)}` : text); },
-    begin(harnesses) { if (st.enabled) { buffering = true; for (const h of harnesses) pending.set(h, []); } },
-    flush() {
-      last.clear(); // pre-consent lines must not become a result detail
-      if (!buffering) return;
-      buffering = false;
-      for (const [h, lines] of pending) for (const l of lines) put(h, l);
-      pending.clear();
-    },
+    // Pre-consent lines must not become a result detail. Output is never buffered (#498).
+    flush() { last.clear(); },
     // role: info | dim | warn | error | cmd
     line(h, role, text) {
       if (role !== 'cmd') last.set(h, text);

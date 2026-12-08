@@ -882,15 +882,15 @@ test('strip regex covers ALM, Mongolian vowel separator and word-joiner range', 
   }
 });
 
-test('buffered color mode keeps a line for a harness not registered via begin()', () => {
+test('color mode prints lines as they come, grouped under one header per harness (#498)', () => {
   const logs = [];
   const out = makeOut(l => logs.push(l), createStyle({ env: { FORCE_COLOR: '1' }, isTTY: false }));
-  out.begin(['claude']);
-  out.line('codex', 'warn', 'codex: late');
   out.line('claude', 'warn', 'claude: early');
+  assert.equal(logs.length, 2, 'printed at once: header + line, nothing buffered');
+  out.line('codex', 'warn', 'codex: late');
   out.flush();
   const text = logs.map(l => l.replace(SGR, ''));
-  assert.deepEqual(text.filter(l => /late|early/.test(l)), ['  ! claude: early', '  ! codex: late']);
+  assert.deepEqual(text, ['# claude', '  ! claude: early', '', '# codex', '  ! codex: late']);
 });
 
 test('result detail reflects the outcome, not a pre-consent warning; doctor exceptions show the error', async () => {
@@ -2121,17 +2121,45 @@ test('progress (non-TTY and TERM=dumb): plain lines only after 10s, then every 3
   }
 });
 
-test('install prints each harness section before reading the next harness (#498)', async () => {
-  const events = [];
-  const calls = [];
-  const base = runner(calls);
-  const run = async (h, args, options) => { events.push(`run ${h} ${args.join(' ')}`); return base(h, args, options); };
-  await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'], { release, run, log: l => events.push(`log ${l}`),
-    isTTY: false, env: {}, stdoutIsTTY: false, home: '/nonexistent/home', stderr: fakeStream(false) });
-  const claudeLine = events.findIndex(e => /^log claude: /.test(e));
-  const codexRead = events.indexOf('run codex plugin list --json');
-  assert.ok(claudeLine >= 0 && codexRead >= 0, events.join('\n'));
-  assert.ok(claudeLine < codexRead, `claude section printed before the codex read:\n${events.join('\n')}`);
+test('install prints each harness section before reading the next harness, plain and color (#498)', async () => {
+  for (const color of [false, true]) {
+    const events = [];
+    const calls = [];
+    const base = runner(calls);
+    const run = async (h, args, options) => { events.push(`run ${h} ${args.join(' ')}`); return base(h, args, options); };
+    const env = color ? { FORCE_COLOR: '1' } : {};
+    await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'], { release, run,
+      log: l => events.push(`log ${String(l).replace(SGR, '')}`), isTTY: false, env, stdoutIsTTY: false, columns: 20,
+      home: '/nonexistent/home', stderr: fakeStream(false) });
+    const claudeLine = events.findIndex(e => /^log +(\* )?claude: /.test(e));
+    const codexRead = events.indexOf('run codex plugin list --json');
+    assert.ok(claudeLine >= 0 && codexRead >= 0, events.join('\n'));
+    assert.ok(claudeLine < codexRead, `color=${color}: claude section printed before the codex read:\n${events.join('\n')}`);
+  }
+});
+
+test('Claude --scope warning closes the Claude section, before the next harness (#498)', async () => {
+  const logs = [];
+  await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex', '--scope', 'project'], { release, run: runner([]),
+    log: l => logs.push(l), isTTY: false, env: {}, stdoutIsTTY: false, home: '/nonexistent/home', stderr: fakeStream(false) });
+  const warn = logs.findIndex(l => /^Claude may edit .*\(project scope\)$/.test(l));
+  const firstCodex = logs.findIndex(l => /^codex/.test(l));
+  const lastClaude = logs.findLastIndex(l => /^claude/.test(l));
+  assert.ok(warn > lastClaude && warn < firstCodex, logs.join('\n'));
+});
+
+test('progress (TTY): width is re-read on every draw and the erase never wraps', async () => {
+  const t = fakeTimers(), stream = fakeStream(true, 80);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  let finish;
+  const done = p.track('running codex plugin marketplace list --json', () => new Promise(r => { finish = r; }));
+  t.at(1000);
+  assert.ok(stream.chunks[0].length > 30);
+  stream.columns = 20;
+  t.at(2000);
+  finish();
+  await done;
+  assert.ok(stream.chunks.slice(1).every(c => c.replace(/\r/g, '').length <= 19), stream.chunks.map(c => JSON.stringify(c)).join('\n'));
 });
 
 test('every native command is tracked with its label and the enforced timeout; output clears the status line', async () => {
