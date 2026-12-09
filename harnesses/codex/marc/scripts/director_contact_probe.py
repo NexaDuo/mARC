@@ -128,9 +128,14 @@ def find_binary(name):
     win = sys.platform == "win32"
     names = [name]
     if win:
-        allowed = {".COM", ".EXE", ".BAT", ".CMD"}
-        pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
-        names += [name + x.lower() for x in pathext.split(";") if x.upper() in allowed]
+        # Never the bare name on Windows: npm installs an extensionless shell
+        # script next to `<name>.cmd`, which Windows cannot run (REV-9/SEC-7, #512).
+        allowed = (".COM", ".EXE", ".BAT", ".CMD")
+        if os.path.splitext(name)[1].upper() in allowed:
+            names = [name]
+        else:
+            pathext = os.environ.get("PATHEXT") or ";".join(allowed)
+            names = [name + x.lower() for x in pathext.split(";") if x.upper() in allowed]
     for d in entries:
         for n in names:
             c = os.path.join(d, n)

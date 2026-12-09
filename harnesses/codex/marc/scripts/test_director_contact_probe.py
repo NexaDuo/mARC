@@ -397,6 +397,26 @@ class ProbeTest(unittest.TestCase):
             with mock.patch.object(m.sys, "platform", "win32"), \
                     mock.patch.dict(os.environ, {"PATH": ".", "PATHEXT": ".EXE"}):
                 self.assertIsNone(m.find_binary("agy"))
+            # REV-9/SEC-7 (#512): npm's extensionless shim next to the .cmd is never picked
+            (self.bin / "claude").write_text("#!/bin/sh\n")
+            (self.bin / "claude.cmd").write_text("@echo off")
+            (self.bin / "claude.ps1").write_text("x")
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".COM;.EXE;.BAT;.CMD;.PS1"}):
+                self.assertEqual(m.find_binary("claude"), str(self.bin / "claude.cmd"))
+            # empty PATHEXT falls back to the default allowed list
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ""}):
+                self.assertEqual(m.find_binary("claude"), str(self.bin / "claude.cmd"))
+            # a name that already carries an allowed extension resolves as given
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".EXE"}):
+                self.assertEqual(m.find_binary("claude.cmd"), str(self.bin / "claude.cmd"))
+            # only the extensionless shim present: not found on Windows
+            (self.bin / "claude.cmd").unlink()
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".CMD"}):
+                self.assertIsNone(m.find_binary("claude"))
         finally:
             os.chdir(old)
 
