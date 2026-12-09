@@ -8,6 +8,29 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.9] - 2026-12-09
+
+### Added
+- Dispatch (#508): detached and sync dispatches run each worker in its harness's JSON mode
+  (Claude and agy `--output-format json`, Codex `exec --json`). `result.json` records
+  `harness_session_id`, numeric `usage` (finite values below 2^63 only, never text), `harness_status`
+  and the final `result` text (with `result_truncated` at the cap). Raw `stdout` is kept, and success
+  still follows the exit code. The Codex read-only probe reads its rows only from the real `probe.sh`
+  output in the JSONL stream. Field names come from the docs; real-run checks are proposed in #508.
+
+### Changed
+- Eng-director (#509): the contact probe reports its OS domain (`linux`/`wsl`/`windows`/`macos`) and
+  strict help-derived capabilities (`codex queue`, `claude agents --json`, `notify_when_idle`, agy
+  `stream-json`/`acp`). A team in another OS domain (`--team-domain`) keeps only the inbox, because
+  SendMessage does not cross WSL and native Windows. Binaries resolve only through absolute PATH
+  entries; on Windows, npm's extensionless shim is never chosen over `<name>.cmd`.
+  `operations.md` documents all of it.
+
+### Fixed
+- Hooks (#510): the `team-toml-dump` SessionStart hook reads at most 8,001 bytes of `team.toml`,
+  prints whole lines up to 8,000 bytes, and ends with a pointer to the file when it truncates. An
+  unreadable file prints one clear line. Files within the budget print unchanged.
+
 ## [26.12.8.2] - 2026-12-08
 
 ### Fixed
