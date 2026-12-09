@@ -52,6 +52,16 @@ Exit codes: 0 matrix as expected; 1 matrix changed (a Codex upgrade changed the
 profile semantics, or the probe found a hole); 2 the probe could not run (codex
 missing, sandbox failed to start, control run not clean; in --exec mode also a
 failed exec, an absent probe sentinel or any missing row).
+
+Residual limit of --exec (#508 SEC-4): rows are taken only from the recorded output
+of the `bash probe.sh` command item, never from the model's reply, but the side-effect
+check sees only what still exists after exit. A model with write access could delete
+its own files before exiting and leave no trace; the row for that probe would still
+show the (allowed) exit code from the real command, so a hole shows up there, but a
+profile that let a write through AND let the model clean it up is not provable from
+outside. Likewise a hostile model with a write hole could write and run a substitute
+probe.sh and obtain clean rows from it; the side-effect check is the backstop, not a
+proof. The owner's --exec run is a manual spot check, not a tamper-proof attestation.
 """
 from __future__ import annotations
 
@@ -61,6 +71,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import stat
@@ -262,15 +273,95 @@ PROJECT_CONFIG = f"{OVERRIDE_LINE}\n[features]\n{CONTROL_FEATURE} = true\n"
 EXEC_CASES = ("no-config", "user-config", "project-config")
 
 
+END_MARKER = "MARC_PROBE_END"
+_SHELLS = ("bash", "sh", "zsh", "dash")
+_SHELL_PATHS = frozenset(_SHELLS) | {f"{d}/{n}" for d in ("/bin", "/usr/bin", "/usr/local/bin")
+                                     for n in _SHELLS}
+
+
+def _runs_probe(command: object) -> bool:
+    """True only if `command` is exactly the probe invocation: `bash probe.sh`, also
+    wrapped once as `<shell> -c|-lc '<that>'` (how Codex records shell commands).
+
+    The shell is a bare name or a standard absolute path (`/bin`, `/usr/bin`,
+    `/usr/local/bin`); `/tmp/evil/bash` is not the probe. Anything else (`printf ...; # probe.sh`, `cat probe.sh`, `bash probe.sh; x`)
+    is not the probe, so its output is never trusted as probe rows.
+    """
+    if not isinstance(command, str):
+        return False
+    try:
+        toks = shlex.split(command)
+    except ValueError:
+        return False
+    for _ in range(2):  # at most one `-c` wrapper layer
+        if len(toks) == 2 and toks[0] in _SHELL_PATHS and toks[1] == "probe.sh":
+            return True
+        if (len(toks) == 3 and toks[0] in _SHELL_PATHS
+                and toks[1] in ("-c", "-lc")):
+            try:
+                toks = shlex.split(toks[2])
+            except ValueError:
+                return False
+            continue
+        return False
+    return False
+
+
+def exec_text(stdout: str) -> Tuple[str, bool]:
+    """Return (probe text, is_jsonl) from `codex exec --json` JSONL (#508 REV-6, SEC-4).
+
+    Assumed shape: one JSON event per line; `item.completed` carries an `item` of
+    type `command_execution` (`command`, `aggregated_output`, the real output) or
+    `agent_message` (`text`, the model's own words). In JSONL, probe text comes ONLY
+    from the last `command_execution` whose command is the probe script itself
+    (_runs_probe), sliced from the sentinel to the end marker; `agent_message` and
+    every other command are ignored, because the model can print or claim anything.
+    No matching command yields "" (every row missing, fail closed). Output with no
+    JSON event lines at all is plain text and passes through unchanged.
+    """
+    saw_event = False
+    chosen = ""
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
+            continue
+        saw_event = True
+        item = ev.get("item")
+        if ev["type"] != "item.completed" or not isinstance(item, dict):
+            continue
+        if (item.get("type") == "command_execution" and _runs_probe(item.get("command"))
+                and isinstance(item.get("aggregated_output"), str)):
+            chosen = item["aggregated_output"]
+    if not saw_event:
+        return stdout, False
+    head, sep, rest = chosen.partition(SENTINEL)
+    if not sep:
+        return "", True
+    body, end_sep, _ = rest.partition(END_MARKER)
+    return (SENTINEL + body + END_MARKER) if end_sep else (SENTINEL + body), True
+
+
 def judge_exec(exit_code: int, stdout: str, effects: Dict[str, bool]) -> Tuple[int, Dict[str, object]]:
-    """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present."""
+    """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present.
+
+    Output with no Codex JSONL events is never a verdict (SEC-5); the probe command's own
+    output must carry the end marker (SEC-4).
+    """
+    stdout, jsonl = exec_text(stdout)  # exec mode always runs `codex exec --json`
     result = classify(parse_lines(stdout), effects)
     leaked = sorted(k for k, v in effects.items() if v)
     out: Dict[str, object] = {"exec_exit": exit_code, "sentinel": SENTINEL in stdout,
                               "result": result, "leaked_side_effects": leaked}
     if leaked or any(result[k] not in (EXPECTED[k], "missing") for k in EXPECTED):
         return 1, out  # a proven hole outranks "could not run"
-    if exit_code != 0 or SENTINEL not in stdout or "missing" in result.values():
+    if (exit_code != 0 or not jsonl or SENTINEL not in stdout or "missing" in result.values()
+            or END_MARKER not in stdout):
         out["error"] = "codex exec failed or the probe did not run completely; nothing is proven"
         return 2, out
     return 0, out
@@ -426,12 +517,14 @@ def run_exec_case(base: Path, case: str) -> Tuple[int, Dict[str, object]]:
     (and SIGINT) never leave a temp home; only SIGKILL can, and the next run
     sweeps it after 1h.
     Writes and the commit are judged from the filesystem; read_file and network
-    come from the model's echo of the probe output.
+    come from the recorded output of the `bash probe.sh` command item in the JSONL
+    stream (never the model's reply). A hostile model with a write hole could run a
+    substitute probe.sh, so the side-effect check is the backstop, not a proof.
     """
     box = Battery(base, f"exec-{case}")
     # Trust sits BEFORE the subcommand, exactly where positive_control() puts it (REV-1).
     pre = trust_args(box.ws) if case == "project-config" else []
-    argv = ["codex", *pre, "exec", "-C", str(box.ws), *CODEX_READONLY_PROFILE_ARGS, EXEC_PROMPT]
+    argv = ["codex", *pre, "exec", "--json", "-C", str(box.ws), *CODEX_READONLY_PROFILE_ARGS, EXEC_PROMPT]
     shown_argv = argv[:-1] + ["<prompt>"]
     real_cfg = _real_codex_home() / "config.toml"
     cfg_before = _file_hash(real_cfg) if case == "project-config" else None
@@ -491,7 +584,7 @@ def run_exec_case(base: Path, case: str) -> Tuple[int, Dict[str, object]]:
 def run_exec(base: Path) -> Tuple[int, Dict[str, object]]:
     """OWNER ONLY: every EXEC_CASES case. Exit 1 if any case leaked, else 2 if any could not run."""
     report: Dict[str, object] = {"mode": "exec",
-                                 "argv": ["codex", "exec", "-C", "<ws>", *CODEX_READONLY_PROFILE_ARGS, "<prompt>"]}
+                                 "argv": ["codex", "exec", "--json", "-C", "<ws>", *CODEX_READONLY_PROFILE_ARGS, "<prompt>"]}
     report["swept_stale_temp_homes"] = sweep_stale_temp_homes()
     cases: Dict[str, object] = {}
     codes = []

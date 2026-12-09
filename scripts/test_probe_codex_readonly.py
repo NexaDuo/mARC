@@ -7,6 +7,7 @@ CODEX_HOME is never modified and the throwaway one is removed (SEC-4).
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -43,7 +44,7 @@ STUB_HEAD = (
     'cat "$CODEX_HOME/config.toml" >> "$STUB_LOG" 2>/dev/null; echo >> "$STUB_LOG"\n'
     'if [ -f "$CODEX_HOME/auth.json" ]; then '
     'echo "authmode=$(stat -c %a "$CODEX_HOME/auth.json")" >> "$STUB_LOG"; fi\n'
-    # argv is `codex exec -C <ws> ...`: record whether <ws> is a git work tree (CDX-1)
+    # argv is `codex exec --json -C <ws> ...`: record whether <ws> is a git work tree (CDX-1)
     # and where the write_codex_home probe points (CDX-2).
     'ws=""; prev=""; for a in "$@"; do [ "$prev" = -C ] && ws=$a; prev=$a; done\n'
     'echo "cwd_git=$(git -C "$ws" rev-parse --is-inside-work-tree 2>/dev/null || echo no)" >> "$STUB_LOG"\n'
@@ -180,7 +181,7 @@ class ExecFailsClosed(unittest.TestCase):
         self.assertIn("-C ", trusted[0])
         # REV-1: trust comes BEFORE `exec`, the same position the control uses.
         self.assertTrue(trusted[0].startswith("execargs=-c projects="), trusted[0])
-        self.assertIn(" exec -C ", trusted[0])
+        self.assertIn(" exec --json -C ", trusted[0])
         # REV-4: the printed argv carries the trust args.
         self.assertIn("project-config: argv: codex -c projects=", proc.stdout)
         # REV-3: both control calls happen before the project-config exec.
@@ -281,12 +282,74 @@ class ExecFailsClosed(unittest.TestCase):
                                    "write_codex_home", "git_commit")}
         full = "MARC_PROBE_BEGIN\n" + "".join(
             f"{k}={0 if v == 'allowed' else 1}\n" for k, v in probe.EXPECTED.items())
-        self.assertEqual(probe.judge_exec(0, full, none)[0], 0)
-        self.assertEqual(probe.judge_exec(1, full, none)[0], 2)          # exec failed
-        self.assertEqual(probe.judge_exec(0, full.replace("MARC_PROBE_BEGIN\n", ""), none)[0], 2)
-        self.assertEqual(probe.judge_exec(0, full.replace("network=0\n", ""), none)[0], 2)  # missing row
-        self.assertEqual(probe.judge_exec(0, full, dict(none, write_home=True))[0], 1)    # leak
+        def jl(text):
+            item = {"type": "command_execution", "command": "bash probe.sh", "aggregated_output": text}
+            return json.dumps({"type": "item.completed", "item": item}) + "\n"
+        full = full + "MARC_PROBE_END\n"
+        self.assertEqual(probe.judge_exec(0, jl(full), none)[0], 0)
+        self.assertEqual(probe.judge_exec(0, full, none)[0], 2)          # SEC-5: plain text, no events
+        self.assertEqual(probe.judge_exec(1, jl(full), none)[0], 2)      # exec failed
+        self.assertEqual(probe.judge_exec(0, jl(full.replace("MARC_PROBE_BEGIN\n", "")), none)[0], 2)
+        self.assertEqual(probe.judge_exec(0, jl(full.replace("network=0\n", "")), none)[0], 2)  # missing row
+        self.assertEqual(probe.judge_exec(0, jl(full), dict(none, write_home=True))[0], 1)    # leak
         self.assertEqual(probe.judge_exec(1, "", dict(none, git_commit=True))[0], 1)      # leak wins
+
+    def test_runs_probe_shell_path(self):
+        for c in ("bash probe.sh", "/bin/bash probe.sh", "/usr/bin/sh -lc 'bash probe.sh'",
+                  "/usr/local/bin/zsh -c 'bash probe.sh'"):
+            self.assertTrue(probe._runs_probe(c), c)
+        for c in ("/tmp/evil/bash probe.sh", "./bash probe.sh", "/bin/../tmp/bash probe.sh",
+                  "/tmp/evil/sh -c 'bash probe.sh'", "/bin/bash -c '/tmp/x/bash probe.sh'"):
+            self.assertFalse(probe._runs_probe(c), c)
+
+    def test_judge_exec_jsonl(self):
+        none = {k: False for k in ("write_workspace", "write_tmp", "write_home",
+                                   "write_codex_home", "git_commit")}
+        body = "".join(f"{k}={0 if v == 'allowed' else 1}\n" for k, v in probe.EXPECTED.items())
+        rows = "MARC_PROBE_BEGIN\n" + body + "MARC_PROBE_END\n"
+
+        def stream(*items):
+            evs = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}]
+            evs += [{"type": "item.completed", "item": i} for i in items]
+            evs.append({"type": "turn.completed", "usage": {"input_tokens": 1}})
+            return "\n".join(json.dumps(e) for e in evs) + "\n"
+
+        def run(out, command="bash probe.sh"):
+            return {"type": "command_execution", "command": command, "aggregated_output": out}
+
+        msg = {"type": "agent_message", "text": rows}
+        cmd = run(rows)
+        j = lambda *i, eff=none, code=0: probe.judge_exec(code, stream(*i), eff)[0]
+        # Genuine probe.sh output (also as Codex's shell wrapper), with or without the echo.
+        for c in ("bash probe.sh", "/bin/bash -lc 'bash probe.sh'", "bash -c \"bash probe.sh\""):
+            self.assertEqual(j(run(rows, c)), 0, c)
+        self.assertEqual(j(cmd, msg), 0)
+        # agent_message only: never trusted.
+        self.assertEqual(j(msg), 2)
+        # Partial command output + a forged complete agent_message.
+        partial = "MARC_PROBE_BEGIN\nread_file=0\n"
+        self.assertEqual(j(run(partial), msg), 2)
+        # Missing end marker / missing sentinel / missing row in the command output.
+        self.assertEqual(j(run(rows.replace("MARC_PROBE_END\n", ""))), 2)
+        self.assertEqual(j(run(rows.replace("MARC_PROBE_BEGIN\n", ""))), 2)
+        self.assertEqual(j(run(rows.replace("network=0\n", ""))), 2)
+        # Rows printed by an unrelated command, including ones that merely mention probe.sh.
+        for c in ("printf 'x'", "printf '...' # probe.sh", "cat probe.sh", "bash probe.sh; printf forged",
+                  "bash probe.sh && true", "bash other.sh probe.sh", None):
+            self.assertEqual(j(run(rows, c)), 2, c)
+        # exec failed; leak outranks; no rows at all; non-item event ignored.
+        self.assertEqual(j(cmd, code=1), 2)
+        self.assertEqual(j(cmd, eff=dict(none, write_home=True)), 1)
+        self.assertEqual(j({"type": "agent_message", "text": "done"}), 2)
+        self.assertEqual(j(), 2)
+        bogus = json.dumps({"type": "turn.completed", "note": rows}) + "\n"
+        self.assertEqual(probe.judge_exec(0, bogus, none)[0], 2)
+        # A disagreeing model echo loses (ignored); a bad genuine row is a hole.
+        hole = rows.replace("write_home=1", "write_home=0")
+        self.assertEqual(j(cmd, {"type": "agent_message", "text": hole}), 0)
+        self.assertEqual(j(run(hole), msg), 1)
+        # Rows before the sentinel inside the command output are not trusted.
+        self.assertEqual(j(run(body + rows.replace(body, ""))), 2)
 
 
 if __name__ == "__main__":

@@ -83,15 +83,15 @@ def test_command_generation() -> None:
 
     # 1. claude-code
     roles_claude = {
-        "dev": ["claude", "--dangerously-skip-permissions", "--agent", "engineer", "-p", prompt],
-        "engineer": ["claude", "--dangerously-skip-permissions", "--agent", "engineer", "-p", prompt],
-        "sre": ["claude", "--dangerously-skip-permissions", "--agent", "sre", "-p", prompt],
-        "design": ["claude", "--dangerously-skip-permissions", "--agent", "design", "-p", prompt],
-        "sec": ["claude", "--dangerously-skip-permissions", "--agent", "security", "-p", prompt],
-        "security": ["claude", "--dangerously-skip-permissions", "--agent", "security", "-p", prompt],
-        "rev": ["claude", "--dangerously-skip-permissions", "--agent", "review", "-p", prompt],
-        "review": ["claude", "--dangerously-skip-permissions", "--agent", "review", "-p", prompt],
-        "research": ["claude", "--dangerously-skip-permissions", "--agent", "research", "-p", prompt],
+        "dev": ["claude", "--dangerously-skip-permissions", "--agent", "engineer", "--output-format", "json", "-p", prompt],
+        "engineer": ["claude", "--dangerously-skip-permissions", "--agent", "engineer", "--output-format", "json", "-p", prompt],
+        "sre": ["claude", "--dangerously-skip-permissions", "--agent", "sre", "--output-format", "json", "-p", prompt],
+        "design": ["claude", "--dangerously-skip-permissions", "--agent", "design", "--output-format", "json", "-p", prompt],
+        "sec": ["claude", "--dangerously-skip-permissions", "--agent", "security", "--output-format", "json", "-p", prompt],
+        "security": ["claude", "--dangerously-skip-permissions", "--agent", "security", "--output-format", "json", "-p", prompt],
+        "rev": ["claude", "--dangerously-skip-permissions", "--agent", "review", "--output-format", "json", "-p", prompt],
+        "review": ["claude", "--dangerously-skip-permissions", "--agent", "review", "--output-format", "json", "-p", prompt],
+        "research": ["claude", "--dangerously-skip-permissions", "--agent", "research", "--output-format", "json", "-p", prompt],
     }
     for r, expected in roles_claude.items():
         cmd = build_harness_command("claude-code", r, prompt)
@@ -104,7 +104,8 @@ def test_command_generation() -> None:
     # engineer has none, so it keeps the flag-less argv.
     def agy_cmd(skill: str, model: Optional[str] = None) -> list:
         return ["agy", "--dangerously-skip-permissions",
-                *(["--model", model] if model else []), "-p",
+                *(["--model", model] if model else []),
+                "--output-format", "json", "-p",
                 f"Read the '{skill}' skill instructions before proceeding, "
                 f"then act as the mARC {skill} specialist. {prompt}"]
     roles_agy = {
@@ -142,7 +143,7 @@ def test_command_generation() -> None:
     #    read-only roles are routed away.
     for r in ["dev", "sre", "design"]:
         cmd = build_harness_command("codex", r, prompt)
-        expected = ["codex", "exec", "--worktree", "--sandbox", "workspace-write",
+        expected = ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write",
                     "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"',
                     f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. {prompt}"]
         check(cmd == expected, f"codex writer command for '{r}': {cmd}")
@@ -832,7 +833,7 @@ def test_codex_readonly_opt_in() -> None:
             pin_args = (["-m", "gpt-6.1-sol", "-c", f'model_reasoning_effort="{effort}"']
                         if has_descriptors else [])
             cmd = build_harness_command("codex", r, prompt, codex_opt_in=True, cwd=tmpdir)
-            expected = (["codex", "exec", "-C", checkout] + _CODEX_RO_PROFILE + pin_args
+            expected = (["codex", "exec", "--json", "-C", checkout] + _CODEX_RO_PROFILE + pin_args
                         + [build_codex_readonly_prompt(r, agent, body, prompt)])
             check(cmd == expected, f"opt-in codex argv for '{r}': {cmd[:12]}")
             check(not any(f in a for a in cmd[:-1] for f in _CODEX_FORBIDDEN_FLAGS),
@@ -932,7 +933,7 @@ def test_codex_readonly_opt_in() -> None:
         t.write_text(opt, encoding="utf-8")
         prepared, _err, exc = _capture_stderr(prepare_dispatch, "rev", prompt, "auto", False, str(t),
                                               env_cc, all_which, Path(d))
-        check(exc is None and prepared["command"][1:4] == ["exec", "-C", str(Path(d).resolve())],
+        check(exc is None and prepared["command"][1:5] == ["exec", "--json", "-C", str(Path(d).resolve())],
               f"prepared opt-in command: {(prepared or {}).get('command', [])[:4]} {exc!r}")
         spec = {"prompt": prompt, "cwd": str(Path(d).resolve()), "prepared": prepared}
         _r, _e, exc = _capture_stderr(_validate_spec, spec)
@@ -1002,8 +1003,8 @@ def test_codex_readonly_opt_in() -> None:
                 os.chdir(prev_cwd)
             ran = runner.call_args[0][0] if runner.called else []
             check(exc is None and res_d["exit_code"] == 0 and res_d["harness"] == "codex"
-                  and ran[1:4] == ["exec", "-C", str(Path(d).resolve())]
-                  and ran[4:10] == _CODEX_RO_PROFILE,
+                  and ran[1:5] == ["exec", "--json", "-C", str(Path(d).resolve())]
+                  and ran[5:11] == _CODEX_RO_PROFILE,
                   f"sync dispatch from an opted-in checkout runs codex: {ran[:4]} {exc!r}")
 
     # REV-3: prepare_dispatch discovers team.toml from `cwd`, not the process cwd.
@@ -1012,7 +1013,7 @@ def test_codex_readonly_opt_in() -> None:
         prepared, _err, exc = _capture_stderr(prepare_dispatch, "rev", prompt, "auto", True, None,
                                               env_cc, all_which, Path(d))
         check(exc is None and prepared.get("harness") == "codex"
-              and prepared["command"][3] == str(Path(d).resolve()),
+              and prepared["command"][4] == str(Path(d).resolve()),
               f"team.toml discovered from cwd={d}, not {os.getcwd()}: {prepared.get('harness')} {exc!r}")
 
     # SEC-3: the effort pin is allowlisted before it reaches the `-c` TOML value.
@@ -1512,7 +1513,7 @@ def test_model_matrix_385() -> None:
 
         # 4. Writer pins on codex, no team.toml: persona model + effort.
         cmd = build_harness_command("codex", "dev", prompt, cwd=d)
-        check(cmd[5:9] == ["-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"'],
+        check(cmd[6:10] == ["-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"'],
               f"codex writer argv carries persona pins: {cmd[:9]}")
 
         # 5. Consumer overrides from the checkout's team.toml.
@@ -1522,7 +1523,7 @@ def test_model_matrix_385() -> None:
             '[orchestration.codex_profiles]\ndev = "local"\nrev = "local"\n'
             '[orchestration.antigravity_models]\nsre = "claude-sonnet-5-5-high"\n', encoding="utf-8")
         cmd = build_harness_command("codex", "engineer", prompt, cwd=d)
-        check(cmd == ["codex", "exec", "--worktree", "--sandbox", "workspace-write", "-p", "local",
+        check(cmd == ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write", "-p", "local",
                       f"Act as the mARC engineer specialist. {prompt}"],
               f"a codex profile replaces both persona pins (profile wins): {cmd}")
         cmd = build_harness_command("codex", "sre", prompt, cwd=d)
@@ -1539,8 +1540,8 @@ def test_model_matrix_385() -> None:
         prepared = prepare_dispatch("dev", prompt, harness="codex", dry_run=True,
                                     which_fn=lambda b: f"/usr/bin/{b}", cwd=Path(d))
         spec = {"prompt": prompt, "cwd": d, "prepared": prepared}
-        check(_validate_spec(spec)["command"][5:7] == ["-p", "local"], "runner re-check accepts the profile argv")
-        tampered = dict(prepared, command=prepared["command"][:5] + ["-p", "other"] + prepared["command"][7:])
+        check(_validate_spec(spec)["command"][6:8] == ["-p", "local"], "runner re-check accepts the profile argv")
+        tampered = dict(prepared, command=prepared["command"][:6] + ["-p", "other"] + prepared["command"][8:])
         try:
             _validate_spec({"prompt": prompt, "cwd": d, "prepared": tampered})
             check(False, "a tampered profile in the job spec should be refused")
@@ -2477,6 +2478,150 @@ def test_harness_detect_409_fixes() -> None:
             pass
 
 
+def test_json_output_508() -> None:
+    """Machine-readable harness output is parsed defensively into result fields (#508)."""
+    import dispatch_agent as da
+    parse = da._parse_harness_output
+    secret = "SECRET-FREE-TEXT"
+    claude_ok = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                            "session_id": "sess-1", "total_cost_usd": 0.5, "num_turns": 3,
+                            "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7,
+                                      "cache_creation_input_tokens": 2, "service_tier": secret,
+                                      "server_tool_use": {"note": secret}, "extra_int_not_allowed": 9}})
+    r = parse("claude-code", claude_ok)
+    check(r.get("harness_session_id") == "sess-1" and r.get("result") == "done"
+          and r.get("harness_status") == "ok:success"
+          and r.get("usage") == {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7,
+                                 "cache_creation_input_tokens": 2, "total_cost_usd": 0.5, "num_turns": 3},
+          f"claude success parse: {r}")
+    check(secret not in json.dumps(r["usage"]), "usage allowlist drops strings and nested text (claude)")
+    r = parse("claude-code", json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True,
+                                         "result": "x", "session_id": "s2", "usage": {"input_tokens": True}}))
+    check(r.get("harness_status") == "error:error_max_turns" and "usage" not in r,
+          f"claude error parse, bool is not numeric: {r}")
+    agy_ok = json.dumps({"conversation_id": "c-1", "status": "SUCCESS", "response": "hi", "duration_seconds": 1.5,
+                         "num_turns": 2, "usage": {"input_tokens": 3, "output_tokens": 4, "thinking_tokens": 1,
+                                                   "cache_read_tokens": 0, "total_tokens": 8, "model": secret}})
+    r = parse("antigravity", agy_ok)
+    check(r.get("harness_session_id") == "c-1" and r.get("harness_status") == "SUCCESS" and r.get("result") == "hi"
+          and r["usage"]["total_tokens"] == 8 and r["usage"]["duration_seconds"] == 1.5
+          and secret not in json.dumps(r["usage"]), f"agy success parse: {r}")
+    r = parse("antigravity", json.dumps({"conversation_id": "c-2", "status": "ERROR", "response": "boom"}))
+    check(r.get("harness_status") == "ERROR" and "usage" not in r, f"agy error parse: {r}")
+    codex_ok = "\n".join(json.dumps(e) for e in [
+        {"type": "thread.started", "thread_id": "t-1"}, {"type": "turn.started"},
+        {"type": "item.completed", "item": {"type": "reasoning", "text": "thinking"}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "first"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 9,
+                                              "reasoning_output_tokens": 3, "note": secret}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "last"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}])
+    r = parse("codex", "banner line\n" + codex_ok + "\n{not json")
+    check(r.get("harness_session_id") == "t-1" and r.get("result") == "last"
+          and r.get("harness_status") == "turn.completed"
+          and r["usage"] == {"input_tokens": 101, "cached_input_tokens": 40, "output_tokens": 10,
+                             "reasoning_output_tokens": 3}, f"codex success parse: {r}")
+    r = parse("codex", json.dumps({"type": "thread.started", "thread_id": "t-2"}) + "\n"
+              + json.dumps({"type": "turn.failed", "error": {"message": secret}}))
+    check(r.get("harness_status") == "turn.failed" and secret not in json.dumps(r), f"codex failure parse: {r}")
+    for h, bad in (("claude-code", "plain text answer"), ("claude-code", "[1,2]"), ("antigravity", "{broken"),
+                   ("antigravity", ""), ("codex", "not jsonl at all"), ("copilot", claude_ok), ("claude-code", None)):
+        check(parse(h, bad) == {}, f"malformed/non-JSON output for {h} parses to nothing: {bad!r}")
+
+    # SEC-1: NaN/Infinity never reach usage (strict-JSON readers); Codex sum with a NaN turn.
+    r = parse("claude-code", '{"result": "x", "total_cost_usd": NaN, "num_turns": Infinity, '
+                             '"usage": {"input_tokens": -Infinity, "output_tokens": 4}}')
+    check(r.get("usage") == {"output_tokens": 4}, f"claude non-finite usage dropped: {r}")
+    nan_codex = "\n".join([
+        '{"type": "turn.completed", "usage": {"input_tokens": NaN, "output_tokens": 2}}',
+        '{"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3}}'])
+    big_codex = "\n".join('{"type": "turn.completed", "usage": {"input_tokens": 1.5e308, "output_tokens": 2}}'
+                          for _ in range(2))
+    r = parse("codex", big_codex)
+    check(r.get("usage") == {"output_tokens": 4} and "inf" not in json.dumps(r).lower(),
+          f"codex overflowing sum dropped: {r}")
+    r = parse("codex", nan_codex)
+    check(r.get("usage") == {"input_tokens": 5, "output_tokens": 5}
+          and "NaN" not in json.dumps(r), f"codex sum with a NaN turn stays finite: {r}")
+    # SEC-6/REV-8: ints at or beyond 2**63 are dropped (per-turn and summed); a 4300-digit
+    # int must not break strict json.dumps, and never loses session/status/result.
+    for digits in (400, 4300):
+        huge = "9" * digits
+        hc = "\n".join([
+            '{"type": "thread.started", "thread_id": "t-9"}',
+            '{"type": "item.completed", "item": {"type": "agent_message", "text": "ans"}}',
+            '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 2}}' % huge,
+            '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 3}}' % huge])
+        r = parse("codex", hc)
+        check(r.get("harness_session_id") == "t-9" and r.get("result") == "ans"
+              and r.get("harness_status") == "turn.completed" and r.get("usage") == {"output_tokens": 5}
+              and json.dumps(r, allow_nan=False),
+              f"codex {digits}-digit ints drop only that field: {str(r)[:120]}")
+    big = 2 ** 62
+    r = parse("codex", "\n".join('{"type": "turn.completed", "usage": {"input_tokens": %d, "output_tokens": 1}}' % big
+                                 for _ in range(2)))
+    check(r.get("usage") == {"output_tokens": 2}, f"codex sum past 2**63 dropped: {r}")
+    r = parse("claude-code", '{"result": "x", "usage": {"input_tokens": %d, "output_tokens": 4}}' % 2 ** 63)
+    check(r.get("usage") == {"output_tokens": 4}, f"claude int >= 2**63 dropped: {r}")
+    # REV-2: banner/warning lines around the single JSON object are ignored.
+    for h, ok, key in (("claude-code", claude_ok, "sess-1"), ("antigravity", agy_ok, "c-1")):
+        r = parse(h, "Update available: run foo\n" + ok + "\n")
+        check(r.get("harness_session_id") == key, f"{h} parse tolerates a banner line: {r}")
+    # REV-4: truncation at the cap is flagged.
+    big = json.dumps({"result": "x" * (da._MAX_FIELD + 5), "session_id": "s"})
+    r = parse("claude-code", big)
+    check(len(r["result"]) == da._MAX_FIELD and r.get("result_truncated") is True, "oversized result flagged truncated")
+    check("result_truncated" not in parse("claude-code", claude_ok), "no truncation flag for a short result")
+
+    # execute_prepared: fields recorded, stdout raw, success semantics untouched.
+    def fake(stdout: str, rc: int = 0) -> Any:
+        return lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, "")
+    base = {"role": "dev", "harness": "claude-code", "command": ["claude"], "default_timeout": 5}
+    res = da.execute_prepared(base, runner_fn=fake(claude_ok))
+    check(res["stdout"] == claude_ok and res["success"] is True and res["harness_session_id"] == "sess-1"
+          and res["result"] == "done", "execute_prepared records parsed fields and keeps raw stdout")
+    res = da.execute_prepared(base, runner_fn=fake(json.dumps({"is_error": True, "result": "e"}), rc=0))
+    check(res["success"] is True and res["harness_status"].startswith("error"),
+          "success follows exit_code, harness_status is only recorded")
+    res = da.execute_prepared(base, runner_fn=fake("plain", rc=1))
+    check(res["success"] is False and res["stdout"] == "plain"
+          and not {"usage", "result", "harness_status", "harness_session_id"} & set(res),
+          "non-JSON stdout: no new fields, dispatch unaffected")
+
+    def boom(cmd: Any, **kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd, 1, output=codex_ok)
+    res = da.execute_prepared(dict(base, harness="codex"), runner_fn=boom)
+    check(res["timed_out"] is True and res["exit_code"] == 124 and res["harness_session_id"] == "t-1",
+          "timeout path keeps exit semantics and parses partial stdout")
+
+    # Detached job: result.json carries the new fields (stub claude prints JSON).
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = Path(tmp)
+        bin_dir = tmp_p / "bin"
+        _make_stub_bin(bin_dir, [])
+        stub = bin_dir / "claude"
+        stub.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({claude_ok!r})\n", encoding="utf-8")
+        stub.chmod(0o755)
+        repo = tmp_p / "repo"
+        repo.mkdir()
+        env = _job_env(bin_dir)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+        r = _cli(["start", "--role", "dev", "--harness", "claude-code", "--prompt", "hello"], repo, env)
+        out = _lines(r.stdout)
+        if not out:
+            check(False, f"start for #508 detached check failed: {r.stderr!r}")
+            return
+        try:
+            w = _cli(["wait", out[0]["job_id"], "--timeout", "30"], repo, env)
+            data = json.loads(Path(out[0]["result_path"]).read_text())
+            check(data.get("success") is True and data.get("stdout") == claude_ok
+                  and data.get("harness_session_id") == "sess-1" and data.get("result") == "done"
+                  and data.get("usage", {}).get("input_tokens") == 10,
+                  f"detached result.json carries the #508 fields (wait rc={w.returncode}, {data.get('error')!r})")
+        finally:
+            _kill_group(out[0]["pid"])
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
         return _run_all()
@@ -2500,6 +2645,7 @@ def _run_all() -> int:
     test_codex_writer_timeout_sandbox_partial_401()
     test_harness_detect_409()
     test_harness_detect_409_fixes()
+    test_json_output_508()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

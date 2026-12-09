@@ -57,7 +57,7 @@ Routing resolution:
       on codex only when team.toml [orchestration.routes] names "codex" for that role.
       `--harness codex` alone is not an opt-in (it is honored only together with that
       route); auto, native, host detection and fallbacks never pick codex for them.
-      The argv is fixed: `codex exec -C <checkout>` plus the CODEX_READONLY_PROFILE_ARGS
+      The argv is fixed: `codex exec --json -C <checkout>` plus the CODEX_READONLY_PROFILE_ARGS
       permissions profile (whole filesystem read, network on), the role's agent
       definition prepended to the prompt, and the effort/model pin from the Codex agent
       descriptor. Never bypass, --full-auto, workspace-write or danger-full-access.
@@ -1154,7 +1154,7 @@ def build_harness_command(
         # (and a different tree) a read-only role has no reason to make.
         body, pins = load_codex_persona(mapped_agent)
         checkout = str(Path(cwd or os.getcwd()).resolve())
-        cmd = [codex_bin, "exec", "-C", checkout, *CODEX_READONLY_PROFILE_ARGS]
+        cmd = [codex_bin, "exec", "--json", "-C", checkout, *CODEX_READONLY_PROFILE_ARGS]
         if "model" in pins:
             cmd += ["-m", pins["model"]]
         if "model_reasoning_effort" in pins:
@@ -1162,7 +1162,8 @@ def build_harness_command(
         cmd.append(build_codex_readonly_prompt(role, mapped_agent, body, prompt))
         return cmd
     if harness == "claude-code":
-        return ["claude", "--dangerously-skip-permissions", "--agent", mapped_agent, "-p", prompt]
+        return ["claude", "--dangerously-skip-permissions", "--agent", mapped_agent,
+                "--output-format", "json", "-p", prompt]
     elif harness == "antigravity":
         # --dangerously-skip-permissions stays unconditional here for now; whether
         # it should become opt-in per call site is a separate decision (#323).
@@ -1176,7 +1177,8 @@ def build_harness_command(
         model = (load_model_override("antigravity", role, cwd)
                  or load_agy_model(mapped_agent))
         model_args = ["--model", model] if model else []
-        return ["agy", "--dangerously-skip-permissions", *model_args, "-p",
+        return ["agy", "--dangerously-skip-permissions", *model_args,
+                "--output-format", "json", "-p",
                 f"Read the '{mapped_agent}' skill instructions before proceeding, "
                 f"then act as the mARC {mapped_agent} specialist. {prompt}"]
     elif harness == "copilot":
@@ -1206,7 +1208,7 @@ def build_harness_command(
             widen_args += ["--add-dir", d]
         if widen["network_access"]:
             widen_args += ["-c", "sandbox_workspace_write.network_access=true"]
-        return [codex_bin, "exec", "--worktree", "--sandbox", "workspace-write", *widen_args,
+        return [codex_bin, "exec", "--json", "--worktree", "--sandbox", "workspace-write", *widen_args,
                 *pin_args, f"Act as the mARC {mapped_agent} specialist. {prompt}"]
     else:
         raise ValueError(f"Unsupported harness: {harness!r}")
@@ -1862,6 +1864,139 @@ def _run_sync_in_group(cmd: List[str], capture_output: bool = True, text: bool =
             signal.signal(sig, old)
 
 
+# Machine-readable harness output (#508). Parsed defensively: a failure here never
+# changes success/exit_code, and raw `stdout` is always kept as is.
+_USAGE_ALLOW = frozenset({
+    "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+    "cached_input_tokens", "cache_read_tokens", "reasoning_output_tokens", "thinking_tokens",
+    "total_tokens", "total_cost_usd", "cost_usd", "num_turns", "duration_seconds",
+})
+_MAX_FIELD = 200_000
+_INT_CAP = 2 ** 63  # ints at or beyond this are dropped (SEC-6: huge ints break json/str limits)
+
+
+def _num_only(src: Any) -> Dict[str, Any]:
+    """Allowlisted numeric fields only (never free text; #149 privacy boundary)."""
+    out: Dict[str, Any] = {}
+    if isinstance(src, dict):
+        for k in _USAGE_ALLOW:
+            v = src.get(k)
+            if (isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and (math.isfinite(v) if isinstance(v, float) else abs(v) < _INT_CAP)):
+                out[k] = v  # NaN/Infinity/huge ints would break strict JSON or int->str limits
+    return out
+
+
+def _short_str(v: Any, cap: int = 256) -> Optional[str]:
+    return v[:cap] if isinstance(v, str) and v else None
+
+
+def _json_object(stdout: str) -> Optional[Dict[str, Any]]:
+    """The stdout as one JSON object, else the last line that parses as one (banners/warnings)."""
+    try:
+        obj = json.loads(stdout)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                return obj
+    return None
+
+
+def _parse_harness_output(harness: Any, stdout: Any) -> Dict[str, Any]:
+    """Extract harness_session_id/usage/harness_status/result from JSON stdout; {} when unparseable."""
+    try:
+        return _parse_harness_output_unsafe(harness, stdout)
+    except Exception:
+        return {}
+
+
+def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
+    if not isinstance(stdout, str) or not stdout.strip():
+        return {}
+    sid: Optional[str] = None
+    status: Optional[str] = None
+    text: Optional[str] = None
+    usage: Dict[str, Any] = {}
+    if harness in ("claude-code", "antigravity"):
+        obj = _json_object(stdout)
+        if obj is None:
+            return {}
+        if harness == "claude-code":
+            sid = _short_str(obj.get("session_id"))
+            sub = _short_str(obj.get("subtype"), 64)
+            status = ("error" if obj.get("is_error") is True else "ok") + (f":{sub}" if sub else "")
+            text = obj.get("result") if isinstance(obj.get("result"), str) else None
+            usage = _num_only(obj.get("usage"))
+            usage.update(_num_only({"total_cost_usd": obj.get("total_cost_usd"),
+                                    "num_turns": obj.get("num_turns"),
+                                    "duration_seconds": None}))
+        else:
+            sid = _short_str(obj.get("conversation_id"))
+            status = _short_str(obj.get("status"), 64)
+            text = obj.get("response") if isinstance(obj.get("response"), str) else None
+            usage = _num_only(obj.get("usage"))
+            usage.update(_num_only({"num_turns": obj.get("num_turns"),
+                                    "duration_seconds": obj.get("duration_seconds")}))
+    elif harness == "codex":
+        sums: Dict[str, Any] = {}
+        for line in stdout.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            et = ev.get("type")
+            if et == "thread.started":
+                sid = _short_str(ev.get("thread_id")) or sid
+            elif et == "item.completed":
+                item = ev.get("item")
+                if (isinstance(item, dict) and item.get("type") == "agent_message"
+                        and isinstance(item.get("text"), str)):
+                    text = item["text"]
+            elif et == "turn.completed":
+                status = "turn.completed"
+                for k, v in _num_only(ev.get("usage")).items():
+                    # Summed, matching task_pipeline.codex_usage. Whether Codex emits
+                    # per-turn deltas or cumulative thread totals is UNVERIFIED (#508);
+                    # revisit after the planned real-run check. `exec` is normally one turn.
+                    try:
+                        sums[k] = sums.get(k, 0) + v
+                    except OverflowError:  # int + float too large: drop this field
+                        sums[k] = float("inf")  # non-finite: filtered below, stays dropped
+            elif et in ("turn.failed", "error"):
+                status = "turn.failed" if et == "turn.failed" else (status or "error")
+        # SEC-3/SEC-6: summing can overflow floats to inf or push ints past the cap; drop those.
+        usage = {k: v for k, v in sums.items()
+                 if (math.isfinite(v) if isinstance(v, float) else abs(v) < _INT_CAP)}
+    else:
+        return {}
+    out: Dict[str, Any] = {}
+    if sid:
+        out["harness_session_id"] = sid
+    if usage:
+        out["usage"] = usage
+    if status:
+        out["harness_status"] = status
+    if text is not None:
+        out["result"] = text[:_MAX_FIELD]
+        if len(text) > _MAX_FIELD:
+            out["result_truncated"] = True
+    return out
+
+
 def execute_prepared(
     result: Dict[str, Any],
     timeout: Optional[float] = None,
@@ -1899,6 +2034,7 @@ def execute_prepared(
             "success": (proc.returncode == 0),
             "duration_sec": round(duration, 3),
         })
+        result.update(_parse_harness_output(result.get("harness"), proc.stdout))
     except subprocess.TimeoutExpired as e:
         duration = time.time() - start_time
         stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -1916,6 +2052,7 @@ def execute_prepared(
         })
         if codex_writer:
             result["partial_work"] = _collect_partial_work(worktrees_before, start_time)
+        result.update(_parse_harness_output(result.get("harness"), stdout))
     except Exception as e:
         duration = time.time() - start_time
         err_msg = f"[mARC dispatch] Error executing command: {e}"
@@ -2572,8 +2709,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.dry_run:
             print(result["command_str"])
         else:
-            if result.get("stdout"):
-                sys.stdout.write(result["stdout"])
+            # Plain-text answer for text mode: the parsed final text when the harness
+            # emitted JSON (#508), else the raw stdout exactly as before.
+            out_text = result.get("result") if isinstance(result.get("result"), str) else result.get("stdout")
+            if out_text:
+                sys.stdout.write(out_text)
             if result.get("stderr"):
                 sys.stderr.write(result["stderr"])
 
