@@ -5,7 +5,7 @@ Run on every resume and before contacting a team; stored bindings are caches.
 
 Reports which harness CLIs are on PATH (with `--version`), which terminal
 multiplexer is in use (environment markers; binaries on PATH or ~/.local/bin), whether Claude Code
-cross-session messaging is available (CLI >= 2.1.224), and proposes an ordered
+cross-session messaging is available (CLI >= 2.1.224; >= 2.1.234 on native Windows), and proposes an ordered
 contact-adapter list per harness plus an optional per-team binding.
 
 Read-only by construction: it writes no file, opens no socket or network
@@ -34,11 +34,16 @@ import sys
 
 SCHEMA = 3  # additive fields only (os_domain, capabilities, ...): schema stays 3
 CROSS_SESSION_MIN = (2, 1, 224)
+CROSS_SESSION_MIN_WINDOWS = (2, 1, 234)  # native Windows needs a newer claude (#507)
 NOTIFY_WHEN_IDLE_MIN = (2, 1, 236)
 OS_DOMAINS = ("linux", "wsl", "windows", "macos")
-# adapters that only work inside one OS domain (SendMessage does not cross a
-# WSL 2 <-> native Windows boundary on the same computer; a pane is local too)
-SAME_DOMAIN_ONLY = ("send-message", "multiplexer-interactive")
+# adapters not documented to work across OS domains. SendMessage does not cross a
+# WSL 2 <-> native Windows boundary on the same computer (documented). A pane is
+# local to its domain and resume/steer read per-domain session stores or unix
+# sockets (inferred, unverified): all are dropped for a cross-domain team, so
+# only the inbox remains.
+SAME_DOMAIN_ONLY = ("send-message", "multiplexer-interactive", "resume", "exec-resume",
+                    "conversation-resume", "app-server-steer")
 
 # harness name -> CLI binary
 HARNESSES = {
@@ -110,8 +115,18 @@ def probe_timeout():
 
 
 def find_binary(name):
-    """PATH only: the sole kind of binary this probe ever executes."""
-    return shutil.which(name)
+    """PATH only: the sole kind of binary this probe ever executes.
+
+    Only absolute PATH entries count: an empty or relative entry would resolve to
+    the cwd, where an untrusted checkout could plant a binary. The result must be
+    absolute too (on Windows `which` may prepend the cwd).
+    """
+    entries = [e for e in os.environ.get("PATH", os.defpath).split(os.pathsep)
+               if e and os.path.isabs(e)]
+    if not entries:
+        return None
+    found = shutil.which(name, path=os.pathsep.join(entries))
+    return found if found and os.path.isabs(found) else None
 
 
 def _local_bin(name):
@@ -140,10 +155,21 @@ def cli_version(path):
 
 # Injectable for tests; every command this probe runs goes through it.
 RUNNER = subprocess.run
+_HELP_CACHE = {}
 
 
 def cli_help(path, *args):
-    """Help text of `<path> <args> --help`, or None on any failure. Read-only."""
+    """Help text of `<path> <args> --help`, or None on any failure. Read-only.
+
+    Cached per (path, args): each `<cli> --help` runs at most once per process.
+    """
+    key = (path, args)
+    if key not in _HELP_CACHE:
+        _HELP_CACHE[key] = _run_help(path, args)
+    return _HELP_CACHE[key]
+
+
+def _run_help(path, args):
     try:
         r = RUNNER(
             [path, *args, "--help"], stdin=subprocess.DEVNULL, capture_output=True,
@@ -168,7 +194,10 @@ def codex_app_server(path):
 def detect_os_domain(env, platform_name=None, proc_version=None):
     """linux | wsl | windows | macos (None if unrecognised). Pure; no commands run.
 
-    WSL: Linux kernel whose /proc/version mentions "microsoft", or WSL env vars.
+    WSL: WSL env vars (preferred), else a Linux kernel whose /proc/version mentions
+    "microsoft". Known limit: a container on a WSL 2 kernel (e.g. Docker Desktop)
+    has no WSL env vars but reads "microsoft" there, so it reports `wsl` though it
+    is its own domain for SendMessage; set `--team-domain` explicitly in that case.
     """
     plat = sys.platform if platform_name is None else platform_name
     if plat.startswith(("win", "cygwin", "msys")):
@@ -188,10 +217,15 @@ def detect_os_domain(env, platform_name=None, proc_version=None):
     return None
 
 
-def help_has(path, args, needle):
-    """True/False from help text only; None when help is unavailable."""
+def help_has(path, args, pattern):
+    """True/False from help text only; None when help is unavailable.
+
+    `pattern` is a multiline regex, so callers anchor on usage lines, subcommand
+    rows and whole-word flags (an unknown subcommand makes some CLIs fall back to
+    their top-level help with exit 0, which must not count as a match).
+    """
     text = cli_help(path, *args)
-    return None if text is None else needle in text
+    return None if text is None else re.search(pattern, text, re.M) is not None
 
 
 def build_capabilities(harnesses, claude_version):
@@ -199,14 +233,15 @@ def build_capabilities(harnesses, claude_version):
     caps = {}
     codex, claude, agy = harnesses["codex"], harnesses["claude-code"], harnesses["antigravity"]
     cp, clp, ap = find_binary("codex"), find_binary("claude"), find_binary("agy")
-    caps["codex_queue"] = help_has(cp, (), "queue") if codex["on_path"] and cp else None
-    caps["claude_agents_json"] = (help_has(clp, ("agents",), "--json")
+    caps["codex_queue"] = help_has(cp, (), r"^\s+queue\s") if codex["on_path"] and cp else None
+    caps["claude_agents_json"] = ((help_has(clp, ("agents",), r"^Usage: claude agents\b")
+                                  and help_has(clp, ("agents",), r"^\s+--json(?![\w-])"))
                                   if claude["on_path"] and clp else None)
     caps["claude_notify_when_idle"] = (None if claude_version is None
                                        else claude_version >= NOTIFY_WHEN_IDLE_MIN)
-    caps["agy_stream_json"] = (help_has(ap, (), "stream-json")
+    caps["agy_stream_json"] = (help_has(ap, (), r"(?<![\w-])stream-json(?![\w-])")
                                if agy["on_path"] and ap else None)
-    caps["agy_acp"] = help_has(ap, (), "acp") if agy["on_path"] and ap else None
+    caps["agy_acp"] = help_has(ap, (), r"^\s+acp\s") if agy["on_path"] and ap else None
     return caps
 
 
@@ -241,8 +276,8 @@ def list_sessions(available):
             continue
         cmd = [path] + cmd[1:]
         try:
-            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
-                               text=True, timeout=5, check=False)
+            r = RUNNER(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, timeout=5, check=False)
         except Exception as e:
             out[name] = {"sessions": [], "error": type(e).__name__}
             continue
@@ -263,10 +298,14 @@ def team_entry(name, harness, adapters, own_domain, team_domain):
     entry = {"name": name, "harness": harness, "adapters": adapters[harness]}
     if team_domain is not None:
         entry["domain"] = team_domain
-        if own_domain is not None and team_domain != own_domain:
+        # fail closed: an unknown own domain counts as cross-domain
+        if own_domain is None or team_domain != own_domain:
             entry["adapters"] = [a for a in adapters[harness] if a not in SAME_DOMAIN_ONLY]
             entry["cross_domain"] = True
-            entry["note"] = "different OS domain: no send-message or pane type-in; use Remote Control or the inbox"
+            entry["note"] = ("different OS domain: Claude SendMessage, pane type-in and resume/steer "
+                             "do not cross it; use the inbox")
+            if own_domain is None:
+                entry["warning"] = "probe OS domain unknown: team treated as cross-domain"
     return entry
 
 
@@ -284,7 +323,8 @@ def build(teams, with_sessions=False, team_domains=None):
     codex["app_server"] = codex_app_server(find_binary("codex")) if codex["on_path"] else None
     active, available, pane = detect_multiplexer(env)
     parsed = parse_version(harnesses["claude-code"]["version"])
-    cross = None if parsed is None else parsed >= CROSS_SESSION_MIN
+    cross_min = CROSS_SESSION_MIN_WINDOWS if os_domain == "windows" else CROSS_SESSION_MIN
+    cross = None if parsed is None else parsed >= cross_min
     use_mux = bool(active or available)
     adapters = {}
     for name, order in ADAPTER_ORDER.items():
@@ -315,7 +355,7 @@ def build(teams, with_sessions=False, team_domains=None):
         "os_domain": os_domain,
         "capabilities": caps,
         "capability_help": CAPABILITY_HELP,
-        "domain_note": "send-message and pane type-in never cross OS domains (WSL 2 <-> native Windows on one computer): use Remote Control or the inbox instead",
+        "domain_note": "Claude SendMessage and pane type-in never cross OS domains (WSL 2 <-> native Windows on one computer): use the inbox instead",
         "teams": [team_entry(n, h, adapters, os_domain, team_domains.get(n)) for n, h in teams],
         "persist": {
             "written": False,
@@ -348,6 +388,9 @@ def main(argv=None):
         if not sep or not name or dom not in OS_DOMAINS:
             print(f"error: --team-domain expects NAME=DOMAIN with DOMAIN in {list(OS_DOMAINS)}: {spec!r}",
                   file=sys.stderr)
+            return 2
+        if name not in {n for n, _ in teams}:
+            print(f"error: --team-domain names a team not given via --team: {name!r}", file=sys.stderr)
             return 2
         team_domains[name] = dom
     print(json.dumps(build(teams, args.list_sessions, team_domains), indent=2))

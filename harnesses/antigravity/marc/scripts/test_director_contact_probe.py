@@ -270,11 +270,11 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(d({}, "cygwin", ""), "windows")
         self.assertEqual(d({}, "darwin", "Darwin microsoft"), "macos")
         self.assertIsNone(d({}, "freebsd14", ""))
-        self.assertIn(self.data()["os_domain"], ("linux", "wsl"))
+        self.assertIn(self.data()["os_domain"], m.OS_DOMAINS)
 
     def test_capabilities_from_help_only(self):
         fake(self.bin, "claude",
-             'case "$*" in "agents --help") echo "  --json  Print sessions" ;; *) echo "2.1.236 (Claude Code)" ;; esac')
+             'case "$*" in "agents --help") echo "Usage: claude agents [options]"; echo "  --json  Print sessions" ;; *) echo "2.1.236 (Claude Code)" ;; esac')
         fake(self.bin, "codex",
              'case "$*" in "--help") echo "  queue   Queue a message" ;; *) echo "codex 0.172.0" ;; esac')
         fake(self.bin, "agy",
@@ -303,20 +303,114 @@ class ProbeTest(unittest.TestCase):
         fake(self.bin, "claude", "echo 2.2.0")
         fake(self.bin, "tmux", "exit 0")
         own = self.data()["os_domain"]
-        other = "windows"
+        other = "windows" if own != "windows" else "linux"
         d = self.data("--team", "a=claude-code", "--team-domain", f"a={other}")
         t = d["teams"][0]
         self.assertIs(t["cross_domain"], True)
         self.assertNotIn("send-message", t["adapters"])
         self.assertNotIn("multiplexer-interactive", t["adapters"])
         self.assertIn("inbox", t["adapters"])
-        self.assertIn("Remote Control", t["note"])
+        self.assertIn("inbox", t["note"])
+        self.assertNotIn("Remote Control", t["note"] + d["domain_note"])
+        self.assertNotIn("resume", " ".join(t["adapters"]))
         d = self.data("--team", "a=claude-code", "--team-domain", f"a={own}")
         self.assertIn("send-message", d["teams"][0]["adapters"])
         self.assertNotIn("cross_domain", d["teams"][0])
         self.assertIn("never cross OS domains", d["domain_note"])
-        r = self.run_probe("--team-domain", "a=beos")
+        r = self.run_probe("--team", "a=claude-code", "--team-domain", "a=beos")
         self.assertEqual(r.returncode, 2)
+        r = self.run_probe("--team", "a=claude-code", "--team-domain", "zz=wsl")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not given via --team", r.stderr)
+
+    def load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dcp2", PROBE)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_cross_domain_drops_resume_and_steer_keeps_inbox(self):
+        m = self.load()
+        ad = {"codex": ["app-server-steer", "multiplexer-interactive", "exec-resume", "inbox"]}
+        t = m.team_entry("a", "codex", ad, "linux", "windows")
+        self.assertEqual(t["adapters"], ["inbox"])
+        self.assertEqual(m.team_entry("a", "codex", ad, "linux", "linux")["adapters"], ad["codex"])
+
+    def test_unknown_own_domain_fails_closed(self):
+        m = self.load()
+        ad = {"claude-code": ["send-message", "multiplexer-interactive", "resume", "inbox"]}
+        t = m.team_entry("a", "claude-code", ad, None, "wsl")
+        self.assertIs(t["cross_domain"], True)
+        self.assertEqual(t["adapters"], ["inbox"])
+        self.assertIn("unknown", t["warning"])
+        self.assertNotIn("cross_domain", m.team_entry("a", "claude-code", ad, None, None))
+
+    def test_windows_cross_session_minimum(self):
+        m = self.load()
+        self.assertEqual(m.CROSS_SESSION_MIN_WINDOWS, (2, 1, 234))
+        fake(self.bin, "claude", 'echo "2.1.230"')
+        m.detect_os_domain = lambda env: "windows"
+        if True:
+            old = os.environ.get("PATH")
+            os.environ["PATH"] = str(self.bin)
+            try:
+                self.assertIs(m.build([])["claude_cross_session"], False)
+            finally:
+                os.environ["PATH"] = old
+
+    def test_find_binary_ignores_relative_and_empty_path_entries(self):
+        marker = self.cwd / "ran"
+        fake(self.cwd, "agy", f"touch {marker}; echo 1.0.0")
+        fake(self.cwd, "claude", f"touch {marker}; echo 2.2.0")
+        for path in (":" + str(self.bin), ".", str(self.bin) + os.pathsep + ".", ""):
+            r = subprocess.run([sys.executable, str(PROBE)], cwd=self.cwd, env={"PATH": path, "HOME": str(self.cwd)},
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            d = json.loads(r.stdout)
+            self.assertFalse(d["harnesses"]["antigravity"]["on_path"], path)
+            self.assertFalse(d["harnesses"]["claude-code"]["on_path"], path)
+            self.assertFalse(marker.exists(), path)
+
+    def test_capability_detection_is_strict(self):
+        # unknown subcommand falls back to top-level help (exit 0): must not match
+        top = ('echo "Usage: claude [options] [command] [prompt]"; '
+               'echo "  --json-schema <schema>  JSON Schema"')
+        fake(self.bin, "claude", 'case "$*" in "--version") echo "2.1.236";; *) ' + top + ' ;; esac')
+        fake(self.bin, "codex", 'case "$*" in "--help") echo "  exec   run"; echo "  queued-up x";; *) echo 0.1.0;; esac')
+        fake(self.bin, "agy", 'case "$*" in "--help") echo "  --output-format <f> text, json"; echo "  acpx  other";; *) echo 1.0.0;; esac')
+        c = self.data()["capabilities"]
+        self.assertIs(c["claude_agents_json"], False)
+        self.assertIs(c["codex_queue"], False)
+        self.assertIs(c["agy_acp"], False)
+        self.assertIs(c["agy_stream_json"], False)
+        # agents usage present but only --json-schema: still False
+        fake(self.bin, "claude",
+             'case "$*" in "agents --help") echo "Usage: claude agents [options]"; echo "  --json-schema <s>";; *) echo 2.1.236;; esac')
+        self.assertIs(self.data()["capabilities"]["claude_agents_json"], False)
+
+    def test_help_runs_once_per_cli_and_list_sessions_uses_runner(self):
+        m = self.load()
+        calls = []
+
+        class R:
+            returncode, stdout, stderr = 0, "s1\n", ""
+
+        m.RUNNER = lambda cmd, **kw: (calls.append(cmd), R())[1]
+        m.cli_help("/x/codex")
+        m.cli_help("/x/codex")
+        m.cli_help("/x/codex", "app-server")
+        self.assertEqual(calls, [["/x/codex", "--help"], ["/x/codex", "app-server", "--help"]])
+        calls.clear()
+        fake(self.bin, "tmux", "exit 0")
+        old = os.environ.get("PATH")
+        os.environ["PATH"] = str(self.bin)
+        try:
+            out = m.list_sessions(["tmux"])
+        finally:
+            os.environ["PATH"] = old
+        self.assertEqual(out["tmux"]["sessions"], ["s1"])
+        self.assertEqual(len(calls), 1)
 
     def test_no_writes(self):
         fake(self.bin, "claude", 'echo "2.1.230"')

@@ -84,22 +84,29 @@ Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
     `notify_when_idle` (2.1.236+) is the only documented peer-completion signal:
     one-shot and local.
   - **Codex:** `codex queue --thread <uuid|name> --message <text> [--resume]`
-    queues to an existing session. Exit 0 is not an ACK (a failed `--resume` is
-    only a warning); read completion from the rollout (#487). `codex mcp-server`
-    was removed upstream in favour of the app-server; never use it as a channel.
+    exists, but this is a capability note, not an adapter or delivery path (it is
+    not in the probe's adapter list). Any use falls under the Delivery rules:
+    coordination envelope, quoted content labelled untrusted, argv without shell
+    interpolation, no permission grants, and a recorded, verified thread id.
+    `--resume` is allowed only after the "Resume only after verified exit" rule
+    holds. Exit 0 is not an ACK (a failed `--resume` is only a warning); read
+    completion from the rollout (#487). `codex mcp-server` was removed upstream in
+    favour of the app-server; never use it as a channel.
   - **Antigravity:** `agy -p` with `--output-format`/`--input-format stream-json`
     (a `conversation_id` on every event), `agy acp` and hooks carrying
     `conversationId` apply only to agy processes mARC itself starts. An
     already-running interactive agy techlead has no documented native contact:
     use the multiplexer or the inbox.
   (origin: #509 · 2026-12-09)
-- **Never propose `send-message` across OS domains.** `SendMessage` does not
-  reach between a WSL 2 session and a native Windows session on the same computer
-  (documented: code.claude.com/docs/en/cross-session-messaging), and a pane is
-  local to its domain. The probe reports its `os_domain` (`linux`, `wsl`,
-  `windows`, `macos`); pass `--team-domain NAME=DOMAIN` for a team elsewhere and
-  it drops `send-message` and pane type-in for that team. For a cross-domain
-  team use Remote Control or the inbox. (origin: #509 · 2026-12-09)
+- **Never propose `send-message` across OS domains.** Claude `SendMessage` does
+  not reach between a WSL 2 session and a native Windows session on the same
+  computer (documented: code.claude.com/docs/en/cross-session-messaging). That a
+  pane is local to its domain, and that resume/steer need the other domain's
+  session store or socket, is inferred and unverified. The probe reports its
+  `os_domain` (`linux`, `wsl`, `windows`, `macos`); pass `--team-domain
+  NAME=DOMAIN` (the team must also be given via `--team`) and it keeps only the
+  inbox for a cross-domain team, failing closed when its own domain is unknown.
+  Use the inbox; Remote Control stays cross-machine only (below). (origin: #509 · 2026-12-09)
 <!-- /rules:origin-required -->
 
 <!-- rules:origin-required -->
