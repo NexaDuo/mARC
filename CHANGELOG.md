@@ -8,6 +8,8 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.8.1] - 2026-12-08
+
 ### Fixed
 - Launcher (#498): `npx @nexaduo/marc install` no longer sits silent while a harness check runs.
   Each native command shows a live status line (command, elapsed seconds, the 120 s timeout) in a
