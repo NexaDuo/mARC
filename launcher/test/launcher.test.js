@@ -7,7 +7,7 @@ import { rmSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStyle, stripControls } from '../lib/style.js';
-import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, tempRoots, HARNESSES } from '../lib/main.js';
+import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, lockedPluginError, tempRoots, HARNESSES } from '../lib/main.js';
 import { tagToNpm, npmToTag } from '../lib/version.js';
 import { safeValue, spawnSpec, resolveExecutable, createRunner, COMMAND_TIMEOUT_MS } from '../lib/process.js';
 import { createProgress } from '../lib/progress.js';
@@ -2069,36 +2069,53 @@ function screen(text) {
   return line;
 }
 
-test('progress (TTY): live status line with elapsed time and timeout, cleared afterwards', async () => {
+test('progress (TTY): first frame at once, live elapsed time and timeout, kept after the command until clear()', async () => {
   const t = fakeTimers(), stream = fakeStream(true);
   const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
   let finish;
   const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
-  t.at(100);
-  assert.equal(stream.chunks.length, 0, 'nothing before the show delay');
+  assert.equal(stream.chunks.length, 1, 'the first frame is drawn before any timer tick');
+  assert.match(screen(stream.chunks[0]), /running codex plugin list --json {2}0s \(timeout 120s\)/);
   t.at(1200);
   t.at(12400);
   const shown = stream.chunks.join('');
   assert.ok(stream.chunks.every(c => c.startsWith('\r')), 'every frame redraws in place');
   assert.match(screen(shown), /running codex plugin list --json {2}12s \(timeout 120s\)/);
   assert.ok(!shown.includes('\x1b') && !shown.includes('\n'), 'no escape sequences, no newline');
+  const before = stream.chunks.length;
   finish('out');
   assert.equal(await done, 'out');
-  assert.equal(t.cleared, 1);
-  assert.equal(screen(stream.chunks.join('')).trim(), '', 'the status line is erased');
+  assert.equal(t.cleared, 1, 'the animation stops');
+  assert.equal(stream.chunks.length, before, '#502: nothing is erased when the command ends');
+  assert.match(screen(stream.chunks.join('')), /12s \(timeout 120s\)/, 'the line stays on screen');
+  p.clear();
+  assert.equal(screen(stream.chunks.join('')).trim(), '', 'clear() erases it');
+  p.clear();
+  assert.equal(stream.chunks.length, before + 1, 'a second clear() writes nothing');
 });
 
+test('progress (TTY): consecutive commands overwrite each other with no erase in between (#502)', async () => {
+  const t = fakeTimers(), stream = fakeStream(true);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  await p.track('running codex plugin marketplace list --json', async () => { t.at(1000); });
+  const n = stream.chunks.length;
+  await p.track('running agy plugin list --json', async () => {});
+  const next = stream.chunks.slice(n);
+  assert.equal(next.length, 1, 'only the new first frame');
+  assert.ok(next[0].trim() !== '' && /^\r[|/\\-] running agy/.test(next[0]), 'it overwrites; no blank frame');
+  assert.equal(screen(stream.chunks.join('')).trimEnd(), '| running agy plugin list --json  0s (timeout 120s)', 'no remnant of the longer previous line');
+});
 test('progress (TTY): line fits the terminal width, survives a failing command, ASCII without unicode', async () => {
   const t = fakeTimers(), stream = fakeStream(true, 30);
   const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
   const done = p.track('running codex plugin marketplace list --json', () => new Promise((_, rej) => { t.at(2000); rej(new Error('boom')); }));
   await assert.rejects(done, /boom/);
-  assert.ok(stream.chunks.slice(0, -1).every(c => c.length <= 30), 'at most columns-1 visible characters');
-  assert.match(stream.chunks[0], /^\r[|/\\-] /);
   assert.equal(t.cleared, 1);
+  p.clear();
+  assert.ok(stream.chunks.every(c => c.replace(/\r/g, '').length <= 29), 'at most columns-1 visible characters, erase included');
+  assert.match(stream.chunks[0], /^\r[|/\\-] /);
   assert.equal(screen(stream.chunks.join('')).trim(), '');
 });
-
 test('progress (non-TTY and TERM=dumb): plain lines only after 10s, then every 30s, no control characters', async () => {
   for (const [isTTY, env] of [[false, {}], [true, { TERM: 'dumb' }]]) {
     const t = fakeTimers(), stream = fakeStream(isTTY);
@@ -2155,11 +2172,13 @@ test('progress (TTY): width is re-read on every draw and the erase never wraps',
   const done = p.track('running codex plugin marketplace list --json', () => new Promise(r => { finish = r; }));
   t.at(1000);
   assert.ok(stream.chunks[0].length > 30);
+  const wide = stream.chunks.length;
   stream.columns = 20;
   t.at(2000);
   finish();
   await done;
-  assert.ok(stream.chunks.slice(1).every(c => c.replace(/\r/g, '').length <= 19), stream.chunks.map(c => JSON.stringify(c)).join('\n'));
+  p.clear();
+  assert.ok(stream.chunks.slice(wide).every(c => c.replace(/\r/g, '').length <= 19), stream.chunks.map(c => JSON.stringify(c)).join('\n'));
 });
 
 test('every native command is tracked with its label and the enforced timeout; output clears the status line', async () => {
@@ -2176,4 +2195,78 @@ test('every native command is tracked with its label and the enforced timeout; o
   assert.equal(COMMAND_TIMEOUT_MS, 120000);
   const src = await readFile(path.join(ROOT, 'launcher/lib/process.js'), 'utf8');
   assert.match(src, /}, COMMAND_TIMEOUT_MS\);/, 'the runner enforces the displayed limit');
+});
+
+// #502: the launcher clears the status line before prompts and when main ends.
+function recordingProgress(events) {
+  return { tty: true, clear: () => events.push('clear'), track: async (label, fn) => { events.push(`track ${label}`); return fn(); } };
+}
+
+test('main clears the status line before the consent prompt and on return (#502)', async () => {
+  const events = [];
+  const calls = [];
+  const code = await main(['install', '--harness', 'codex'], { release, run: freshRunner(calls), log: () => events.push('log'), isTTY: true,
+    env: {}, stdoutIsTTY: false, home: '/nonexistent/home', progress: recordingProgress(events), confirm: async () => { events.push('confirm'); return false; } });
+  assert.equal(code, 1);
+  const c = events.indexOf('confirm');
+  assert.ok(c > 0 && events[c - 1] === 'clear', events.join('\n'));
+  assert.equal(events.at(-1), 'clear', 'cleared when main returns');
+});
+
+test('main clears the status line before the scope prompt and the typed replace (#502)', async () => {
+  const src = await readFile(path.join(ROOT, 'launcher/lib/main.js'), 'utf8');
+  for (const call of ['await selectScopes(labelled)', 'await confirm(question)', 'await confirmLocal(question)']) {
+    const at = src.indexOf(call);
+    assert.ok(at > 0, call);
+    assert.match(src.slice(src.lastIndexOf('\n', src.lastIndexOf('\n', at) - 1), at), /progress\.clear\(\);/, `clear() right before ${call}`);
+  }
+});
+
+test('main clears the status line when it throws (#502)', async () => {
+  const events = [];
+  const run = async () => { throw new Error('should not run'); };
+  await assert.rejects(main(['install', '--yes'], { release, run, log: () => events.push('log'), isTTY: false, env: {}, stdoutIsTTY: false,
+    home: '/nonexistent/home', discover: () => { throw new Error('absent'); }, progress: recordingProgress(events) }), /No supported harness/);
+  assert.equal(events.at(-1), 'clear');
+});
+
+// #503: agy cannot move a plugin folder another process holds open (Windows).
+const LOCKED = 'agy plugin install C:/t/marc-x/release/harnesses/antigravity/marc failed (1): Error: failed to copy plugin: moving the installed plugin C:\\Users\\u\\.gemini\\config\\plugins\\marc aside: rename C:\\Users\\u\\.gemini\\config\\plugins\\marc C:\\Users\\u\\.gemini\\config\\plugins\\.install-123\\previous: Access is denied.';
+
+test('locked agy plugin folder on Windows gives an actionable diagnostic with the kept version (#503)', async () => {
+  const calls = [];
+  const run = async (h, args) => { calls.push([h, args]); return JSON.stringify([{ name: 'marc', enabled: true, version: '26.11.25.7' }]); };
+  const e = await lockedPluginError(new Error(LOCKED), { run, platform: 'win32' });
+  assert.match(e.message, /another process has files open in ~\/\.gemini\/config\/plugins\/marc/);
+  assert.match(e.message, /Antigravity session/);
+  assert.match(e.message, /Installed marc is still 26\.11\.25\.7\./);
+  assert.match(e.message, /Close those sessions and windows, then run npx @nexaduo\/marc install again/);
+  assert.match(e.message, /agy said: .*Access is denied\./);
+  assert.deepEqual(calls, [['agy', ['plugin', 'list', '--json']]], 'only a read-only re-list; no retry, no process listing');
+  // Localized OS text does not matter: agy's own wording is the key.
+  const pt = await lockedPluginError(new Error(LOCKED.replace('Access is denied.', 'Acesso negado.')), { run, platform: 'win32' });
+  assert.match(pt.message, /Antigravity session/);
+  const unlisted = await lockedPluginError(new Error(LOCKED), { run: async () => { throw new Error('list failed'); }, platform: 'win32' });
+  assert.match(unlisted.message, /Installed marc is still unknown \(could not list it\)\./);
+});
+
+test('other agy failures and non-Windows platforms keep the raw error (#503)', async () => {
+  const run = async () => { throw new Error('must not re-list'); };
+  for (const [msg, platform] of [[LOCKED, 'linux'], [LOCKED, 'darwin'], ['agy plugin install x failed (1): Error: invalid manifest', 'win32']]) {
+    const original = new Error(msg);
+    assert.equal(await lockedPluginError(original, { run, platform }), original);
+  }
+});
+
+test('Antigravity locked-folder failure cleans up, does not retry or enable, and surfaces the diagnostic (#503)', async t => {
+  const dir = await temp(t), calls = [];
+  const base = agyRunner(calls);
+  const run = async (h, args, options) => {
+    if (h === 'agy' && args[1] === 'install') { calls.push([h, args, options]); throw new Error(LOCKED); }
+    return base(h, args, options);
+  };
+  await assert.rejects(installAgy({ run, release, tmpRoot: dir, platform: 'win32' }), /Antigravity session.*Installed marc is still 26\.11\.25\./s);
+  assert.deepEqual(await readdir(dir), [], 'temp clone removed');
+  assert.equal(calls.filter(([h, a]) => h === 'agy' && a[1] === 'install').length, 1, 'no retry');
+  assert.ok(!calls.some(([h, a]) => h === 'agy' && a[1] === 'enable'));
 });
