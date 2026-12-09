@@ -20,7 +20,9 @@ import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -117,7 +119,17 @@ def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
     for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
         env.pop(k, None)
     env[env_name] = ws
-    p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=timeout, input=stdin)
+    # Own process group, killed as a whole on timeout: a regressed hook must not
+    # leave an orphaned awk/cat reading a huge file (REV-12, #511).
+    p = subprocess.Popen(argv, cwd=ws, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    p = subprocess.CompletedProcess(argv, p.returncode, out, err)
     check(p.returncode == 0, f"{CURRENT[0]} exit {p.returncode}")
     # REV-9 (#511): the hook must never leak stderr noise (e.g. "Broken pipe").
     check(p.stderr == b"", f"{CURRENT[0]} no stderr: {p.stderr[:200]!r}")
@@ -149,9 +161,13 @@ def main():
             with open(big_path, "wb") as f:
                 f.truncate(32 * 1024 ** 3)
             try:
-                big_out = run(argv, env, ws, timeout=20)
+                t0 = time.monotonic()
+                big_out = run(argv, env, ws, timeout=10)
+                took = time.monotonic() - t0
                 check(big_out.startswith(HEAD.encode()) and len(big_out) < 9000,
                       f"[{name}] 32 GiB sparse file: bounded read and output")
+                # REV-13 (#511): any extra full read (even to /dev/null) takes far longer.
+                check(took < 5, f"[{name}] 32 GiB sparse file read in {took:.1f}s (expected < 5s)")
             except subprocess.TimeoutExpired:
                 check(False, f"[{name}] 32 GiB sparse file: hook did not finish (unbounded read?)")
         # REV-8 (#511): the read itself is bounded, not just the output.
