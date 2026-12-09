@@ -15,10 +15,11 @@ CLIs and, for a codex on PATH, `codex app-server --help` and `codex --help`, plu
 MARC_PROBE_TIMEOUT, a finite number in (0, 60] seconds, for tests). Only with the opt-in `--list-sessions`
 it also runs the read-only `tmux ls` / `zellij list-sessions` (timeout 5s, no
 stdin). It never sends a message. Pane-id environment values are reported as present/absent
-only. It always exits 0, except 2 for an unknown harness in `--team`.
+only. It always exits 0, except 2 for an unknown harness in `--team`, or for a malformed
+--team-domain / one naming a team not given via `--team`.
 A binary found only in ~/.local/bin (not on PATH) is reported as `on_path: false,
 found_in_user_bin: true` and is never executed: no `--version`, no session listing.
-`send-message` is dropped when claude is not on PATH or is older than 2.1.224; when
+`send-message` is dropped when claude is not on PATH or is older than 2.1.224 (2.1.234 on native Windows); when
 claude is on PATH but its version is unknown or unparsable (`claude_cross_session:
 null`) it is kept as UNVERIFIED and the director must confirm with `ListAgents`.
 Persisting a proposal is a separate, opt-in step done by the director.
@@ -83,7 +84,7 @@ ADAPTER_ORDER = {
 
 ADAPTER_HELP = {
     "app-server-steer": "techlead must run `codex --remote <restricted unix socket, or ws served with codex app-server --listen ... --ws-auth ...>` (client token: --remote-auth-token-env); MESSAGE-ONLY: record the techlead threadId in the binding, verify it via thread/loaded/list, then turn/steer {threadId, expectedTurnId (observed in-progress turn), input} or turn/start {threadId, input}; allowed/forbidden fields: see eng-director operations.md; answer server requests only with deny/decline or error, never a grant; only turn/steer is verified live (turn/start, approval routing unverified); no recorded threadId = do not send; experimental",
-    "send-message": "ListAgents/SendMessage to a session addressed by display name (cross-session messaging; needs claude >= 2.1.224; if claude_cross_session is null the version is unknown, so unverified: confirm with ListAgents)",
+    "send-message": "ListAgents/SendMessage to a session addressed by display name (cross-session messaging; needs claude >= 2.1.224, >= 2.1.234 on native Windows; if claude_cross_session is null the version is unknown, so unverified: confirm with ListAgents)",
     "multiplexer-interactive": "start the harness interactively in a detected multiplexer pane (claude: add --name <team>); type-in only to an explicit, verified pane id",
     "resume": "claude --resume <name|id>  |  copilot --resume <id>  (only after verified exit)",
     "exec-resume": 'codex exec resume <id> "<prompt>"  (only after verified exit)',

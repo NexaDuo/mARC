@@ -68,7 +68,7 @@ mARC issue #433 research brief (`docs/marc/2026-11-25-brief-director-contact-ada
 
 | Harness | 1. Native | 2. Multiplexer-hosted interactive | 3. Headless resume + inbox |
 |---|---|---|---|
-| Claude Code | `ListAgents`/`SendMessage` by session name (v2.1.224+) | start `claude --name <team>` in a detected multiplexer pane | `claude --resume <name\|id>` (pin `--model`), inbox |
+| Claude Code | `ListAgents`/`SendMessage` by session name (v2.1.224+; 2.1.234+ on native Windows) | start `claude --name <team>` in a detected multiplexer pane | `claude --resume <name\|id>` (pin `--model`), inbox |
 | Codex | app-server `turn/steer` (running) / `turn/start` (idle), if started via `codex --remote <shared server>` (restricted unix socket or `--ws-auth`); message-only; experimental | interactive `codex` in a multiplexer pane | `codex exec resume <id> "<prompt>"`, inbox |
 | Copilot CLI | none documented locally | interactive `copilot` in a multiplexer pane | `copilot --resume <id>`, inbox |
 | Antigravity | none documented locally | interactive `agy` in a multiplexer pane | `agy --conversation <id>` (not `-c`), inbox |
@@ -148,8 +148,8 @@ Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
   `--name`. (origin: #433 · 2026-11-25)
 - **Windows Terminal can open a tab running a command but cannot type into an
   existing tab** (inferred, unverified). (origin: #433 · 2026-11-25)
-- **Remote Control is only for cross-machine reach.** Same-machine Claude Code
-  delivery uses cross-session messaging, which needs no Remote Control on either
+- **Remote Control is only for cross-machine reach.** Claude Code delivery within
+  one OS domain (not across WSL and native Windows) uses cross-session messaging, which needs no Remote Control on either
   side. A `-p` session needs `crossSessionInbound: accept` to take messages
   unattended: set it per session via `--settings` only, never globally, and don't
   pair it with a receiver that bypasses permissions unless every same-OS-user

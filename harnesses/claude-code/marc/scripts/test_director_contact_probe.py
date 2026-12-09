@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 PROBE = Path(__file__).resolve().parent / "director_contact_probe.py"
@@ -351,13 +352,15 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(m.CROSS_SESSION_MIN_WINDOWS, (2, 1, 234))
         fake(self.bin, "claude", 'echo "2.1.230"')
         m.detect_os_domain = lambda env: "windows"
-        if True:
-            old = os.environ.get("PATH")
-            os.environ["PATH"] = str(self.bin)
-            try:
-                self.assertIs(m.build([])["claude_cross_session"], False)
-            finally:
-                os.environ["PATH"] = old
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            self.assertIs(m.build([])["claude_cross_session"], False)
+            fake(self.bin, "claude", 'echo "2.1.233"')
+            self.assertIs(m.build([])["claude_cross_session"], False)
+            fake(self.bin, "claude", 'echo "2.1.234"')
+            self.assertIs(m.build([])["claude_cross_session"], True)
+            m.detect_os_domain = lambda env: "linux"
+            fake(self.bin, "claude", 'echo "2.1.230"')
+            self.assertIs(m.build([])["claude_cross_session"], True)
 
     def test_find_binary_ignores_relative_and_empty_path_entries(self):
         marker = self.cwd / "ran"
@@ -403,12 +406,8 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(calls, [["/x/codex", "--help"], ["/x/codex", "app-server", "--help"]])
         calls.clear()
         fake(self.bin, "tmux", "exit 0")
-        old = os.environ.get("PATH")
-        os.environ["PATH"] = str(self.bin)
-        try:
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
             out = m.list_sessions(["tmux"])
-        finally:
-            os.environ["PATH"] = old
         self.assertEqual(out["tmux"]["sessions"], ["s1"])
         self.assertEqual(len(calls), 1)
 
