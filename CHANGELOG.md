@@ -11,8 +11,8 @@ date whose `YY.M.D` is already taken.
 ## [26.12.9] - 2026-12-09
 
 ### Added
-- Dispatch (#508): detached and sync dispatches run each worker in its harness's JSON mode
-  (Claude and agy `--output-format json`, Codex `exec --json`). `result.json` records
+- Dispatch (#508): detached and sync dispatches run Claude, agy and Codex workers in their JSON
+  mode (Claude and agy `--output-format json`, Codex `exec --json`); Copilot is unchanged. `result.json` records
   `harness_session_id`, numeric `usage` (finite values below 2^63 only, never text), `harness_status`
   and the final `result` text (with `result_truncated` at the cap). Raw `stdout` is kept, and success
   still follows the exit code. The Codex read-only probe reads its rows only from the real `probe.sh`
@@ -20,7 +20,7 @@ date whose `YY.M.D` is already taken.
 
 ### Changed
 - Eng-director (#509): the contact probe reports its OS domain (`linux`/`wsl`/`windows`/`macos`) and
-  strict help-derived capabilities (`codex queue`, `claude agents --json`, `notify_when_idle`, agy
+  strict help- or version-derived capabilities (`codex queue`, `claude agents --json`, `notify_when_idle`, agy
   `stream-json`/`acp`). A team in another OS domain (`--team-domain`) keeps only the inbox, because
   SendMessage does not cross WSL and native Windows. Binaries resolve only through absolute PATH
   entries; on Windows, npm's extensionless shim is never chosen over `<name>.cmd`.
