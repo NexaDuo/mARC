@@ -255,6 +255,69 @@ class ProbeTest(unittest.TestCase):
         self.assertIsNone(d["harnesses"]["codex"]["app_server"])
         self.assertEqual(d["adapters"]["codex"], ["exec-resume", "inbox"])
 
+    def test_os_domain_detection(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dcp", PROBE)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        d = m.detect_os_domain
+        self.assertEqual(d({}, "linux", "Linux version 6.1 (gcc) generic"), "linux")
+        self.assertEqual(d({}, "linux", "Linux version 6.18-microsoft-standard-WSL2"), "wsl")
+        self.assertEqual(d({}, "linux", "Linux version 5 MICROSOFT"), "wsl")
+        self.assertEqual(d({"WSL_DISTRO_NAME": "Ubuntu"}, "linux", "plain"), "wsl")
+        self.assertEqual(d({"WSL_INTEROP": "/run/WSL/1"}, "linux", "plain"), "wsl")
+        self.assertEqual(d({}, "win32", ""), "windows")
+        self.assertEqual(d({}, "cygwin", ""), "windows")
+        self.assertEqual(d({}, "darwin", "Darwin microsoft"), "macos")
+        self.assertIsNone(d({}, "freebsd14", ""))
+        self.assertIn(self.data()["os_domain"], ("linux", "wsl"))
+
+    def test_capabilities_from_help_only(self):
+        fake(self.bin, "claude",
+             'case "$*" in "agents --help") echo "  --json  Print sessions" ;; *) echo "2.1.236 (Claude Code)" ;; esac')
+        fake(self.bin, "codex",
+             'case "$*" in "--help") echo "  queue   Queue a message" ;; *) echo "codex 0.172.0" ;; esac')
+        fake(self.bin, "agy",
+             'case "$*" in "--help") echo "stream-json"; echo "  acp  Start ACP" ;; *) echo "1.5.25" ;; esac')
+        c = self.data()["capabilities"]
+        self.assertEqual(c, {"codex_queue": True, "claude_agents_json": True,
+                             "claude_notify_when_idle": True, "agy_stream_json": True,
+                             "agy_acp": True})
+        fake(self.bin, "claude", 'echo "2.1.235 (Claude Code)"')
+        c = self.data()["capabilities"]
+        self.assertIs(c["claude_notify_when_idle"], False)
+        self.assertIs(c["claude_agents_json"], False)
+        d = self.data()
+        for k in ("codex_queue", "claude_agents_json", "claude_notify_when_idle", "agy_stream_json"):
+            self.assertIn(k, d["capability_help"])
+        self.assertIn("NOT an ACK", d["capability_help"]["codex_queue"])
+        self.assertIn("mcp-server", d["capability_help"]["codex_queue"])
+        self.assertIn("no ACK", d["capability_help"]["claude_agents_json"])
+        self.assertIn("mARC itself starts", d["capability_help"]["agy_stream_json"])
+
+    def test_capabilities_unknown_when_absent(self):
+        c = self.data()["capabilities"]
+        self.assertTrue(all(v is None for v in c.values()), c)
+
+    def test_no_send_message_across_domains(self):
+        fake(self.bin, "claude", "echo 2.2.0")
+        fake(self.bin, "tmux", "exit 0")
+        own = self.data()["os_domain"]
+        other = "windows"
+        d = self.data("--team", "a=claude-code", "--team-domain", f"a={other}")
+        t = d["teams"][0]
+        self.assertIs(t["cross_domain"], True)
+        self.assertNotIn("send-message", t["adapters"])
+        self.assertNotIn("multiplexer-interactive", t["adapters"])
+        self.assertIn("inbox", t["adapters"])
+        self.assertIn("Remote Control", t["note"])
+        d = self.data("--team", "a=claude-code", "--team-domain", f"a={own}")
+        self.assertIn("send-message", d["teams"][0]["adapters"])
+        self.assertNotIn("cross_domain", d["teams"][0])
+        self.assertIn("never cross OS domains", d["domain_note"])
+        r = self.run_probe("--team-domain", "a=beos")
+        self.assertEqual(r.returncode, 2)
+
     def test_no_writes(self):
         fake(self.bin, "claude", 'echo "2.1.230"')
         fake(self.bin, "tmux", "echo s")

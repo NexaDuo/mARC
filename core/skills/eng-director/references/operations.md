@@ -77,6 +77,32 @@ Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
 `--acp` is inferred, not verified for this use, and is not used by default.
 
 <!-- rules:origin-required -->
+- **Capability refresh (#507).** The probe's `capabilities` block is help/version
+  derived (read-only); treat `null` as unknown.
+  - **Claude Code:** `SendMessage` gives the sender no ACK; confirm delivery via
+    `claude agents --json` (`--all` adds completed) or the receiver's reply.
+    `notify_when_idle` (2.1.236+) is the only documented peer-completion signal:
+    one-shot and local.
+  - **Codex:** `codex queue --thread <uuid|name> --message <text> [--resume]`
+    queues to an existing session. Exit 0 is not an ACK (a failed `--resume` is
+    only a warning); read completion from the rollout (#487). `codex mcp-server`
+    was removed upstream in favour of the app-server; never use it as a channel.
+  - **Antigravity:** `agy -p` with `--output-format`/`--input-format stream-json`
+    (a `conversation_id` on every event), `agy acp` and hooks carrying
+    `conversationId` apply only to agy processes mARC itself starts. An
+    already-running interactive agy techlead has no documented native contact:
+    use the multiplexer or the inbox.
+  (origin: #509 · 2026-12-09)
+- **Never propose `send-message` across OS domains.** `SendMessage` does not
+  reach between a WSL 2 session and a native Windows session on the same computer
+  (documented: code.claude.com/docs/en/cross-session-messaging), and a pane is
+  local to its domain. The probe reports its `os_domain` (`linux`, `wsl`,
+  `windows`, `macos`); pass `--team-domain NAME=DOMAIN` for a team elsewhere and
+  it drops `send-message` and pane type-in for that team. For a cross-domain
+  team use Remote Control or the inbox. (origin: #509 · 2026-12-09)
+<!-- /rules:origin-required -->
+
+<!-- rules:origin-required -->
 - **Codex app-server steering is opt-in, message-only and untrusted-input.** (a) It
   applies only if the techlead was started attached to a shared server; the
   default TUI embeds its own server. (b) Never an unauthenticated ws listener: use
