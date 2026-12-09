@@ -116,6 +116,8 @@ def run(argv, env_name, ws, stdin=None, expect_ok=True):
     env[env_name] = ws
     p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=30, input=stdin)
     check(p.returncode == 0, f"exit {p.returncode}")
+    # REV-9 (#511): the hook must never leak stderr noise (e.g. "Broken pipe").
+    check(p.stderr == b"", f"no stderr: {p.stderr[:200]!r}")
     return p.stdout
 
 
@@ -134,6 +136,9 @@ def body_of(out):
 
 def main():
     for name, env, cfgdir, argv in variants():
+        # REV-8 (#511): the read itself is bounded, not just the output.
+        src = argv[-1] if name != "antigravity" else open(argv[-1], encoding="utf-8").read()
+        check('head -c 8001 "$1"' in src and "cat \"$1\"" not in src, f"[{name}] bounded read (head -c 8001)")
         def case(content, rel=".agents/team.toml"):
             with tempfile.TemporaryDirectory() as ws:
                 path = os.path.join(ws, rel)
