@@ -63,12 +63,33 @@ def variants():
     return out
 
 
-def run(argv, env_name, ws):
+def utf8_locale():
+    """A UTF-8 locale installed here, or None. Forcing it makes awk count
+    characters unless the hook pins LC_ALL=C, so dropping the pin is caught."""
+    try:
+        have = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for want in ("C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"):
+        if want in have:
+            return want
+    return None
+
+
+UTF8 = utf8_locale()
+if UTF8 is None:
+    print("note: no UTF-8 locale installed; locale-pin check skipped")
+
+
+def run(argv, env_name, ws, stdin=None, expect_ok=True):
     env = dict(os.environ)
+    env.pop("LC_ALL", None)
+    if UTF8:
+        env["LC_ALL"] = UTF8
     for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
         env.pop(k, None)
     env[env_name] = ws
-    p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=30)
+    p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=30, input=stdin)
     check(p.returncode == 0, f"exit {p.returncode}")
     return p.stdout
 
@@ -98,7 +119,8 @@ def main():
 
         tag = f"[{name}]"
         # small: byte for byte, no pointer (also a file with no trailing newline)
-        for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET):
+        for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
+                      b"", b"\n", b"\n\n", b"a\n\nb"):
             out = case(small)
             check(out == HEAD.encode() + small + FOOT.encode(), f"{tag} small file unchanged ({len(small)}B)")
         # large multi-line
@@ -126,6 +148,27 @@ def main():
                 break
             check(ptr is not None and len(mid) <= BUDGET and mid.endswith(b"\n"),
                   f"{tag} multibyte pad={pad}: bounded, whole lines, pointer")
+        # whole lines summing to exactly the budget, then more lines: the cut
+        # keeps all of them (an off-by-one `>=` would drop the last whole line)
+        pre = [b"k%03d = " % i + b"v" * 91 + b"\n" for i in range(79)]
+        last = b"z" * (BUDGET - sum(map(len, pre)) - 1) + b"\n"
+        exact = b"".join(pre) + last
+        check(len(exact) == BUDGET, f"fixture exact prefix is {BUDGET}B (got {len(exact)})")
+        out = case(exact + b"tail = 1\nmore = 2\n")
+        mid, ptr = body_of(out)
+        check(mid == exact and ptr is not None, f"{tag} 8000-byte whole-line prefix kept in full, pointer present")
+        # unreadable (exists, mode 000): one clear line, no truncation pointer, exit 0
+        if os.geteuid() != 0:
+            with tempfile.TemporaryDirectory() as ws:
+                path = os.path.join(ws, ".agents/team.toml")
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as f:
+                    f.write(big)
+                os.chmod(path, 0)
+                out = run(argv, env, ws)
+                mid, ptr = body_of(out)
+                check(mid == b"[mARC] .agents/team.toml exists but is not readable\n" and ptr is None,
+                      f"{tag} unreadable file: clear line, no truncation pointer: {mid!r}")
         # a single line longer than the budget: nothing of it, pointer only
         out = case(b'a = 1\n' + b"z" * (BUDGET + 500) + b"\n")
         mid, ptr = body_of(out)
@@ -144,6 +187,30 @@ def main():
         with tempfile.TemporaryDirectory() as ws:
             out = run(argv, env, ws)
             check(out.startswith(b"[mARC] no ") and b"team.toml" in out, f"{tag} no-file message")
+
+    # end to end through the Antigravity dispatcher (cwd = plugin root, workspace in stdin JSON)
+    agy_root = os.path.join(H, "antigravity/marc")
+    with tempfile.TemporaryDirectory() as ws:
+        os.makedirs(os.path.join(ws, ".agents"))
+        with open(os.path.join(ws, ".agents/team.toml"), "wb") as f:
+            f.write(big)
+        env = dict(os.environ)
+        for k in ("AGY_PROJECT_DIR", "AGY_PLUGIN_ROOT"):
+            env.pop(k, None)
+        if UTF8:
+            env["LC_ALL"] = UTF8
+        stdin = json.dumps({"workspacePaths": [ws]}).encode()
+        p = subprocess.run(["bash", "hooks/agy-hook.sh", "team-toml-dump", "SessionStart"], cwd=agy_root,
+                           env=env, input=stdin, capture_output=True, timeout=30)
+        check(p.returncode == 0, f"agy dispatcher exit {p.returncode}")
+        try:
+            msg = json.loads(p.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        except (ValueError, KeyError, IndexError):
+            msg = ""
+            check(False, f"agy dispatcher emitted unexpected JSON: {p.stdout[:200]!r}")
+        check(f"truncated at {BUDGET} bytes; read the full file at .agents/team.toml" in msg
+              and len(msg.encode()) <= BUDGET + 600 and "key_0000" in msg and "key_0399" not in msg,
+              "agy dispatcher: large team.toml capped end to end")
 
     if failures:
         print(f"{len(failures)} failure(s)")
