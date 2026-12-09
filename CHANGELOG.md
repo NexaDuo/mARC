@@ -8,6 +8,8 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.8.2] - 2026-12-08
+
 ### Fixed
 - Launcher (#502): the status line no longer blinks between commands. Each command overwrites
   the previous line at once, and the line is erased only before normal output, before a prompt
