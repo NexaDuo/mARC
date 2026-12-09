@@ -104,7 +104,10 @@ def make_gawk_shim():
 SHIM = make_gawk_shim()
 
 
-def run(argv, env_name, ws, stdin=None, expect_ok=True):
+CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
+
+
+def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
     env = dict(os.environ)
     env.pop("LC_ALL", None)
     if SHIM:
@@ -114,10 +117,10 @@ def run(argv, env_name, ws, stdin=None, expect_ok=True):
     for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
         env.pop(k, None)
     env[env_name] = ws
-    p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=30, input=stdin)
-    check(p.returncode == 0, f"exit {p.returncode}")
+    p = subprocess.run(argv, cwd=ws, env=env, capture_output=True, timeout=timeout, input=stdin)
+    check(p.returncode == 0, f"{CURRENT[0]} exit {p.returncode}")
     # REV-9 (#511): the hook must never leak stderr noise (e.g. "Broken pipe").
-    check(p.stderr == b"", f"no stderr: {p.stderr[:200]!r}")
+    check(p.stderr == b"", f"{CURRENT[0]} no stderr: {p.stderr[:200]!r}")
     return p.stdout
 
 
@@ -136,6 +139,21 @@ def body_of(out):
 
 def main():
     for name, env, cfgdir, argv in variants():
+        CURRENT[0] = f"[{name}]"
+        # REV-10 (#511): behavioural bounded-read check. A 32 GiB sparse file is
+        # instant to create; a hook that reads it whole (cat, < redirect, ...)
+        # cannot finish within the timeout, a bounded read finishes at once.
+        with tempfile.TemporaryDirectory() as ws:
+            big_path = os.path.join(ws, ".agents/team.toml")
+            os.makedirs(os.path.dirname(big_path))
+            with open(big_path, "wb") as f:
+                f.truncate(32 * 1024 ** 3)
+            try:
+                big_out = run(argv, env, ws, timeout=20)
+                check(big_out.startswith(HEAD.encode()) and len(big_out) < 9000,
+                      f"[{name}] 32 GiB sparse file: bounded read and output")
+            except subprocess.TimeoutExpired:
+                check(False, f"[{name}] 32 GiB sparse file: hook did not finish (unbounded read?)")
         # REV-8 (#511): the read itself is bounded, not just the output.
         src = argv[-1] if name != "antigravity" else open(argv[-1], encoding="utf-8").read()
         check('head -c 8001 "$1"' in src and "cat \"$1\"" not in src, f"[{name}] bounded read (head -c 8001)")
