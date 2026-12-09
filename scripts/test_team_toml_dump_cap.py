@@ -16,8 +16,10 @@ Deterministic, offline, zero token cost.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,9 +83,32 @@ if UTF8 is None:
     print("note: no UTF-8 locale installed; locale-pin check skipped")
 
 
+def make_gawk_shim():
+    """gawk counts characters under a UTF-8 locale, mawk/busybox count bytes, so
+    the LC_ALL=C pin is only observable under gawk. When gawk is installed, put
+    an `awk` that execs it first on PATH so dropping the pin is caught whatever
+    the system default awk is."""
+    gawk = shutil.which("gawk")
+    if not gawk:
+        print("note: gawk not installed; LC_ALL=C pin mutation only caught if the default awk is locale-aware")
+        return None
+    d = tempfile.mkdtemp(prefix="awkshim-")
+    shim = os.path.join(d, "awk")
+    with open(shim, "w", encoding="utf-8") as f:
+        f.write(f'#!/bin/sh\nexec "{gawk}" "$@"\n')
+    os.chmod(shim, 0o755)
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+SHIM = make_gawk_shim()
+
+
 def run(argv, env_name, ws, stdin=None, expect_ok=True):
     env = dict(os.environ)
     env.pop("LC_ALL", None)
+    if SHIM:
+        env["PATH"] = SHIM + os.pathsep + env.get("PATH", "")
     if UTF8:
         env["LC_ALL"] = UTF8
     for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
@@ -176,6 +201,15 @@ def main():
         out = case(b"z" * (BUDGET + 500) + b"\n")
         mid, ptr = body_of(out)
         check(mid == b"" and ptr is not None, f"{tag} lone overlong line: only pointer")
+        # 200 KB single line, no newline: only the pointer (read is capped at 8001B)
+        out = case(b"z" * 200_000)
+        mid, ptr = body_of(out)
+        check(mid == b"" and ptr is not None and len(out) < 600, f"{tag} 200KB newline-less line: only pointer")
+        # 8001 bytes (one over budget) truncates; 8000 stays byte-identical (above)
+        for over in (b"x" * (BUDGET + 1), b"x" * BUDGET + b"\n"):
+            out = case(over)
+            mid, ptr = body_of(out)
+            check(ptr is not None and mid == b"", f"{tag} {len(over)}B single line truncates")
         # deprecated fallback path is capped too, keeps the deprecation notice
         if name != "antigravity":
             out = case(big, rel=f"{cfgdir}/team.toml")
