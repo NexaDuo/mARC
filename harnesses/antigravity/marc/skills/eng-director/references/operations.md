@@ -85,7 +85,7 @@ Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
     one-shot and local.
   - **Codex:** `codex queue --thread <uuid|name> --message <text> [--resume]`
     exists, but this is a capability note, not an adapter or delivery path (it is
-    not in the probe's adapter list). Any use falls under the Delivery rules:
+    not in the probe's adapter list). Any use falls under the "Delivery and idle sessions" rules:
     coordination envelope, quoted content labelled untrusted, argv without shell
     interpolation, no permission grants, and a recorded, verified thread id.
     `--resume` is allowed only after the "Resume only after verified exit" rule

@@ -29,7 +29,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 
@@ -94,7 +93,7 @@ ADAPTER_HELP = {
 
 # Capability notes (reported under `capabilities`; not contact adapters).
 CAPABILITY_HELP = {
-    "codex_queue": "codex queue --thread <uuid|name> --message <text> [--resume]: exit 0 is NOT an ACK (--resume failure is only a warning); read completion from the rollout (#487). `codex mcp-server` was removed upstream (replaced by app-server): never a channel",
+    "codex_queue": "codex queue --thread <uuid|name> --message <text> [--resume]: exit 0 is NOT an ACK (--resume failure is only a warning); read completion from the rollout (#487). Gated by the Delivery and idle sessions rules in the eng-director operations reference and a verified thread id. `codex mcp-server` was removed upstream (replaced by app-server): never a channel",
     "claude_agents_json": "claude agents --json: verifiable inventory of active sessions (add --all for completed); SendMessage gives the sender no ACK, so confirm via this inventory or the receiver's reply",
     "claude_notify_when_idle": "notify_when_idle (claude >= 2.1.236): the only documented peer-completion signal; one-shot, local to the same OS domain; not verifiable from --help, version-gated only",
     "agy_stream_json": "agy -p --output-format/--input-format stream-json (conversation_id on every event), `agy acp` and hooks carrying conversationId: only for agy processes mARC itself starts; an already-running interactive agy techlead has no documented native contact (use multiplexer or inbox)",
@@ -118,16 +117,26 @@ def probe_timeout():
 def find_binary(name):
     """PATH only: the sole kind of binary this probe ever executes.
 
-    Only absolute PATH entries count: an empty or relative entry would resolve to
-    the cwd, where an untrusted checkout could plant a binary. The result must be
-    absolute too (on Windows `which` may prepend the cwd).
+    Walks only absolute PATH entries, never the cwd: an empty or relative entry
+    would resolve there, where an untrusted checkout could plant a binary, and
+    `shutil.which` on Windows implicitly tries the cwd first. On Windows only
+    .COM/.EXE/.BAT/.CMD from PATHEXT count. Returns the first regular file that
+    is executable (POSIX) or exists (Windows).
     """
     entries = [e for e in os.environ.get("PATH", os.defpath).split(os.pathsep)
                if e and os.path.isabs(e)]
-    if not entries:
-        return None
-    found = shutil.which(name, path=os.pathsep.join(entries))
-    return found if found and os.path.isabs(found) else None
+    win = sys.platform == "win32"
+    names = [name]
+    if win:
+        allowed = {".COM", ".EXE", ".BAT", ".CMD"}
+        pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        names += [name + x.lower() for x in pathext.split(";") if x.upper() in allowed]
+    for d in entries:
+        for n in names:
+            c = os.path.join(d, n)
+            if os.path.isfile(c) and (win or os.access(c, os.X_OK)):
+                return c
+    return None
 
 
 def _local_bin(name):

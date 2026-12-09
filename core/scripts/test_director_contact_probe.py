@@ -375,6 +375,31 @@ class ProbeTest(unittest.TestCase):
             self.assertFalse(d["harnesses"]["claude-code"]["on_path"], path)
             self.assertFalse(marker.exists(), path)
 
+    def test_find_binary_walks_only_absolute_entries_no_cwd(self):
+        m = self.load()
+        real = self.bin / "tool"
+        fake(self.bin, "tool", "echo 1.0.0")
+        fake(self.cwd, "tool", "echo 9.9.9")
+        old = os.getcwd()
+        os.chdir(self.cwd)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", ".", str(self.bin)])}):
+                self.assertEqual(m.find_binary("tool"), str(real))
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", "."])}):
+                self.assertIsNone(m.find_binary("tool"))
+            # win32: a planted cwd agy.exe neither runs nor shadows the real one
+            (self.cwd / "agy.exe").write_text("x")
+            (self.bin / "agy.exe").write_text("x")
+            (self.bin / "agy.ps1").write_text("x")
+            env = {"PATH": os.pathsep.join([".", str(self.bin)]), "PATHEXT": ".PS1;.EXE;.COM"}
+            with mock.patch.object(m.sys, "platform", "win32"), mock.patch.dict(os.environ, env):
+                self.assertEqual(m.find_binary("agy"), str(self.bin / "agy.exe"))
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": ".", "PATHEXT": ".EXE"}):
+                self.assertIsNone(m.find_binary("agy"))
+        finally:
+            os.chdir(old)
+
     def test_capability_detection_is_strict(self):
         # unknown subcommand falls back to top-level help (exit 0): must not match
         top = ('echo "Usage: claude [options] [command] [prompt]"; '
