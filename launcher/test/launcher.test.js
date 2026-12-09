@@ -2213,13 +2213,23 @@ test('main clears the status line before the consent prompt and on return (#502)
   assert.equal(events.at(-1), 'clear', 'cleared when main returns');
 });
 
-test('main clears the status line before the scope prompt and the typed replace (#502)', async () => {
-  const src = await readFile(path.join(ROOT, 'launcher/lib/main.js'), 'utf8');
-  for (const call of ['await selectScopes(labelled)', 'await confirm(question)', 'await confirmLocal(question)']) {
-    const at = src.indexOf(call);
-    assert.ok(at > 0, call);
-    assert.match(src.slice(src.lastIndexOf('\n', src.lastIndexOf('\n', at) - 1), at), /progress\.clear\(\);/, `clear() right before ${call}`);
-  }
+test('main clears the status line right before the scope prompt (#502)', async t => {
+  const s = await scopedRegistry(t), events = [];
+  await main(['install', '--harness', 'claude'], baseOpts(s, { isTTY: true, log: () => events.push('log'), progress: recordingProgress(events),
+    confirm: async () => false, selectScopes: async () => { events.push('select'); return []; } }));
+  const at = events.indexOf('select');
+  assert.ok(at > 0 && events.slice(0, at).some(e => e.startsWith('track ')), events.join('\n'));
+  assert.equal(events[at - 1], 'clear', events.join('\n'));
+});
+
+test('main clears the status line right before the typed replace prompt (#502)', async () => {
+  const events = [];
+  await force(['install', '--force', '--harness', 'claude'], { claude: { markets: [LOCAL.claude], plugins: [] } }, {},
+    { isTTY: true, log: () => events.push('log'), progress: recordingProgress(events), confirm: async () => { events.push('confirm'); return true; },
+      confirmLocal: async () => { events.push('typed'); return ''; } });
+  const at = events.indexOf('typed');
+  assert.ok(at > 0 && events.slice(0, at).some(e => e.startsWith('track ')), events.join('\n'));
+  assert.equal(events[at - 1], 'clear', events.join('\n'));
 });
 
 test('main clears the status line when it throws (#502)', async () => {
@@ -2240,14 +2250,18 @@ test('locked agy plugin folder on Windows gives an actionable diagnostic with th
   assert.match(e.message, /another process has files open in ~\/\.gemini\/config\/plugins\/marc/);
   assert.match(e.message, /Antigravity session/);
   assert.match(e.message, /Installed marc is still 26\.11\.25\.7\./);
-  assert.match(e.message, /Close those sessions and windows, then run npx @nexaduo\/marc install again/);
+  assert.match(e.message, /Close those sessions and windows, then run the same npx @nexaduo\/marc command again/);
   assert.match(e.message, /agy said: .*Access is denied\./);
   assert.deepEqual(calls, [['agy', ['plugin', 'list', '--json']]], 'only a read-only re-list; no retry, no process listing');
   // Localized OS text does not matter: agy's own wording is the key.
   const pt = await lockedPluginError(new Error(LOCKED.replace('Access is denied.', 'Acesso negado.')), { run, platform: 'win32' });
   assert.match(pt.message, /Antigravity session/);
   const unlisted = await lockedPluginError(new Error(LOCKED), { run: async () => { throw new Error('list failed'); }, platform: 'win32' });
-  assert.match(unlisted.message, /Installed marc is still unknown \(could not list it\)\./);
+  assert.match(unlisted.message, /The installed version could not be read\./);
+  const two = await lockedPluginError(new Error(LOCKED), { run: async () => JSON.stringify([{ name: 'marc', version: '26.11.25.7' }, { name: 'marc', version: '26.12.8' }, { name: 'marc', version: '26.12.8' }]), platform: 'win32' });
+  assert.match(two.message, /Installed marc is still 26\.11\.25\.7, 26\.12\.8\./, 'every distinct version, not only the first row');
+  const none = await lockedPluginError(new Error(LOCKED), { run: async () => '[]', platform: 'win32' });
+  assert.match(none.message, /marc is not listed as installed\./);
 });
 
 test('other agy failures and non-Windows platforms keep the raw error (#503)', async () => {

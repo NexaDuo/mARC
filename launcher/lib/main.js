@@ -180,14 +180,14 @@ export async function installAgy({ run, release, tmpRoot, platform = process.pla
 const AGY_LOCKED = /moving the installed plugin\b[^\n]*\brename\b/;
 export async function lockedPluginError(error, { run, platform = process.platform }) {
   if (platform !== 'win32' || !AGY_LOCKED.test(String(error?.message))) return error;
-  let kept = 'unknown (could not list it)';
+  let kept = 'The installed version could not be read.';
   try {
-    const rows = parsePlugins('agy', await run('agy', listArgs('agy')));
-    kept = rows.length ? `${safeVersion(rows[0].version)}` : 'not installed';
+    const versions = [...new Set(parsePlugins('agy', await run('agy', listArgs('agy'))).map(r => safeVersion(r.version)))];
+    kept = versions.length ? `Installed marc is still ${versions.join(', ')}.` : 'marc is not listed as installed.';
   } catch { /* the diagnostic stands without the version */ }
   return new Error('could not replace the installed plugin: another process has files open in ' +
-    `~/.gemini/config/plugins/marc, most likely an open Antigravity session (an Explorer or editor window there does the same). Installed marc is still ${kept}. ` +
-    'Close those sessions and windows, then run npx @nexaduo/marc install again. ' +
+    `~/.gemini/config/plugins/marc, most likely an open Antigravity session (an Explorer or editor window there does the same). ${kept} ` +
+    'Close those sessions and windows, then run the same npx @nexaduo/marc command again. ' +
     `agy said: ${stripControls(String(error.message).split('\n').find(l => AGY_LOCKED.test(l)) || error.message)}`);
 }
 
