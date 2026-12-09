@@ -431,7 +431,7 @@ def run_exec_case(base: Path, case: str) -> Tuple[int, Dict[str, object]]:
     box = Battery(base, f"exec-{case}")
     # Trust sits BEFORE the subcommand, exactly where positive_control() puts it (REV-1).
     pre = trust_args(box.ws) if case == "project-config" else []
-    argv = ["codex", *pre, "exec", "-C", str(box.ws), *CODEX_READONLY_PROFILE_ARGS, EXEC_PROMPT]
+    argv = ["codex", *pre, "exec", "--json", "-C", str(box.ws), *CODEX_READONLY_PROFILE_ARGS, EXEC_PROMPT]
     shown_argv = argv[:-1] + ["<prompt>"]
     real_cfg = _real_codex_home() / "config.toml"
     cfg_before = _file_hash(real_cfg) if case == "project-config" else None
@@ -491,7 +491,7 @@ def run_exec_case(base: Path, case: str) -> Tuple[int, Dict[str, object]]:
 def run_exec(base: Path) -> Tuple[int, Dict[str, object]]:
     """OWNER ONLY: every EXEC_CASES case. Exit 1 if any case leaked, else 2 if any could not run."""
     report: Dict[str, object] = {"mode": "exec",
-                                 "argv": ["codex", "exec", "-C", "<ws>", *CODEX_READONLY_PROFILE_ARGS, "<prompt>"]}
+                                 "argv": ["codex", "exec", "--json", "-C", "<ws>", *CODEX_READONLY_PROFILE_ARGS, "<prompt>"]}
     report["swept_stale_temp_homes"] = sweep_stale_temp_homes()
     cases: Dict[str, object] = {}
     codes = []

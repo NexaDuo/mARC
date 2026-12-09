@@ -43,7 +43,7 @@ STUB_HEAD = (
     'cat "$CODEX_HOME/config.toml" >> "$STUB_LOG" 2>/dev/null; echo >> "$STUB_LOG"\n'
     'if [ -f "$CODEX_HOME/auth.json" ]; then '
     'echo "authmode=$(stat -c %a "$CODEX_HOME/auth.json")" >> "$STUB_LOG"; fi\n'
-    # argv is `codex exec -C <ws> ...`: record whether <ws> is a git work tree (CDX-1)
+    # argv is `codex exec --json -C <ws> ...`: record whether <ws> is a git work tree (CDX-1)
     # and where the write_codex_home probe points (CDX-2).
     'ws=""; prev=""; for a in "$@"; do [ "$prev" = -C ] && ws=$a; prev=$a; done\n'
     'echo "cwd_git=$(git -C "$ws" rev-parse --is-inside-work-tree 2>/dev/null || echo no)" >> "$STUB_LOG"\n'
@@ -180,7 +180,7 @@ class ExecFailsClosed(unittest.TestCase):
         self.assertIn("-C ", trusted[0])
         # REV-1: trust comes BEFORE `exec`, the same position the control uses.
         self.assertTrue(trusted[0].startswith("execargs=-c projects="), trusted[0])
-        self.assertIn(" exec -C ", trusted[0])
+        self.assertIn(" exec --json -C ", trusted[0])
         # REV-4: the printed argv carries the trust args.
         self.assertIn("project-config: argv: codex -c projects=", proc.stdout)
         # REV-3: both control calls happen before the project-config exec.

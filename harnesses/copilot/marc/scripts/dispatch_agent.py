@@ -57,7 +57,7 @@ Routing resolution:
       on codex only when team.toml [orchestration.routes] names "codex" for that role.
       `--harness codex` alone is not an opt-in (it is honored only together with that
       route); auto, native, host detection and fallbacks never pick codex for them.
-      The argv is fixed: `codex exec -C <checkout>` plus the CODEX_READONLY_PROFILE_ARGS
+      The argv is fixed: `codex exec --json -C <checkout>` plus the CODEX_READONLY_PROFILE_ARGS
       permissions profile (whole filesystem read, network on), the role's agent
       definition prepended to the prompt, and the effort/model pin from the Codex agent
       descriptor. Never bypass, --full-auto, workspace-write or danger-full-access.
@@ -1880,13 +1880,34 @@ def _num_only(src: Any) -> Dict[str, Any]:
     if isinstance(src, dict):
         for k in _USAGE_ALLOW:
             v = src.get(k)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                out[k] = v
+            if (isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and (not isinstance(v, float) or math.isfinite(v))):
+                out[k] = v  # NaN/Infinity would make result.json invalid strict JSON
     return out
 
 
 def _short_str(v: Any, cap: int = 256) -> Optional[str]:
     return v[:cap] if isinstance(v, str) and v else None
+
+
+def _json_object(stdout: str) -> Optional[Dict[str, Any]]:
+    """The stdout as one JSON object, else the last line that parses as one (banners/warnings)."""
+    try:
+        obj = json.loads(stdout)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                return obj
+    return None
 
 
 def _parse_harness_output(harness: Any, stdout: Any) -> Dict[str, Any]:
@@ -1905,8 +1926,8 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
     text: Optional[str] = None
     usage: Dict[str, Any] = {}
     if harness in ("claude-code", "antigravity"):
-        obj = json.loads(stdout)
-        if not isinstance(obj, dict):
+        obj = _json_object(stdout)
+        if obj is None:
             return {}
         if harness == "claude-code":
             sid = _short_str(obj.get("session_id"))
@@ -1947,7 +1968,10 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
             elif et == "turn.completed":
                 status = "turn.completed"
                 for k, v in _num_only(ev.get("usage")).items():
-                    sums[k] = sums.get(k, 0) + v  # one event per turn: sum them
+                    # Summed, matching task_pipeline.codex_usage. Whether Codex emits
+                    # per-turn deltas or cumulative thread totals is UNVERIFIED (#508);
+                    # revisit after the planned real-run check. `exec` is normally one turn.
+                    sums[k] = sums.get(k, 0) + v
             elif et in ("turn.failed", "error"):
                 status = "turn.failed" if et == "turn.failed" else (status or "error")
         usage = sums
@@ -1962,6 +1986,8 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
         out["harness_status"] = status
     if text is not None:
         out["result"] = text[:_MAX_FIELD]
+        if len(text) > _MAX_FIELD:
+            out["result_truncated"] = True
     return out
 
 

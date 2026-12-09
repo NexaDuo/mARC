@@ -422,7 +422,7 @@ def test_bulk_reader_routes_to_dedicated_role_on_claude_code() -> None:
 
     cmd = dispatch_agent.build_harness_command("claude-code", "bulk-reader", "read this file")
     check(
-        cmd == ["claude", "--dangerously-skip-permissions", "--agent", "bulk-reader", "-p", "read this file"],
+        cmd == ["claude", "--dangerously-skip-permissions", "--agent", "bulk-reader", "--output-format", "json", "-p", "read this file"],
         f"build_harness_command('claude-code', 'bulk-reader', ...) invokes --agent bulk-reader (got {cmd})",
     )
 

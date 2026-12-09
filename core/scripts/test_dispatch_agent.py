@@ -2528,6 +2528,26 @@ def test_json_output_508() -> None:
                    ("antigravity", ""), ("codex", "not jsonl at all"), ("copilot", claude_ok), ("claude-code", None)):
         check(parse(h, bad) == {}, f"malformed/non-JSON output for {h} parses to nothing: {bad!r}")
 
+    # SEC-1: NaN/Infinity never reach usage (strict-JSON readers); Codex sum with a NaN turn.
+    r = parse("claude-code", '{"result": "x", "total_cost_usd": NaN, "num_turns": Infinity, '
+                             '"usage": {"input_tokens": -Infinity, "output_tokens": 4}}')
+    check(r.get("usage") == {"output_tokens": 4}, f"claude non-finite usage dropped: {r}")
+    nan_codex = "\n".join([
+        '{"type": "turn.completed", "usage": {"input_tokens": NaN, "output_tokens": 2}}',
+        '{"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3}}'])
+    r = parse("codex", nan_codex)
+    check(r.get("usage") == {"input_tokens": 5, "output_tokens": 5}
+          and "NaN" not in json.dumps(r), f"codex sum with a NaN turn stays finite: {r}")
+    # REV-2: banner/warning lines around the single JSON object are ignored.
+    for h, ok, key in (("claude-code", claude_ok, "sess-1"), ("antigravity", agy_ok, "c-1")):
+        r = parse(h, "Update available: run foo\n" + ok + "\n")
+        check(r.get("harness_session_id") == key, f"{h} parse tolerates a banner line: {r}")
+    # REV-4: truncation at the cap is flagged.
+    big = json.dumps({"result": "x" * (da._MAX_FIELD + 5), "session_id": "s"})
+    r = parse("claude-code", big)
+    check(len(r["result"]) == da._MAX_FIELD and r.get("result_truncated") is True, "oversized result flagged truncated")
+    check("result_truncated" not in parse("claude-code", claude_ok), "no truncation flag for a short result")
+
     # execute_prepared: fields recorded, stdout raw, success semantics untouched.
     def fake(stdout: str, rc: int = 0) -> Any:
         return lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, "")

@@ -54,7 +54,7 @@ Claude, agy and Codex run in their JSON output mode, so `stdout` is now raw JSON
 (JSONL for Codex). The result adds, when parseable: `result` (final text; read
 this instead of `stdout`), `harness_session_id`, `usage` (allowlisted numeric
 fields only, never text) and `harness_status` (recorded only; `success` still
-follows `exit_code`). A parse failure leaves them absent. (origin: #508)
+follows `exit_code`). `result` is capped at 200k chars; `result_truncated: true` marks a cut. A parse failure leaves them absent. (origin: #508)
 
 The summary is not the full audit record. Never truncate or drop findings to
 meet the limit. Read-only reviewers do not write report files: the operator
@@ -434,7 +434,7 @@ profile, verified by the CI probe. `@sec`/`@rev`/`@research` (never
 `bulk-reader`) run on Codex only when `team.toml` `[orchestration.routes]`
 names `codex` for that role; `--harness codex` alone, `auto`, native mode, host
 detection and fallbacks keep them on Claude Code, as before. The argv is fixed
-(`codex exec -C <checkout>` plus the `marc_readonly` permissions profile, no
+(`codex exec --json -C <checkout>` plus the `marc_readonly` permissions profile, no
 bypass/`--full-auto`/`workspace-write`/`danger-full-access`) and the role's
 agent definition is prepended to the prompt, ending in a `verdict:` last line
 for `@sec`/`@rev`. Dispatch from a checkout at the PR HEAD: the reviewer reads
