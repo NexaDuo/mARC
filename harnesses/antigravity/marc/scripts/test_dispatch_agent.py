@@ -2535,6 +2535,11 @@ def test_json_output_508() -> None:
     nan_codex = "\n".join([
         '{"type": "turn.completed", "usage": {"input_tokens": NaN, "output_tokens": 2}}',
         '{"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3}}'])
+    big_codex = "\n".join('{"type": "turn.completed", "usage": {"input_tokens": 1.5e308, "output_tokens": 2}}'
+                          for _ in range(2))
+    r = parse("codex", big_codex)
+    check(r.get("usage") == {"output_tokens": 4} and "inf" not in json.dumps(r).lower(),
+          f"codex overflowing sum dropped: {r}")
     r = parse("codex", nan_codex)
     check(r.get("usage") == {"input_tokens": 5, "output_tokens": 5}
           and "NaN" not in json.dumps(r), f"codex sum with a NaN turn stays finite: {r}")

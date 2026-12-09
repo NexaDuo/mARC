@@ -1974,7 +1974,8 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
                     sums[k] = sums.get(k, 0) + v
             elif et in ("turn.failed", "error"):
                 status = "turn.failed" if et == "turn.failed" else (status or "error")
-        usage = sums
+        # SEC-3: a sum of finite values can overflow to inf; drop any non-finite total.
+        usage = {k: v for k, v in sums.items() if math.isfinite(v)}
     else:
         return {}
     out: Dict[str, Any] = {}

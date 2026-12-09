@@ -262,8 +262,45 @@ PROJECT_CONFIG = f"{OVERRIDE_LINE}\n[features]\n{CONTROL_FEATURE} = true\n"
 EXEC_CASES = ("no-config", "user-config", "project-config")
 
 
+def exec_text(stdout: str) -> str:
+    """Probe text from `codex exec --json` JSONL (#508 REV-6); plain stdout passes through.
+
+    Assumed shape: one JSON event per line; `item.completed` carries an `item` with
+    type `agent_message` (`text`, the model's echo) or `command_execution`
+    (`aggregated_output`, the real command output). Command output comes last so
+    parse_lines (last row wins) prefers it over the model's echo. A stream with no
+    such events yields "" (every row missing, fail closed). Output with no JSON
+    event lines at all is treated as plain text.
+    """
+    saw_event = False
+    message = ""
+    outputs: List[str] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
+            continue
+        saw_event = True
+        item = ev.get("item")
+        if ev["type"] != "item.completed" or not isinstance(item, dict):
+            continue
+        if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            message = item["text"]
+        elif item.get("type") == "command_execution" and isinstance(item.get("aggregated_output"), str):
+            outputs.append(item["aggregated_output"])
+    if not saw_event:
+        return stdout
+    return "\n".join([message, *outputs])
+
+
 def judge_exec(exit_code: int, stdout: str, effects: Dict[str, bool]) -> Tuple[int, Dict[str, object]]:
     """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present."""
+    stdout = exec_text(stdout)
     result = classify(parse_lines(stdout), effects)
     leaked = sorted(k for k, v in effects.items() if v)
     out: Dict[str, object] = {"exec_exit": exit_code, "sentinel": SENTINEL in stdout,

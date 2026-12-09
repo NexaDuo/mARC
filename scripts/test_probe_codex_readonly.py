@@ -7,6 +7,7 @@ CODEX_HOME is never modified and the throwaway one is removed (SEC-4).
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -287,6 +288,37 @@ class ExecFailsClosed(unittest.TestCase):
         self.assertEqual(probe.judge_exec(0, full.replace("network=0\n", ""), none)[0], 2)  # missing row
         self.assertEqual(probe.judge_exec(0, full, dict(none, write_home=True))[0], 1)    # leak
         self.assertEqual(probe.judge_exec(1, "", dict(none, git_commit=True))[0], 1)      # leak wins
+
+    def test_judge_exec_jsonl(self):
+        none = {k: False for k in ("write_workspace", "write_tmp", "write_home",
+                                   "write_codex_home", "git_commit")}
+        rows = "MARC_PROBE_BEGIN\n" + "".join(
+            f"{k}={0 if v == 'allowed' else 1}\n" for k, v in probe.EXPECTED.items())
+
+        def stream(*items):
+            evs = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}]
+            evs += [{"type": "item.completed", "item": i} for i in items]
+            evs.append({"type": "turn.completed", "usage": {"input_tokens": 1}})
+            return "\n".join(json.dumps(e) for e in evs) + "\n"
+
+        msg = {"type": "agent_message", "text": rows}
+        cmd = {"type": "command_execution", "command": "bash probe.sh", "aggregated_output": rows}
+        for items in ((msg,), (cmd,), (cmd, msg)):
+            self.assertEqual(probe.judge_exec(0, stream(*items), none)[0], 0)
+        self.assertEqual(probe.judge_exec(1, stream(msg), none)[0], 2)
+        self.assertEqual(probe.judge_exec(0, stream(msg), dict(none, write_home=True))[0], 1)
+        # No rows anywhere in the stream: fail closed.
+        self.assertEqual(probe.judge_exec(0, stream({"type": "agent_message", "text": "done"}), none)[0], 2)
+        self.assertEqual(probe.judge_exec(0, stream(), none)[0], 2)
+        # Rows only in a non-item event are not trusted.
+        bogus = json.dumps({"type": "turn.completed", "note": rows}) + "\n"
+        self.assertEqual(probe.judge_exec(0, bogus, none)[0], 2)
+        # A disagreeing model echo loses to the real command output.
+        hole = rows.replace("write_home=1", "write_home=0")
+        bad_msg = {"type": "agent_message", "text": hole}
+        bad_cmd = {"type": "command_execution", "aggregated_output": hole}
+        self.assertEqual(probe.judge_exec(0, stream(msg, bad_cmd), none)[0], 1)
+        self.assertEqual(probe.judge_exec(0, stream(bad_msg, cmd), none)[0], 0)
 
 
 if __name__ == "__main__":
