@@ -8,7 +8,7 @@
         "source": "git-subdir",
         "url": "NexaDuo/mARC",
         "path": "harnesses/codex/marc",
-        "ref": "v26.12.8.2"
+        "ref": "v26.12.9"
       }
     }
   ]
