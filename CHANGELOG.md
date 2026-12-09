@@ -8,6 +8,15 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+### Fixed
+- Launcher (#502): the status line no longer blinks between commands. Each command overwrites
+  the previous line at once, and the line is erased only before normal output, before a prompt
+  and when the launcher exits.
+- Launcher (#503): on Windows, when `agy plugin install` cannot move the installed plugin aside
+  because another process has files open in that folder (most likely an open Antigravity
+  session), the launcher says so and shows the version still installed. It asks you to close
+  those sessions and rerun, with no retry and no process killed. agy keeps the previous install.
+
 ## [26.12.8.1] - 2026-12-08
 
 ### Fixed

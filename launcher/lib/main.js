@@ -130,7 +130,7 @@ export function tempRoots(tmpRoot, { platform = process.platform, env = process.
   return safe;
 }
 
-export async function installAgy({ run, release, tmpRoot }) {
+export async function installAgy({ run, release, tmpRoot, platform = process.platform }) {
   if (typeof release.sha !== 'string' || release.sha.length !== 40 || !/^[a-f0-9]{40}$/.test(release.sha)) throw new Error('Release SHA is absent; use a published launcher');
   const installed = parsePlugins('agy', await run('agy', listArgs('agy')));
   if (installed.length > 1 || (installed.length && typeof installed[0].enabled !== 'boolean')) throw new Error('Cannot determine Antigravity enabled state');
@@ -162,11 +162,33 @@ export async function installAgy({ run, release, tmpRoot }) {
     await checkTree(clone);
     const manifest = JSON.parse(await readFile(path.join(clone, 'harnesses/antigravity/marc/plugin.json'), 'utf8'));
     if (`v${manifest.version}` !== release.tag) throw new Error('Antigravity manifest/tag mismatch');
-    await run('agy', ['plugin', 'install', cliPath(path.join(clone, 'harnesses/antigravity/marc'))], { generatedPaths: [2] });
+    try {
+      await run('agy', ['plugin', 'install', cliPath(path.join(clone, 'harnesses/antigravity/marc'))], { generatedPaths: [2] });
+    } catch (e) {
+      throw await lockedPluginError(e, { run, platform });
+    }
     if (enable) await run('agy', ['plugin', 'enable', 'marc']);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+}
+
+// #503: on Windows, agy moves the installed plugin folder aside before copying the new
+// one; any open handle inside that folder (an Antigravity session that loaded the plugin,
+// an Explorer or editor window) makes the rename fail and agy keeps the old install.
+// Match agy's own wording, not the localized OS text. Never retry, never kill anything.
+const AGY_LOCKED = /moving the installed plugin\b[^\n]*\brename\b/;
+export async function lockedPluginError(error, { run, platform = process.platform }) {
+  if (platform !== 'win32' || !AGY_LOCKED.test(String(error?.message))) return error;
+  let kept = 'The installed version could not be read.';
+  try {
+    const versions = [...new Set(parsePlugins('agy', await run('agy', listArgs('agy'))).map(r => safeVersion(r.version)))];
+    kept = versions.length ? `Installed marc is still ${versions.join(', ')}.` : 'marc is not listed as installed.';
+  } catch { /* the diagnostic stands without the version */ }
+  return new Error('could not replace the installed plugin: another process has files open in ' +
+    `~/.gemini/config/plugins/marc, most likely an open Antigravity session (an Explorer or editor window there does the same). ${kept} ` +
+    'Close those sessions and windows, then run the same npx @nexaduo/marc command again. ' +
+    `agy said: ${stripControls(String(error.message).split('\n').find(l => AGY_LOCKED.test(l)) || error.message)}`);
 }
 
 // Console output. Plain mode forwards every message to `log` unchanged and
@@ -670,195 +692,203 @@ export async function main(argv, { release, run = createRunner(), log = console.
   const runNative = run, logLine = log;
   run = (...a) => progress.track(`running ${a[0]} ${(a[1] || []).join(' ')}`, () => runNative(...a));
   log = (...a) => { progress.clear(); logLine(...a); };
-  const opts = parseArgs(argv);
-  if (opts.help) { log(HELP); return 0; }
-  if (tagToNpm(release.tag) !== release.npm) throw new Error('Invalid embedded release version');
-  if (opts.version && opts.version !== release.tag) {
-    const mapped = tagToNpm(opts.version);
-    const rest = argv.filter((v, i) => v !== '--version' && argv[i - 1] !== '--version');
-    makeOut(log, style).cmdLine(`Use npx @nexaduo/marc@${mapped} ${rest.join(' ')}`);
-    return 1;
-  }
-  if (!opts.yes && !isTTY && !opts.dryRun && opts.command !== 'doctor') throw new Error('Non-TTY execution requires --yes');
-  if (!opts.harnesses.length) opts.harnesses = HARNESSES.filter(h => { try { discover(h); return true; } catch { return false; } });
-  if (!opts.harnesses.length) throw new Error('No supported harness found on PATH');
-  if (opts.scope && !opts.harnesses.includes('claude')) throw new Error('--scope requires Claude');
-  if (opts.allScopes && !opts.harnesses.includes('claude')) throw new Error('--all-scopes requires Claude');
-  const out = makeOut(log, style, { columns });
-  out.header(release, opts.command);
-  if (opts.deprecatedUpdate) out.deprecated('update is deprecated: it is now an alias for install, which also updates a stale install');
-  if (opts.deprecatedForceLocal) out.deprecated('--force-local is deprecated and ignored; --force now covers local sources with a typed confirmation');
-  if (opts.dryRun) out.note('dry run: no changes will be made');
-  else if (style.enabled) log('');
-  const fstate = new Map(), ctx = { aborted: false };
-  const replacing = h => fstate.get(h)?.action === 'replace';
-  let status = 0;
-  // #498: read, choose and print one harness at a time, so a slow harness never
-  // holds back the sections already known.
-  for (const p of plan(opts)) {
-    if (opts.command === 'install' && p.harness !== 'agy') {
-      fstate.set(p.harness, await readState(p.harness, { opts, run, cwd, home, platform, release, env }));
+  // The status line never outlives main: it is cleared on return and on throw (#502).
+  try {
+    const opts = parseArgs(argv);
+    if (opts.help) { log(HELP); return 0; }
+    if (tagToNpm(release.tag) !== release.npm) throw new Error('Invalid embedded release version');
+    if (opts.version && opts.version !== release.tag) {
+      const mapped = tagToNpm(opts.version);
+      const rest = argv.filter((v, i) => v !== '--version' && argv[i - 1] !== '--version');
+      makeOut(log, style).cmdLine(`Use npx @nexaduo/marc@${mapped} ${rest.join(' ')}`);
+      return 1;
     }
-    const f = fstate.get(p.harness);
-    // #466: choose which stale project/local installs to update. Only the chosen,
-    // existing entries are ever written; hints cover the rest.
-    if (f?.scoped?.length && ['none', 'update'].includes(f.action)) {
-      const labelled = f.scoped.map(e => ({ ...e, label: `${displayProject(e.projectPath, home, platform)}  ${e.scope}  ${safeVersion(e.version)} -> ${release.tag}${e.exists ? '' : '  (missing: directory gone, not updated)'}` }));
-      let chosen = [];
-      if (opts.allScopes) chosen = labelled.filter(e => e.exists);
-      else if (isTTY && !opts.yes && !opts.dryRun) {
-        chosen = selectScopes ? await selectScopes(labelled) : await promptScopes(labelled, log);
+    if (!opts.yes && !isTTY && !opts.dryRun && opts.command !== 'doctor') throw new Error('Non-TTY execution requires --yes');
+    if (!opts.harnesses.length) opts.harnesses = HARNESSES.filter(h => { try { discover(h); return true; } catch { return false; } });
+    if (!opts.harnesses.length) throw new Error('No supported harness found on PATH');
+    if (opts.scope && !opts.harnesses.includes('claude')) throw new Error('--scope requires Claude');
+    if (opts.allScopes && !opts.harnesses.includes('claude')) throw new Error('--all-scopes requires Claude');
+    const out = makeOut(log, style, { columns });
+    out.header(release, opts.command);
+    if (opts.deprecatedUpdate) out.deprecated('update is deprecated: it is now an alias for install, which also updates a stale install');
+    if (opts.deprecatedForceLocal) out.deprecated('--force-local is deprecated and ignored; --force now covers local sources with a typed confirmation');
+    if (opts.dryRun) out.note('dry run: no changes will be made');
+    else if (style.enabled) log('');
+    const fstate = new Map(), ctx = { aborted: false };
+    const replacing = h => fstate.get(h)?.action === 'replace';
+    let status = 0;
+    // #498: read, choose and print one harness at a time, so a slow harness never
+    // holds back the sections already known.
+    for (const p of plan(opts)) {
+      if (opts.command === 'install' && p.harness !== 'agy') {
+        fstate.set(p.harness, await readState(p.harness, { opts, run, cwd, home, platform, release, env }));
       }
-      const ok = new Set(labelled.filter(e => e.exists).map(e => e.key));
-      f.selected = labelled.filter(e => ok.has(e.key) && (chosen ?? []).some(c => c === e || c?.key === e.key));
-      f.unselected = labelled.filter(e => !f.selected.includes(e));
-    }
-    const section = () => {
-      if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
-      if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
-      if (f?.action === 'error') {
-        out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
-        return;
-      }
-      const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
-      for (const hint of f?.hints ?? []) if (!chosenKeys.has(hint.key)) out.line(p.harness, 'info', hint.text);
-      // With a user-scope install present, the 'none' branch below prints the same line: say it once.
-      if (f?.scopedBlocked && !f.registered && !f.mine.length) out.line(p.harness, 'warn', NO_MARKET(p.harness));
-      const gone = (f?.unselected ?? []).filter(e => !e.exists), fixable = (f?.unselected ?? []).filter(e => e.exists);
-      if (fixable.length && !opts.allScopes && !opts.scope) out.line(p.harness, 'info', `${p.harness}: ${fixable.length} project/local install(s) out of date; run npx @nexaduo/marc install --all-scopes (or install in a terminal to choose)`);
-      // A missing row is reported once, here (its hint is suppressed in readState).
-      for (const e of gone) out.line(p.harness, opts.allScopes ? 'warn' : 'info', `${p.harness}: skipped ${e.scope} scope at ${displayProject(e.projectPath, home, platform)}: project directory no longer exists; registry entry removal is tracked in #470`);
-      if (['replace', 'update', 'refuse'].includes(f?.action)) {
-        for (const l of forceLines(p.harness, f, opts, home, platform)) out.line(p.harness, l.role, l.text);
-        if (f.action === 'refuse') f.shown = true;
-      } else if (f?.action === 'none' && f.mine.length) {
-        // 'none' with a registered matching marketplace means current; without one the version was never checked.
-        if (!f.registered) out.line(p.harness, 'warn', NO_MARKET(p.harness));
-        else if (!f.note) out.line(p.harness, 'info', `${p.harness}: already current`);
-      }
-      else for (const args of p.commands) out.line(p.harness, 'cmd', `${p.harness} ${args.join(' ')}`);
-      if (f?.selected?.length) {
-        if (f.action !== 'update') out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, 'user')[0].join(' ')}`);
-        for (const e of f.selected) {
-          out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, e.scope)[1].join(' ')}   (cwd ${displayProject(e.projectPath, home, platform)})`);
-          out.line(p.harness, 'warn', `Claude may edit ${displayProject(path.join(e.projectPath, '.claude', settingsFile(e.scope)), home, platform)} (${e.scope} scope)`);
+      const f = fstate.get(p.harness);
+      // #466: choose which stale project/local installs to update. Only the chosen,
+      // existing entries are ever written; hints cover the rest.
+      if (f?.scoped?.length && ['none', 'update'].includes(f.action)) {
+        const labelled = f.scoped.map(e => ({ ...e, label: `${displayProject(e.projectPath, home, platform)}  ${e.scope}  ${safeVersion(e.version)} -> ${release.tag}${e.exists ? '' : '  (missing: directory gone, not updated)'}` }));
+        let chosen = [];
+        if (opts.allScopes) chosen = labelled.filter(e => e.exists);
+        else if (isTTY && !opts.yes && !opts.dryRun) {
+          progress.clear();
+          chosen = selectScopes ? await selectScopes(labelled) : await promptScopes(labelled, log);
         }
+        const ok = new Set(labelled.filter(e => e.exists).map(e => e.key));
+        f.selected = labelled.filter(e => ok.has(e.key) && (chosen ?? []).some(c => c === e || c?.key === e.key));
+        f.unselected = labelled.filter(e => !f.selected.includes(e));
       }
-    };
-    section();
-    if (p.harness === 'claude' && opts.command !== 'doctor' && !replacing('claude')) {
-      const scope = opts.scope || 'user';
-      if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
-    }
-  }
-  out.flush();
-  if (opts.dryRun) return [...fstate.values()].some(f => f.action === 'error') ? 1 : status;
-  // Skip the prompt when nothing would be written: every harness is refused, unreadable or already current.
-  const writesFor = h => { const f = fstate.get(h); return !f || ['replace', 'update'].includes(f.action) || (f.action === 'none' && !f.mine.length) || f.selected?.length > 0; };
-  if (!opts.yes && opts.command !== 'doctor' && opts.harnesses.some(writesFor)) {
-    let accepted;
-    const removes = [...fstate.values()].filter(f => f.action === 'replace').length;
-    const question = removes ? `Run this plan? It removes ${removes} marketplace registration(s)` : 'Run this plan?';
-    if (confirm) accepted = await confirm(question);
-    else {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try { accepted = /^y(es)?$/i.test((await rl.question(`${question} ${style.paint('dim', '[y/N]')} `)).trim()); } finally { rl.close(); }
-    }
-    if (!accepted) return 1;
-  }
-  // A local or unverifiable replace needs a typed answer from a terminal: --yes never counts.
-  for (const [h, f] of fstate) {
-    if (f.action !== 'replace' || !f.typed) continue;
-    if (opts.yes || !isTTY) {
-      fstate.set(h, { ...f, action: 'refuse', remedyAfter: true, message: `--force refused: ${f.cls.reason} (found ${f.desc}); a local or unverifiable registration is only replaced after a typed confirmation in a terminal; registration preserved. Rerun npx @nexaduo/marc install --force interactively without --yes, or run the commands below.` });
-      continue;
-    }
-    const question = `${h}: nexaduo is registered from ${f.desc} (${f.cls.reason}). This may be a development clone. Type replace to remove it and register ${SLUG}, or press Enter to keep it: `;
-    let typed;
-    if (confirmLocal) typed = await confirmLocal(question);
-    else {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try { typed = await rl.question(question); } finally { rl.close(); }
-    }
-    if (String(typed ?? '').trim() !== 'replace') fstate.set(h, { ...f, action: 'refuse', quiet: true, message: `kept ${f.desc}; not confirmed; registration preserved` });
-  }
-  const results = [];
-  for (const h of opts.harnesses) {
-    let failed = false, outcome, threw = false, detail, notInstalled = false, scopedRan = false;
-    const f = fstate.get(h);
-    const report = rows => {
-      if (rows.some(r => r.enabled === false)) out.line(h, 'warn', `${h}: marc is installed but disabled`);
-      const { found, stale } = versionState(rows, release);
-      if (stale) {
-        // No registered marketplace: plain install cannot fix it, so name the command that does (#466).
-        const fix = f?.registered === false ? `register the marketplace with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\`` : 'run `npx @nexaduo/marc install`';
-        out.line(h, 'warn', `${h}: already installed at ${found} (launcher release ${release.tag}); ${fix}`);
-        return 'STALE';
-      }
-      out.line(h, 'info', `${h}: already installed at ${found}`);
-      return 'OK';
-    };
-    try {
-      if (opts.command === 'doctor') {
-        const d = await doctor(h, run, release, out, opts.scope, home, platform, env);
-        outcome = d.state === 'FAILED' ? undefined : d.state; failed = d.state === 'FAILED'; detail = d.detail;
-      } else if (h === 'agy' && ['install', 'update'].includes(opts.command)) {
-        await installAgy({ run, release, tmpRoot });
-      } else if (f?.action === 'error') {
-        throw f.error;
-      } else if (f?.action === 'refuse') {
-        if (!f.quiet && !f.remedyAfter) manualRemedy(h, out, opts.scope);
-        if (!f.mine.length) { notInstalled = true; out.line(h, 'info', `${h}: marc not installed`); }
-        // The plan already printed this refusal: keep it as the result detail, do not repeat it.
-        if (!f.remedyAfter && f.shown) { out.keep(h, `${h}: ${f.message}`); failed = true; threw = true; }
-        else if (!f.remedyAfter) throw new Error(f.message);
-        else { out.line(h, 'error', `${h}: ${f.message}`); manualRemedy(h, out, opts.scope); failed = true; threw = true; } // message points at "the commands below": print it first, then the remedy block
-      } else if (f?.action === 'replace') {
-        const r = await forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, platform });
-        outcome = r.outcome; failed = r.failed;
-      } else if (f?.action === 'update') {
-        const scope = opts.scope || 'user';
-        const [market, plugin] = updateArgs(h, scope);
-        await assertUnchanged(h, f, run);
-        await run(h, market);
-        await run(h, plugin, scope === 'user' || h !== 'claude' ? undefined : { cwd });
-        const rowsAfter = parsePlugins(h, await run(h, listArgs(h)));
-        const after = installedRows(h, rowsAfter, scope, cwd);
-        if (!after.length) throw new Error('marc is not listed after update');
-        outcome = report(after);
-        if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home })) {
-          manualRemedy(h, out, scope);
-          throw new Error('the marketplace catalog still does not point at the release after the update; re-registering (the manual remedy above) only helps if the upstream catalog already carries the release pointer; run npx @nexaduo/marc doctor to check');
+      const section = () => {
+        if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
+        if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
+        if (f?.action === 'error') {
+          out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
+          return;
         }
-      } else if (opts.command === 'install') {
+        const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
+        for (const hint of f?.hints ?? []) if (!chosenKeys.has(hint.key)) out.line(p.harness, 'info', hint.text);
+        // With a user-scope install present, the 'none' branch below prints the same line: say it once.
+        if (f?.scopedBlocked && !f.registered && !f.mine.length) out.line(p.harness, 'warn', NO_MARKET(p.harness));
+        const gone = (f?.unselected ?? []).filter(e => !e.exists), fixable = (f?.unselected ?? []).filter(e => e.exists);
+        if (fixable.length && !opts.allScopes && !opts.scope) out.line(p.harness, 'info', `${p.harness}: ${fixable.length} project/local install(s) out of date; run npx @nexaduo/marc install --all-scopes (or install in a terminal to choose)`);
+        // A missing row is reported once, here (its hint is suppressed in readState).
+        for (const e of gone) out.line(p.harness, opts.allScopes ? 'warn' : 'info', `${p.harness}: skipped ${e.scope} scope at ${displayProject(e.projectPath, home, platform)}: project directory no longer exists; registry entry removal is tracked in #470`);
+        if (['replace', 'update', 'refuse'].includes(f?.action)) {
+          for (const l of forceLines(p.harness, f, opts, home, platform)) out.line(p.harness, l.role, l.text);
+          if (f.action === 'refuse') f.shown = true;
+        } else if (f?.action === 'none' && f.mine.length) {
+          // 'none' with a registered matching marketplace means current; without one the version was never checked.
+          if (!f.registered) out.line(p.harness, 'warn', NO_MARKET(p.harness));
+          else if (!f.note) out.line(p.harness, 'info', `${p.harness}: already current`);
+        }
+        else for (const args of p.commands) out.line(p.harness, 'cmd', `${p.harness} ${args.join(' ')}`);
+        if (f?.selected?.length) {
+          if (f.action !== 'update') out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, 'user')[0].join(' ')}`);
+          for (const e of f.selected) {
+            out.line(p.harness, 'cmd', `${p.harness} ${updateArgs(p.harness, e.scope)[1].join(' ')}   (cwd ${displayProject(e.projectPath, home, platform)})`);
+            out.line(p.harness, 'warn', `Claude may edit ${displayProject(path.join(e.projectPath, '.claude', settingsFile(e.scope)), home, platform)} (${e.scope} scope)`);
+          }
+        }
+      };
+      section();
+      if (p.harness === 'claude' && opts.command !== 'doctor' && !replacing('claude')) {
         const scope = opts.scope || 'user';
-        if (f.mine.length) outcome = report(f.mine);
-        else {
+        if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
+      }
+    }
+    out.flush();
+    if (opts.dryRun) return [...fstate.values()].some(f => f.action === 'error') ? 1 : status;
+    // Skip the prompt when nothing would be written: every harness is refused, unreadable or already current.
+    const writesFor = h => { const f = fstate.get(h); return !f || ['replace', 'update'].includes(f.action) || (f.action === 'none' && !f.mine.length) || f.selected?.length > 0; };
+    if (!opts.yes && opts.command !== 'doctor' && opts.harnesses.some(writesFor)) {
+      let accepted;
+      const removes = [...fstate.values()].filter(f => f.action === 'replace').length;
+      const question = removes ? `Run this plan? It removes ${removes} marketplace registration(s)` : 'Run this plan?';
+      progress.clear();
+      if (confirm) accepted = await confirm(question);
+      else {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try { accepted = /^y(es)?$/i.test((await rl.question(`${question} ${style.paint('dim', '[y/N]')} `)).trim()); } finally { rl.close(); }
+      }
+      if (!accepted) return 1;
+    }
+    // A local or unverifiable replace needs a typed answer from a terminal: --yes never counts.
+    for (const [h, f] of fstate) {
+      if (f.action !== 'replace' || !f.typed) continue;
+      if (opts.yes || !isTTY) {
+        fstate.set(h, { ...f, action: 'refuse', remedyAfter: true, message: `--force refused: ${f.cls.reason} (found ${f.desc}); a local or unverifiable registration is only replaced after a typed confirmation in a terminal; registration preserved. Rerun npx @nexaduo/marc install --force interactively without --yes, or run the commands below.` });
+        continue;
+      }
+      const question = `${h}: nexaduo is registered from ${f.desc} (${f.cls.reason}). This may be a development clone. Type replace to remove it and register ${SLUG}, or press Enter to keep it: `;
+      let typed;
+      progress.clear();
+      if (confirmLocal) typed = await confirmLocal(question);
+      else {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try { typed = await rl.question(question); } finally { rl.close(); }
+      }
+      if (String(typed ?? '').trim() !== 'replace') fstate.set(h, { ...f, action: 'refuse', quiet: true, message: `kept ${f.desc}; not confirmed; registration preserved` });
+    }
+    const results = [];
+    for (const h of opts.harnesses) {
+      let failed = false, outcome, threw = false, detail, notInstalled = false, scopedRan = false;
+      const f = fstate.get(h);
+      const report = rows => {
+        if (rows.some(r => r.enabled === false)) out.line(h, 'warn', `${h}: marc is installed but disabled`);
+        const { found, stale } = versionState(rows, release);
+        if (stale) {
+          // No registered marketplace: plain install cannot fix it, so name the command that does (#466).
+          const fix = f?.registered === false ? `register the marketplace with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\`` : 'run `npx @nexaduo/marc install`';
+          out.line(h, 'warn', `${h}: already installed at ${found} (launcher release ${release.tag}); ${fix}`);
+          return 'STALE';
+        }
+        out.line(h, 'info', `${h}: already installed at ${found}`);
+        return 'OK';
+      };
+      try {
+        if (opts.command === 'doctor') {
+          const d = await doctor(h, run, release, out, opts.scope, home, platform, env);
+          outcome = d.state === 'FAILED' ? undefined : d.state; failed = d.state === 'FAILED'; detail = d.detail;
+        } else if (h === 'agy' && ['install', 'update'].includes(opts.command)) {
+          await installAgy({ run, release, tmpRoot, platform });
+        } else if (f?.action === 'error') {
+          throw f.error;
+        } else if (f?.action === 'refuse') {
+          if (!f.quiet && !f.remedyAfter) manualRemedy(h, out, opts.scope);
+          if (!f.mine.length) { notInstalled = true; out.line(h, 'info', `${h}: marc not installed`); }
+          // The plan already printed this refusal: keep it as the result detail, do not repeat it.
+          if (!f.remedyAfter && f.shown) { out.keep(h, `${h}: ${f.message}`); failed = true; threw = true; }
+          else if (!f.remedyAfter) throw new Error(f.message);
+          else { out.line(h, 'error', `${h}: ${f.message}`); manualRemedy(h, out, opts.scope); failed = true; threw = true; } // message points at "the commands below": print it first, then the remedy block
+        } else if (f?.action === 'replace') {
+          const r = await forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, platform });
+          outcome = r.outcome; failed = r.failed;
+        } else if (f?.action === 'update') {
+          const scope = opts.scope || 'user';
+          const [market, plugin] = updateArgs(h, scope);
           await assertUnchanged(h, f, run);
-          if (!f.registered) await run(h, ['plugin', 'marketplace', 'add', SLUG]);
-          else out.line(h, 'dim', `${h}: nexaduo already registered from ${SLUG}; skipping add`);
-          await run(h, installArgs(h, scope));
-          const after = installedRows(h, parsePlugins(h, await run(h, listArgs(h))), scope, cwd);
-          if (!after.length) throw new Error('marc is not listed after install');
+          await run(h, market);
+          await run(h, plugin, scope === 'user' || h !== 'claude' ? undefined : { cwd });
+          const rowsAfter = parsePlugins(h, await run(h, listArgs(h)));
+          const after = installedRows(h, rowsAfter, scope, cwd);
+          if (!after.length) throw new Error('marc is not listed after update');
           outcome = report(after);
+          if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home })) {
+            manualRemedy(h, out, scope);
+            throw new Error('the marketplace catalog still does not point at the release after the update; re-registering (the manual remedy above) only helps if the upstream catalog already carries the release pointer; run npx @nexaduo/marc doctor to check');
+          }
+        } else if (opts.command === 'install') {
+          const scope = opts.scope || 'user';
+          if (f.mine.length) outcome = report(f.mine);
+          else {
+            await assertUnchanged(h, f, run);
+            if (!f.registered) await run(h, ['plugin', 'marketplace', 'add', SLUG]);
+            else out.line(h, 'dim', `${h}: nexaduo already registered from ${SLUG}; skipping add`);
+            await run(h, installArgs(h, scope));
+            const after = installedRows(h, parsePlugins(h, await run(h, listArgs(h))), scope, cwd);
+            if (!after.length) throw new Error('marc is not listed after install');
+            outcome = report(after);
+          }
+        } else {
+          for (const args of plan({ ...opts, harnesses: [h] })[0].commands) await run(h, args);
         }
-      } else {
-        for (const args of plan({ ...opts, harnesses: [h] })[0].commands) await run(h, args);
+        if (f?.selected?.length && ['none', 'update'].includes(f.action)) {
+          scopedRan = true;
+          if (await updateScoped({ h, f, run, out, release, home, platform })) failed = true;
+        }
+      } catch (e) {
+        if (f?.selected?.length && !scopedRan) out.line(h, 'warn', `${h}: skipped the selected project/local updates because an earlier step failed: ${f.selected.map(x => `${x.scope} ${displayProject(x.projectPath, home, platform)}`).join(', ')}`); out.line(h, 'error', `${h}: ${e.message}`); failed = true; threw = true; }
+      if (opts.allScopes && f?.scopedBlocked && !f.registered) {
+        out.line(h, 'warn', `${h}: --all-scopes updated nothing: the nexaduo marketplace is not registered`);
+        failed = true;
       }
-      if (f?.selected?.length && ['none', 'update'].includes(f.action)) {
-        scopedRan = true;
-        if (await updateScoped({ h, f, run, out, release, home, platform })) failed = true;
-      }
-    } catch (e) {
-      if (f?.selected?.length && !scopedRan) out.line(h, 'warn', `${h}: skipped the selected project/local updates because an earlier step failed: ${f.selected.map(x => `${x.scope} ${displayProject(x.projectPath, home, platform)}`).join(', ')}`); out.line(h, 'error', `${h}: ${e.message}`); failed = true; threw = true; }
-    if (opts.allScopes && f?.scopedBlocked && !f.registered) {
-      out.line(h, 'warn', `${h}: --all-scopes updated nothing: the nexaduo marketplace is not registered`);
-      failed = true;
+      const state = failed ? 'FAILED' : outcome || 'OK';
+      results.push({ harness: h, state, detail: notInstalled ? `not installed; ${out.detail(h)}` : opts.command === 'doctor' && !threw ? detail : out.detail(h) });
+      if (state !== 'OK') status = 1;
     }
-    const state = failed ? 'FAILED' : outcome || 'OK';
-    results.push({ harness: h, state, detail: notInstalled ? `not installed; ${out.detail(h)}` : opts.command === 'doctor' && !threw ? detail : out.detail(h) });
-    if (state !== 'OK') status = 1;
+    out.results(results);
+    return status;
+  } finally {
+    progress.clear();
   }
-  out.results(results);
-  return status;
 }
