@@ -16,7 +16,7 @@ provided team locations and read-only discovery. Do not require a new config
 file or install infrastructure. Before persisting new configuration, show the
 content and destination and obtain opt-in; reuse existing approved records.
 On every resume and before contacting a team, run
-`python3 "{{ bundled_scripts_dir }}/director_contact_probe.py" [--team NAME=HARNESS ...] [--list-sessions]`
+`python3 "{{ bundled_scripts_dir }}/director_contact_probe.py" [--team NAME=HARNESS ...] [--team-domain NAME=DOMAIN ...] [--list-sessions]`
 (read-only, never sends; `--list-sessions` is opt-in). A stored binding is a
 cache with an observation time: re-verify it against the probe, never trust it
 stale. Persist a new or changed binding in the private workspace only after

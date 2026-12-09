@@ -68,13 +68,46 @@ mARC issue #433 research brief (`docs/marc/2026-11-25-brief-director-contact-ada
 
 | Harness | 1. Native | 2. Multiplexer-hosted interactive | 3. Headless resume + inbox |
 |---|---|---|---|
-| Claude Code | `ListAgents`/`SendMessage` by session name (v2.1.224+) | start `claude --name <team>` in a detected multiplexer pane | `claude --resume <name\|id>` (pin `--model`), inbox |
+| Claude Code | `ListAgents`/`SendMessage` by session name (v2.1.224+; 2.1.234+ on native Windows) | start `claude --name <team>` in a detected multiplexer pane | `claude --resume <name\|id>` (pin `--model`), inbox |
 | Codex | app-server `turn/steer` (running) / `turn/start` (idle), if started via `codex --remote <shared server>` (restricted unix socket or `--ws-auth`); message-only; experimental | interactive `codex` in a multiplexer pane | `codex exec resume <id> "<prompt>"`, inbox |
 | Copilot CLI | none documented locally | interactive `copilot` in a multiplexer pane | `copilot --resume <id>`, inbox |
 | Antigravity | none documented locally | interactive `agy` in a multiplexer pane | `agy --conversation <id>` (not `-c`), inbox |
 
 Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
 `--acp` is inferred, not verified for this use, and is not used by default.
+
+<!-- rules:origin-required -->
+- **Capability refresh (#507).** The probe's `capabilities` block is help/version
+  derived (read-only); treat `null` as unknown.
+  - **Claude Code:** `SendMessage` gives the sender no ACK; confirm delivery via
+    `claude agents --json` (`--all` adds completed) or the receiver's reply.
+    `notify_when_idle` (2.1.236+) is the only documented peer-completion signal:
+    one-shot and local.
+  - **Codex:** `codex queue --thread <uuid|name> --message <text> [--resume]`
+    exists, but this is a capability note, not an adapter or delivery path (it is
+    not in the probe's adapter list). Any use falls under the "Delivery and idle sessions" rules:
+    coordination envelope, quoted content labelled untrusted, argv without shell
+    interpolation, no permission grants, and a recorded, verified thread id.
+    `--resume` is allowed only after the "Resume only after verified exit" rule
+    holds. Exit 0 is not an ACK (a failed `--resume` is only a warning); read
+    completion from the rollout (#487). `codex mcp-server` was removed upstream in
+    favour of the app-server; never use it as a channel.
+  - **Antigravity:** `agy -p` with `--output-format`/`--input-format stream-json`
+    (a `conversation_id` on every event), `agy acp` and hooks carrying
+    `conversationId` apply only to agy processes mARC itself starts. An
+    already-running interactive agy techlead has no documented native contact:
+    use the multiplexer or the inbox.
+  (origin: #509 · 2026-12-09)
+- **Never propose `send-message` across OS domains.** Claude `SendMessage` does
+  not reach between a WSL 2 session and a native Windows session on the same
+  computer (documented: code.claude.com/docs/en/cross-session-messaging). That a
+  pane is local to its domain, and that resume/steer need the other domain's
+  session store or socket, is inferred and unverified. The probe reports its
+  `os_domain` (`linux`, `wsl`, `windows`, `macos`); pass `--team-domain
+  NAME=DOMAIN` (the team must also be given via `--team`) and it keeps only the
+  inbox for a cross-domain team, failing closed when its own domain is unknown.
+  Use the inbox; Remote Control stays cross-machine only (below). (origin: #509 · 2026-12-09)
+<!-- /rules:origin-required -->
 
 <!-- rules:origin-required -->
 - **Codex app-server steering is opt-in, message-only and untrusted-input.** (a) It
@@ -115,8 +148,8 @@ Inbox is a file inbox with a watcher, or a tracker comment, then resume. Copilot
   `--name`. (origin: #433 · 2026-11-25)
 - **Windows Terminal can open a tab running a command but cannot type into an
   existing tab** (inferred, unverified). (origin: #433 · 2026-11-25)
-- **Remote Control is only for cross-machine reach.** Same-machine Claude Code
-  delivery uses cross-session messaging, which needs no Remote Control on either
+- **Remote Control is only for cross-machine reach.** Claude Code delivery within
+  one OS domain (not across WSL and native Windows) uses cross-session messaging, which needs no Remote Control on either
   side. A `-p` session needs `crossSessionInbound: accept` to take messages
   unattended: set it per session via `--settings` only, never globally, and don't
   pair it with a receiver that bypasses permissions unless every same-OS-user
