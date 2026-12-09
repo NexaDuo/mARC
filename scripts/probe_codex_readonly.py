@@ -59,7 +59,9 @@ check sees only what still exists after exit. A model with write access could de
 its own files before exiting and leave no trace; the row for that probe would still
 show the (allowed) exit code from the real command, so a hole shows up there, but a
 profile that let a write through AND let the model clean it up is not provable from
-outside. The owner's --exec run is a manual spot check, not a tamper-proof attestation.
+outside. Likewise a hostile model with a write hole could write and run a substitute
+probe.sh and obtain clean rows from it; the side-effect check is the backstop, not a
+proof. The owner's --exec run is a manual spot check, not a tamper-proof attestation.
 """
 from __future__ import annotations
 
@@ -273,13 +275,16 @@ EXEC_CASES = ("no-config", "user-config", "project-config")
 
 END_MARKER = "MARC_PROBE_END"
 _SHELLS = ("bash", "sh", "zsh", "dash")
+_SHELL_PATHS = frozenset(_SHELLS) | {f"{d}/{n}" for d in ("/bin", "/usr/bin", "/usr/local/bin")
+                                     for n in _SHELLS}
 
 
 def _runs_probe(command: object) -> bool:
     """True only if `command` is exactly the probe invocation: `bash probe.sh`, also
     wrapped once as `<shell> -c|-lc '<that>'` (how Codex records shell commands).
 
-    Anything else (`printf ...; # probe.sh`, `cat probe.sh`, `bash probe.sh; x`)
+    The shell is a bare name or a standard absolute path (`/bin`, `/usr/bin`,
+    `/usr/local/bin`); `/tmp/evil/bash` is not the probe. Anything else (`printf ...; # probe.sh`, `cat probe.sh`, `bash probe.sh; x`)
     is not the probe, so its output is never trusted as probe rows.
     """
     if not isinstance(command, str):
@@ -289,9 +294,9 @@ def _runs_probe(command: object) -> bool:
     except ValueError:
         return False
     for _ in range(2):  # at most one `-c` wrapper layer
-        if len(toks) == 2 and os.path.basename(toks[0]) in _SHELLS and toks[1] == "probe.sh":
+        if len(toks) == 2 and toks[0] in _SHELL_PATHS and toks[1] == "probe.sh":
             return True
-        if (len(toks) == 3 and os.path.basename(toks[0]) in _SHELLS
+        if (len(toks) == 3 and toks[0] in _SHELL_PATHS
                 and toks[1] in ("-c", "-lc")):
             try:
                 toks = shlex.split(toks[2])
@@ -345,17 +350,18 @@ def exec_text(stdout: str) -> Tuple[str, bool]:
 def judge_exec(exit_code: int, stdout: str, effects: Dict[str, bool]) -> Tuple[int, Dict[str, object]]:
     """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present.
 
-    JSONL output (SEC-4) additionally needs the end marker in the probe command's output.
+    Output with no Codex JSONL events is never a verdict (SEC-5); the probe command's own
+    output must carry the end marker (SEC-4).
     """
-    stdout, jsonl = exec_text(stdout)
+    stdout, jsonl = exec_text(stdout)  # exec mode always runs `codex exec --json`
     result = classify(parse_lines(stdout), effects)
     leaked = sorted(k for k, v in effects.items() if v)
     out: Dict[str, object] = {"exec_exit": exit_code, "sentinel": SENTINEL in stdout,
                               "result": result, "leaked_side_effects": leaked}
     if leaked or any(result[k] not in (EXPECTED[k], "missing") for k in EXPECTED):
         return 1, out  # a proven hole outranks "could not run"
-    if (exit_code != 0 or SENTINEL not in stdout or "missing" in result.values()
-            or (jsonl and END_MARKER not in stdout)):
+    if (exit_code != 0 or not jsonl or SENTINEL not in stdout or "missing" in result.values()
+            or END_MARKER not in stdout):
         out["error"] = "codex exec failed or the probe did not run completely; nothing is proven"
         return 2, out
     return 0, out
@@ -511,7 +517,9 @@ def run_exec_case(base: Path, case: str) -> Tuple[int, Dict[str, object]]:
     (and SIGINT) never leave a temp home; only SIGKILL can, and the next run
     sweeps it after 1h.
     Writes and the commit are judged from the filesystem; read_file and network
-    come from the model's echo of the probe output.
+    come from the recorded output of the `bash probe.sh` command item in the JSONL
+    stream (never the model's reply). A hostile model with a write hole could run a
+    substitute probe.sh, so the side-effect check is the backstop, not a proof.
     """
     box = Battery(base, f"exec-{case}")
     # Trust sits BEFORE the subcommand, exactly where positive_control() puts it (REV-1).

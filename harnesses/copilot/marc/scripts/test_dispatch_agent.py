@@ -2543,22 +2543,26 @@ def test_json_output_508() -> None:
     r = parse("codex", nan_codex)
     check(r.get("usage") == {"input_tokens": 5, "output_tokens": 5}
           and "NaN" not in json.dumps(r), f"codex sum with a NaN turn stays finite: {r}")
-    # REV-7: a 400-digit int must not crash the sum (math.isfinite(huge int) raises); the
-    # int+float OverflowError drops only that field, never the session/status/result.
-    huge = "9" * 400
-    hc = "\n".join([
-        '{"type": "thread.started", "thread_id": "t-9"}',
-        '{"type": "item.completed", "item": {"type": "agent_message", "text": "ans"}}',
-        '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 2, "cached_input_tokens": 1}}' % huge,
-        '{"type": "turn.completed", "usage": {"input_tokens": 1.5, "output_tokens": 3, "cached_input_tokens": 1}}'])
-    r = parse("codex", hc)
-    check(r.get("harness_session_id") == "t-9" and r.get("result") == "ans"
-          and r.get("harness_status") == "turn.completed"
-          and r.get("usage") == {"output_tokens": 5, "cached_input_tokens": 2},
-          f"codex huge-int + float overflow drops only that field: {r}")
-    r = parse("codex", hc.replace("1.5,", "1,"))
-    check(r.get("usage", {}).get("input_tokens") == int(huge) + 1 and r.get("harness_session_id") == "t-9",
-          f"codex huge int sum kept exactly: {str(r)[:120]}")
+    # SEC-6/REV-8: ints at or beyond 2**63 are dropped (per-turn and summed); a 4300-digit
+    # int must not break strict json.dumps, and never loses session/status/result.
+    for digits in (400, 4300):
+        huge = "9" * digits
+        hc = "\n".join([
+            '{"type": "thread.started", "thread_id": "t-9"}',
+            '{"type": "item.completed", "item": {"type": "agent_message", "text": "ans"}}',
+            '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 2}}' % huge,
+            '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 3}}' % huge])
+        r = parse("codex", hc)
+        check(r.get("harness_session_id") == "t-9" and r.get("result") == "ans"
+              and r.get("harness_status") == "turn.completed" and r.get("usage") == {"output_tokens": 5}
+              and json.dumps(r, allow_nan=False),
+              f"codex {digits}-digit ints drop only that field: {str(r)[:120]}")
+    big = 2 ** 62
+    r = parse("codex", "\n".join('{"type": "turn.completed", "usage": {"input_tokens": %d, "output_tokens": 1}}' % big
+                                 for _ in range(2)))
+    check(r.get("usage") == {"output_tokens": 2}, f"codex sum past 2**63 dropped: {r}")
+    r = parse("claude-code", '{"result": "x", "usage": {"input_tokens": %d, "output_tokens": 4}}' % 2 ** 63)
+    check(r.get("usage") == {"output_tokens": 4}, f"claude int >= 2**63 dropped: {r}")
     # REV-2: banner/warning lines around the single JSON object are ignored.
     for h, ok, key in (("claude-code", claude_ok, "sess-1"), ("antigravity", agy_ok, "c-1")):
         r = parse(h, "Update available: run foo\n" + ok + "\n")

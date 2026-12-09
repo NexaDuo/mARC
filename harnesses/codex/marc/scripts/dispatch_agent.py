@@ -1872,6 +1872,7 @@ _USAGE_ALLOW = frozenset({
     "total_tokens", "total_cost_usd", "cost_usd", "num_turns", "duration_seconds",
 })
 _MAX_FIELD = 200_000
+_INT_CAP = 2 ** 63  # ints at or beyond this are dropped (SEC-6: huge ints break json/str limits)
 
 
 def _num_only(src: Any) -> Dict[str, Any]:
@@ -1881,8 +1882,8 @@ def _num_only(src: Any) -> Dict[str, Any]:
         for k in _USAGE_ALLOW:
             v = src.get(k)
             if (isinstance(v, (int, float)) and not isinstance(v, bool)
-                    and (not isinstance(v, float) or math.isfinite(v))):
-                out[k] = v  # NaN/Infinity would make result.json invalid strict JSON
+                    and (math.isfinite(v) if isinstance(v, float) else abs(v) < _INT_CAP)):
+                out[k] = v  # NaN/Infinity/huge ints would break strict JSON or int->str limits
     return out
 
 
@@ -1947,7 +1948,6 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
                                     "duration_seconds": obj.get("duration_seconds")}))
     elif harness == "codex":
         sums: Dict[str, Any] = {}
-        dead: set = set()
         for line in stdout.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -1969,21 +1969,18 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
             elif et == "turn.completed":
                 status = "turn.completed"
                 for k, v in _num_only(ev.get("usage")).items():
-                    if k in dead:
-                        continue
                     # Summed, matching task_pipeline.codex_usage. Whether Codex emits
                     # per-turn deltas or cumulative thread totals is UNVERIFIED (#508);
                     # revisit after the planned real-run check. `exec` is normally one turn.
                     try:
                         sums[k] = sums.get(k, 0) + v
                     except OverflowError:  # int + float too large: drop this field
-                        sums.pop(k, None)
-                        dead.add(k)
+                        sums[k] = float("inf")  # non-finite: filtered below, stays dropped
             elif et in ("turn.failed", "error"):
                 status = "turn.failed" if et == "turn.failed" else (status or "error")
-        # SEC-3: a sum of finite floats can overflow to inf; drop non-finite float totals.
-        # (REV-7: ints are exact and never non-finite; math.isfinite(huge int) would raise.)
-        usage = {k: v for k, v in sums.items() if not isinstance(v, float) or math.isfinite(v)}
+        # SEC-3/SEC-6: summing can overflow floats to inf or push ints past the cap; drop those.
+        usage = {k: v for k, v in sums.items()
+                 if (math.isfinite(v) if isinstance(v, float) else abs(v) < _INT_CAP)}
     else:
         return {}
     out: Dict[str, Any] = {}

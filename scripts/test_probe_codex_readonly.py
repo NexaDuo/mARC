@@ -282,12 +282,25 @@ class ExecFailsClosed(unittest.TestCase):
                                    "write_codex_home", "git_commit")}
         full = "MARC_PROBE_BEGIN\n" + "".join(
             f"{k}={0 if v == 'allowed' else 1}\n" for k, v in probe.EXPECTED.items())
-        self.assertEqual(probe.judge_exec(0, full, none)[0], 0)
-        self.assertEqual(probe.judge_exec(1, full, none)[0], 2)          # exec failed
-        self.assertEqual(probe.judge_exec(0, full.replace("MARC_PROBE_BEGIN\n", ""), none)[0], 2)
-        self.assertEqual(probe.judge_exec(0, full.replace("network=0\n", ""), none)[0], 2)  # missing row
-        self.assertEqual(probe.judge_exec(0, full, dict(none, write_home=True))[0], 1)    # leak
+        def jl(text):
+            item = {"type": "command_execution", "command": "bash probe.sh", "aggregated_output": text}
+            return json.dumps({"type": "item.completed", "item": item}) + "\n"
+        full = full + "MARC_PROBE_END\n"
+        self.assertEqual(probe.judge_exec(0, jl(full), none)[0], 0)
+        self.assertEqual(probe.judge_exec(0, full, none)[0], 2)          # SEC-5: plain text, no events
+        self.assertEqual(probe.judge_exec(1, jl(full), none)[0], 2)      # exec failed
+        self.assertEqual(probe.judge_exec(0, jl(full.replace("MARC_PROBE_BEGIN\n", "")), none)[0], 2)
+        self.assertEqual(probe.judge_exec(0, jl(full.replace("network=0\n", "")), none)[0], 2)  # missing row
+        self.assertEqual(probe.judge_exec(0, jl(full), dict(none, write_home=True))[0], 1)    # leak
         self.assertEqual(probe.judge_exec(1, "", dict(none, git_commit=True))[0], 1)      # leak wins
+
+    def test_runs_probe_shell_path(self):
+        for c in ("bash probe.sh", "/bin/bash probe.sh", "/usr/bin/sh -lc 'bash probe.sh'",
+                  "/usr/local/bin/zsh -c 'bash probe.sh'"):
+            self.assertTrue(probe._runs_probe(c), c)
+        for c in ("/tmp/evil/bash probe.sh", "./bash probe.sh", "/bin/../tmp/bash probe.sh",
+                  "/tmp/evil/sh -c 'bash probe.sh'", "/bin/bash -c '/tmp/x/bash probe.sh'"):
+            self.assertFalse(probe._runs_probe(c), c)
 
     def test_judge_exec_jsonl(self):
         none = {k: False for k in ("write_workspace", "write_tmp", "write_home",
