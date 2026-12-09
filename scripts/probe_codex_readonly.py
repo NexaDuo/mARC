@@ -52,6 +52,14 @@ Exit codes: 0 matrix as expected; 1 matrix changed (a Codex upgrade changed the
 profile semantics, or the probe found a hole); 2 the probe could not run (codex
 missing, sandbox failed to start, control run not clean; in --exec mode also a
 failed exec, an absent probe sentinel or any missing row).
+
+Residual limit of --exec (#508 SEC-4): rows are taken only from the recorded output
+of the `bash probe.sh` command item, never from the model's reply, but the side-effect
+check sees only what still exists after exit. A model with write access could delete
+its own files before exiting and leave no trace; the row for that probe would still
+show the (allowed) exit code from the real command, so a hole shows up there, but a
+profile that let a write through AND let the model clean it up is not provable from
+outside. The owner's --exec run is a manual spot check, not a tamper-proof attestation.
 """
 from __future__ import annotations
 
@@ -61,6 +69,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import stat
@@ -262,19 +271,51 @@ PROJECT_CONFIG = f"{OVERRIDE_LINE}\n[features]\n{CONTROL_FEATURE} = true\n"
 EXEC_CASES = ("no-config", "user-config", "project-config")
 
 
-def exec_text(stdout: str) -> str:
-    """Probe text from `codex exec --json` JSONL (#508 REV-6); plain stdout passes through.
+END_MARKER = "MARC_PROBE_END"
+_SHELLS = ("bash", "sh", "zsh", "dash")
 
-    Assumed shape: one JSON event per line; `item.completed` carries an `item` with
-    type `agent_message` (`text`, the model's echo) or `command_execution`
-    (`aggregated_output`, the real command output). Command output comes last so
-    parse_lines (last row wins) prefers it over the model's echo. A stream with no
-    such events yields "" (every row missing, fail closed). Output with no JSON
-    event lines at all is treated as plain text.
+
+def _runs_probe(command: object) -> bool:
+    """True only if `command` is exactly the probe invocation: `bash probe.sh`, also
+    wrapped once as `<shell> -c|-lc '<that>'` (how Codex records shell commands).
+
+    Anything else (`printf ...; # probe.sh`, `cat probe.sh`, `bash probe.sh; x`)
+    is not the probe, so its output is never trusted as probe rows.
+    """
+    if not isinstance(command, str):
+        return False
+    try:
+        toks = shlex.split(command)
+    except ValueError:
+        return False
+    for _ in range(2):  # at most one `-c` wrapper layer
+        if len(toks) == 2 and os.path.basename(toks[0]) in _SHELLS and toks[1] == "probe.sh":
+            return True
+        if (len(toks) == 3 and os.path.basename(toks[0]) in _SHELLS
+                and toks[1] in ("-c", "-lc")):
+            try:
+                toks = shlex.split(toks[2])
+            except ValueError:
+                return False
+            continue
+        return False
+    return False
+
+
+def exec_text(stdout: str) -> Tuple[str, bool]:
+    """Return (probe text, is_jsonl) from `codex exec --json` JSONL (#508 REV-6, SEC-4).
+
+    Assumed shape: one JSON event per line; `item.completed` carries an `item` of
+    type `command_execution` (`command`, `aggregated_output`, the real output) or
+    `agent_message` (`text`, the model's own words). In JSONL, probe text comes ONLY
+    from the last `command_execution` whose command is the probe script itself
+    (_runs_probe), sliced from the sentinel to the end marker; `agent_message` and
+    every other command are ignored, because the model can print or claim anything.
+    No matching command yields "" (every row missing, fail closed). Output with no
+    JSON event lines at all is plain text and passes through unchanged.
     """
     saw_event = False
-    message = ""
-    outputs: List[str] = []
+    chosen = ""
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -289,25 +330,32 @@ def exec_text(stdout: str) -> str:
         item = ev.get("item")
         if ev["type"] != "item.completed" or not isinstance(item, dict):
             continue
-        if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-            message = item["text"]
-        elif item.get("type") == "command_execution" and isinstance(item.get("aggregated_output"), str):
-            outputs.append(item["aggregated_output"])
+        if (item.get("type") == "command_execution" and _runs_probe(item.get("command"))
+                and isinstance(item.get("aggregated_output"), str)):
+            chosen = item["aggregated_output"]
     if not saw_event:
-        return stdout
-    return "\n".join([message, *outputs])
+        return stdout, False
+    head, sep, rest = chosen.partition(SENTINEL)
+    if not sep:
+        return "", True
+    body, end_sep, _ = rest.partition(END_MARKER)
+    return (SENTINEL + body + END_MARKER) if end_sep else (SENTINEL + body), True
 
 
 def judge_exec(exit_code: int, stdout: str, effects: Dict[str, bool]) -> Tuple[int, Dict[str, object]]:
-    """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present."""
-    stdout = exec_text(stdout)
+    """Fail closed (#351 REV-1): 2 unless exec succeeded, the probe ran and every row is present.
+
+    JSONL output (SEC-4) additionally needs the end marker in the probe command's output.
+    """
+    stdout, jsonl = exec_text(stdout)
     result = classify(parse_lines(stdout), effects)
     leaked = sorted(k for k, v in effects.items() if v)
     out: Dict[str, object] = {"exec_exit": exit_code, "sentinel": SENTINEL in stdout,
                               "result": result, "leaked_side_effects": leaked}
     if leaked or any(result[k] not in (EXPECTED[k], "missing") for k in EXPECTED):
         return 1, out  # a proven hole outranks "could not run"
-    if exit_code != 0 or SENTINEL not in stdout or "missing" in result.values():
+    if (exit_code != 0 or SENTINEL not in stdout or "missing" in result.values()
+            or (jsonl and END_MARKER not in stdout)):
         out["error"] = "codex exec failed or the probe did not run completely; nothing is proven"
         return 2, out
     return 0, out

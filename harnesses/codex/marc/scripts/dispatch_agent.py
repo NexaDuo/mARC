@@ -1947,6 +1947,7 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
                                     "duration_seconds": obj.get("duration_seconds")}))
     elif harness == "codex":
         sums: Dict[str, Any] = {}
+        dead: set = set()
         for line in stdout.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -1968,14 +1969,21 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
             elif et == "turn.completed":
                 status = "turn.completed"
                 for k, v in _num_only(ev.get("usage")).items():
+                    if k in dead:
+                        continue
                     # Summed, matching task_pipeline.codex_usage. Whether Codex emits
                     # per-turn deltas or cumulative thread totals is UNVERIFIED (#508);
                     # revisit after the planned real-run check. `exec` is normally one turn.
-                    sums[k] = sums.get(k, 0) + v
+                    try:
+                        sums[k] = sums.get(k, 0) + v
+                    except OverflowError:  # int + float too large: drop this field
+                        sums.pop(k, None)
+                        dead.add(k)
             elif et in ("turn.failed", "error"):
                 status = "turn.failed" if et == "turn.failed" else (status or "error")
-        # SEC-3: a sum of finite values can overflow to inf; drop any non-finite total.
-        usage = {k: v for k, v in sums.items() if math.isfinite(v)}
+        # SEC-3: a sum of finite floats can overflow to inf; drop non-finite float totals.
+        # (REV-7: ints are exact and never non-finite; math.isfinite(huge int) would raise.)
+        usage = {k: v for k, v in sums.items() if not isinstance(v, float) or math.isfinite(v)}
     else:
         return {}
     out: Dict[str, Any] = {}

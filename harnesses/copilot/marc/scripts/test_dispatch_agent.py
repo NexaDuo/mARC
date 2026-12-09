@@ -2543,6 +2543,22 @@ def test_json_output_508() -> None:
     r = parse("codex", nan_codex)
     check(r.get("usage") == {"input_tokens": 5, "output_tokens": 5}
           and "NaN" not in json.dumps(r), f"codex sum with a NaN turn stays finite: {r}")
+    # REV-7: a 400-digit int must not crash the sum (math.isfinite(huge int) raises); the
+    # int+float OverflowError drops only that field, never the session/status/result.
+    huge = "9" * 400
+    hc = "\n".join([
+        '{"type": "thread.started", "thread_id": "t-9"}',
+        '{"type": "item.completed", "item": {"type": "agent_message", "text": "ans"}}',
+        '{"type": "turn.completed", "usage": {"input_tokens": %s, "output_tokens": 2, "cached_input_tokens": 1}}' % huge,
+        '{"type": "turn.completed", "usage": {"input_tokens": 1.5, "output_tokens": 3, "cached_input_tokens": 1}}'])
+    r = parse("codex", hc)
+    check(r.get("harness_session_id") == "t-9" and r.get("result") == "ans"
+          and r.get("harness_status") == "turn.completed"
+          and r.get("usage") == {"output_tokens": 5, "cached_input_tokens": 2},
+          f"codex huge-int + float overflow drops only that field: {r}")
+    r = parse("codex", hc.replace("1.5,", "1,"))
+    check(r.get("usage", {}).get("input_tokens") == int(huge) + 1 and r.get("harness_session_id") == "t-9",
+          f"codex huge int sum kept exactly: {str(r)[:120]}")
     # REV-2: banner/warning lines around the single JSON object are ignored.
     for h, ok, key in (("claude-code", claude_ok, "sess-1"), ("antigravity", agy_ok, "c-1")):
         r = parse(h, "Update available: run foo\n" + ok + "\n")
