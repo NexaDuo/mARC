@@ -48,6 +48,12 @@ print result JSON wholesale: `command`/`command_str` duplicate the prompt, while
 `stdout` may contain the full report. Persist raw results locally if needed and
 select only status, duration, and the compact summary for the operator.
 
+Claude, agy and Codex run in their JSON output mode, so `stdout` is now raw JSON
+(JSONL for Codex). The result adds, when parseable: `result` (final text; read
+this instead of `stdout`), `harness_session_id`, `usage` (allowlisted numeric
+fields only, never text) and `harness_status` (recorded only; `success` still
+follows `exit_code`). A parse failure leaves them absent. (origin: #508)
+
 The summary is not the full audit record. Never truncate or drop findings to
 meet the limit. Read-only reviewers do not write report files: the operator
 persists their returned report, or links their comment when posting is allowed.
