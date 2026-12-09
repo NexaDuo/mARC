@@ -96,6 +96,9 @@ jobs:
       - name: compile_prompts.py args and --check (#417)
         run: python3 scripts/test_compile_prompts.py
 
+      - name: team-toml-dump byte cap, every harness variant (#510)
+        run: python3 scripts/test_team_toml_dump_cap.py
+
       - name: agent-configs mirror refuses symlinks (#385)
         run: python3 scripts/test_compile_agent_configs.py
 

@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""team-toml-dump byte cap self-test (origin: #510).
+
+Stdlib only; run directly:  python3 scripts/test_team_toml_dump_cap.py
+
+The SessionStart hook used to `cat` the consumer's team.toml unbounded; Claude
+Code spills hook output over 10,000 characters to a file, and the dump re-enters
+context on every startup/resume/clear/compact. The hook now prints at most 8000
+bytes, cut at a LINE boundary, then a `[mARC] team.toml truncated at 8000 bytes`
+pointer. A file within the budget prints byte for byte as before. A single line
+longer than the budget is dropped entirely (only the pointer is emitted).
+
+Runs the real generated command of every harness (Claude Code, Codex, Copilot
+hooks.json; Antigravity hooks/agy/team-toml-dump.sh) against scratch workspaces.
+Deterministic, offline, zero token cost.
+"""
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+H = os.path.join(REPO, "harnesses")
+BUDGET = 8000
+HEAD = "=== mARC :: per-repo team.toml (channel topic) ===\n"
+FOOT = "\n=== end team.toml ===\n"
+failures = []
+
+
+def check(ok, msg):
+    if not ok:
+        failures.append(msg)
+        print(f"FAIL: {msg}")
+
+
+def cc_like(name, key):
+    d = json.load(open(os.path.join(H, name, "marc/hooks/hooks.json"), encoding="utf-8"))
+    if key == "bash":
+        for e in d["hooks"]["sessionStart"]:
+            if "team.toml" in e["bash"]:
+                return e["bash"]
+    for g in d["hooks"]["SessionStart"]:
+        for e in g["hooks"]:
+            if "per-repo team.toml" in e["command"]:
+                return e["command"]
+    raise SystemExit(f"{name}: no team-toml-dump command")
+
+
+def variants():
+    out = []
+    for name, env, key, cfgdir in (
+        ("claude-code", "CLAUDE_PROJECT_DIR", "command", ".claude"),
+        ("codex", "CODEX_PROJECT_DIR", "command", ".codex"),
+        ("copilot", "COPILOT_PROJECT_DIR", "bash", ".github/copilot"),
+    ):
+        cmd = cc_like(name, key)
+        out.append((name, env, cfgdir, ["bash", "-c", cmd]))
+    agy = os.path.join(H, "antigravity/marc/hooks/agy/team-toml-dump.sh")
+    out.append(("antigravity", "AGY_PROJECT_DIR", ".agents", ["bash", agy]))
+    return out
+
+
+def utf8_locale():
+    """A UTF-8 locale installed here, or None. Forcing it makes awk count
+    characters unless the hook pins LC_ALL=C, so dropping the pin is caught."""
+    try:
+        have = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for want in ("C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"):
+        if want in have:
+            return want
+    return None
+
+
+UTF8 = utf8_locale()
+if UTF8 is None:
+    print("note: no UTF-8 locale installed; locale-pin check skipped")
+
+
+def make_gawk_shim():
+    """gawk counts characters under a UTF-8 locale, mawk/busybox count bytes, so
+    the LC_ALL=C pin is only observable under gawk. When gawk is installed, put
+    an `awk` that execs it first on PATH so dropping the pin is caught whatever
+    the system default awk is."""
+    gawk = shutil.which("gawk")
+    if not gawk:
+        print("note: gawk not installed; LC_ALL=C pin mutation only caught if the default awk is locale-aware")
+        return None
+    d = tempfile.mkdtemp(prefix="awkshim-")
+    shim = os.path.join(d, "awk")
+    with open(shim, "w", encoding="utf-8") as f:
+        f.write(f'#!/bin/sh\nexec "{gawk}" "$@"\n')
+    os.chmod(shim, 0o755)
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+SHIM = make_gawk_shim()
+
+
+CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
+
+
+def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
+    env = dict(os.environ)
+    env.pop("LC_ALL", None)
+    if SHIM:
+        env["PATH"] = SHIM + os.pathsep + env.get("PATH", "")
+    if UTF8:
+        env["LC_ALL"] = UTF8
+    for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
+        env.pop(k, None)
+    env[env_name] = ws
+    # Own process group, killed as a whole on timeout: a regressed hook must not
+    # leave an orphaned awk/cat reading a huge file (REV-12, #511).
+    p = subprocess.Popen(argv, cwd=ws, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    p = subprocess.CompletedProcess(argv, p.returncode, out, err)
+    check(p.returncode == 0, f"{CURRENT[0]} exit {p.returncode}")
+    # REV-9 (#511): the hook must never leak stderr noise (e.g. "Broken pipe").
+    check(p.stderr == b"", f"{CURRENT[0]} no stderr: {p.stderr[:200]!r}")
+    return p.stdout
+
+
+def body_of(out):
+    """Strip header/footer; return (content bytes, pointer-or-None)."""
+    h, f = HEAD.encode(), FOOT.encode()
+    check(out.startswith(h) and out.endswith(f), "header/footer intact")
+    mid = out[len(h):len(out) - len(f)]
+    ptr = None
+    marker = b"[mARC] team.toml truncated"
+    i = mid.find(marker)
+    if i >= 0:
+        ptr, mid = mid[i:], mid[:i]
+    return mid, ptr
+
+
+def main():
+    for name, env, cfgdir, argv in variants():
+        CURRENT[0] = f"[{name}]"
+        # REV-10 (#511): behavioural bounded-read check. A 32 GiB sparse file is
+        # instant to create; a hook that reads it whole (cat, < redirect, ...)
+        # cannot finish within the timeout, a bounded read finishes at once.
+        with tempfile.TemporaryDirectory() as ws:
+            big_path = os.path.join(ws, ".agents/team.toml")
+            os.makedirs(os.path.dirname(big_path))
+            with open(big_path, "wb") as f:
+                f.truncate(32 * 1024 ** 3)
+            try:
+                t0 = time.monotonic()
+                big_out = run(argv, env, ws, timeout=10)
+                took = time.monotonic() - t0
+                check(big_out.startswith(HEAD.encode()) and len(big_out) < 9000,
+                      f"[{name}] 32 GiB sparse file: bounded read and output")
+                # REV-13 (#511): any extra full read (even to /dev/null) takes far longer.
+                check(took < 5, f"[{name}] 32 GiB sparse file read in {took:.1f}s (expected < 5s)")
+            except subprocess.TimeoutExpired:
+                check(False, f"[{name}] 32 GiB sparse file: hook did not finish (unbounded read?)")
+        # REV-8 (#511): the read itself is bounded, not just the output.
+        src = argv[-1] if name != "antigravity" else open(argv[-1], encoding="utf-8").read()
+        check('head -c 8001 "$1"' in src and "cat \"$1\"" not in src, f"[{name}] bounded read (head -c 8001)")
+        def case(content, rel=".agents/team.toml"):
+            with tempfile.TemporaryDirectory() as ws:
+                path = os.path.join(ws, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(content)
+                return run(argv, env, ws)
+
+        tag = f"[{name}]"
+        # small: byte for byte, no pointer (also a file with no trailing newline)
+        for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
+                      b"", b"\n", b"\n\n", b"a\n\nb"):
+            out = case(small)
+            check(out == HEAD.encode() + small + FOOT.encode(), f"{tag} small file unchanged ({len(small)}B)")
+        # large multi-line
+        lines = [f'key_{i:04d} = "{"v" * 40}"\n'.encode() for i in range(400)]
+        big = b"".join(lines)
+        check(len(big) > 10000, "fixture > 10000B")
+        out = case(big)
+        mid, ptr = body_of(out)
+        check(ptr == f"[mARC] team.toml truncated at {BUDGET} bytes; read the full file at .agents/team.toml\n".encode(),
+              f"{tag} pointer present and exact: {ptr!r}")
+        check(0 < len(mid) <= BUDGET, f"{tag} content <= budget ({len(mid)})")
+        check(mid.endswith(b"\n") and big.startswith(mid), f"{tag} cut at a line boundary, prefix of file")
+        check(mid.count(b"\n") == len(mid.split(b"\n")) - 1 and
+              len(mid) + len(lines[len(mid.splitlines())]) > BUDGET, f"{tag} cut is the greedy maximum")
+        # multibyte UTF-8 near the boundary: no split sequence, valid UTF-8
+        row = ("ключ = \"" + "é€😀" * 12 + "\"\n").encode()
+        mb = row * (BUDGET // len(row) + 50)
+        for pad in range(len(row)):  # slide so some run lands the budget mid-sequence
+            out = case(b"#" * pad + b"\n" + mb)
+            mid, ptr = body_of(out)
+            try:
+                mid.decode("utf-8")
+            except UnicodeDecodeError:
+                check(False, f"{tag} multibyte pad={pad}: invalid UTF-8 emitted")
+                break
+            check(ptr is not None and len(mid) <= BUDGET and mid.endswith(b"\n"),
+                  f"{tag} multibyte pad={pad}: bounded, whole lines, pointer")
+        # whole lines summing to exactly the budget, then more lines: the cut
+        # keeps all of them (an off-by-one `>=` would drop the last whole line)
+        pre = [b"k%03d = " % i + b"v" * 91 + b"\n" for i in range(79)]
+        last = b"z" * (BUDGET - sum(map(len, pre)) - 1) + b"\n"
+        exact = b"".join(pre) + last
+        check(len(exact) == BUDGET, f"fixture exact prefix is {BUDGET}B (got {len(exact)})")
+        out = case(exact + b"tail = 1\nmore = 2\n")
+        mid, ptr = body_of(out)
+        check(mid == exact and ptr is not None, f"{tag} 8000-byte whole-line prefix kept in full, pointer present")
+        # unreadable (exists, mode 000): one clear line, no truncation pointer, exit 0
+        if os.geteuid() != 0:
+            with tempfile.TemporaryDirectory() as ws:
+                path = os.path.join(ws, ".agents/team.toml")
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as f:
+                    f.write(big)
+                os.chmod(path, 0)
+                out = run(argv, env, ws)
+                mid, ptr = body_of(out)
+                check(mid == b"[mARC] .agents/team.toml exists but is not readable\n" and ptr is None,
+                      f"{tag} unreadable file: clear line, no truncation pointer: {mid!r}")
+        # a single line longer than the budget: nothing of it, pointer only
+        out = case(b'a = 1\n' + b"z" * (BUDGET + 500) + b"\n")
+        mid, ptr = body_of(out)
+        check(mid == b"a = 1\n" and ptr is not None, f"{tag} overlong line dropped, earlier lines kept")
+        out = case(b"z" * (BUDGET + 500) + b"\n")
+        mid, ptr = body_of(out)
+        check(mid == b"" and ptr is not None, f"{tag} lone overlong line: only pointer")
+        # 200 KB single line, no newline: only the pointer (read is capped at 8001B)
+        out = case(b"z" * 200_000)
+        mid, ptr = body_of(out)
+        check(mid == b"" and ptr is not None and len(out) < 600, f"{tag} 200KB newline-less line: only pointer")
+        # 8001 bytes (one over budget) truncates; 8000 stays byte-identical (above)
+        for over in (b"x" * (BUDGET + 1), b"x" * BUDGET + b"\n"):
+            out = case(over)
+            mid, ptr = body_of(out)
+            check(ptr is not None and mid == b"", f"{tag} {len(over)}B single line truncates")
+        # deprecated fallback path is capped too, keeps the deprecation notice
+        if name != "antigravity":
+            out = case(big, rel=f"{cfgdir}/team.toml")
+            head_foot, _, dep = out.partition(FOOT.encode())
+            check(dep.startswith(b"[mARC] DEPRECATED path:"), f"{tag} fallback keeps deprecation notice")
+            check(f"read the full file at {cfgdir}/team.toml\n".encode() in head_foot and len(head_foot) <= BUDGET + 400,
+                  f"{tag} fallback capped with its own path in pointer")
+        # no file: message unchanged and nothing dumped
+        with tempfile.TemporaryDirectory() as ws:
+            out = run(argv, env, ws)
+            check(out.startswith(b"[mARC] no ") and b"team.toml" in out, f"{tag} no-file message")
+
+    # end to end through the Antigravity dispatcher (cwd = plugin root, workspace in stdin JSON)
+    agy_root = os.path.join(H, "antigravity/marc")
+    with tempfile.TemporaryDirectory() as ws:
+        os.makedirs(os.path.join(ws, ".agents"))
+        with open(os.path.join(ws, ".agents/team.toml"), "wb") as f:
+            f.write(big)
+        env = dict(os.environ)
+        for k in ("AGY_PROJECT_DIR", "AGY_PLUGIN_ROOT"):
+            env.pop(k, None)
+        if UTF8:
+            env["LC_ALL"] = UTF8
+        stdin = json.dumps({"workspacePaths": [ws]}).encode()
+        p = subprocess.run(["bash", "hooks/agy-hook.sh", "team-toml-dump", "SessionStart"], cwd=agy_root,
+                           env=env, input=stdin, capture_output=True, timeout=30)
+        check(p.returncode == 0, f"agy dispatcher exit {p.returncode}")
+        try:
+            msg = json.loads(p.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        except (ValueError, KeyError, IndexError):
+            msg = ""
+            check(False, f"agy dispatcher emitted unexpected JSON: {p.stdout[:200]!r}")
+        check(f"truncated at {BUDGET} bytes; read the full file at .agents/team.toml" in msg
+              and len(msg.encode()) <= BUDGET + 600 and "key_0000" in msg and "key_0399" not in msg,
+              "agy dispatcher: large team.toml capped end to end")
+
+    if failures:
+        print(f"{len(failures)} failure(s)")
+        return 1
+    print("team-toml-dump cap: OK (4 harness variants)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
