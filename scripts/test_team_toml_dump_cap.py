@@ -192,7 +192,44 @@ def check_link_containment(argv, env, cfgdir, tag):
             path.symlink_to(path.name)  # Resolution failure must not print a dump.
             out = run(argv, env, ws)
             check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
-                  and HEAD.encode() not in out, f"{tag} fails closed on cyclic link at {relative}")
+                  and b"could not resolve symlink" in out and HEAD.encode() not in out,
+                  f"{tag} fails closed on cyclic link at {relative}")
+
+
+def check_project_aliases(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "workspace"
+        alias = root.with_name("project link")
+        cfg = root / ".agents/team.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_bytes(content)
+        alias.symlink_to(root, target_is_directory=True)
+        check(run(argv, env, alias) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts config when the project root is a symlink")
+
+        if cfgdir == ".github/copilot":
+            cfg.unlink()
+            inside = root / "alternate config"
+            outside = root.with_name("workspace-other")
+            for parent in (inside, outside):
+                fallback = parent / "copilot/team.toml"
+                fallback.parent.mkdir(parents=True)
+                fallback.write_bytes(content)
+
+            ancestor = root / ".github"
+            ancestor.symlink_to(inside.name, target_is_directory=True)
+            body, footer, trailing = run(argv, env, root).partition(FOOT.encode())
+            check(body == HEAD.encode() + content and footer == FOOT.encode()
+                  and trailing.startswith(b"[mARC] DEPRECATED path:"),
+                  f"{tag} accepts nested fallback through an internal ancestor symlink")
+
+            ancestor.unlink()
+            ancestor.symlink_to(outside, target_is_directory=True)
+            out = run(argv, env, root)
+            check(out.startswith(b"[mARC] refusing to dump .github/copilot/team.toml:")
+                  and HEAD.encode() not in out and b"DEPRECATED" not in out,
+                  f"{tag} refuses nested fallback through an external ancestor symlink")
 
 
 def check_portability(argv, env, cfgdir, tag):
@@ -214,7 +251,7 @@ def check_portability(argv, env, cfgdir, tag):
         cfg.rename(target)
         cfg.symlink_to(os.path.relpath(target, cfg.parent))
         out = run(argv, env, ws, path=bindir)
-        check(b"requires realpath or Python 3" in out and HEAD.encode() not in out,
+        check(b"resolving symlinks requires realpath or Python 3" in out and HEAD.encode() not in out,
               f"{tag} refuses leaf symlink without a resolver")
         (bindir / "python3").symlink_to(sys.executable)
         check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
@@ -231,11 +268,14 @@ def check_portability(argv, env, cfgdir, tag):
             fallback = ws / cfgdir / "team.toml"
             fallback.parent.mkdir(parents=True)
             fallback.write_bytes(content)
-            out = run(argv, env, ws)
-            check(out.startswith(b"[mARC] refusing to dump .agents/team.toml:")
-                  and HEAD.encode() not in out and b"DEPRECATED" not in out,
-                  f"{tag} never reads a fallback after rejecting a primary symlink")
             cfg.unlink()
+            for target in (outside, cfg.parent / "missing.toml", cfg):
+                cfg.symlink_to(target)
+                out = run(argv, env, ws)
+                check(out.startswith(b"[mARC] refusing to dump .agents/team.toml:")
+                      and HEAD.encode() not in out and b"DEPRECATED" not in out,
+                      f"{tag} never reads a fallback after refusing primary target {target.name}")
+                cfg.unlink()
             body, footer, trailing = run(argv, env, ws).partition(FOOT.encode())
             check(body == HEAD.encode() + content and footer == FOOT.encode()
                   and trailing.startswith(b"[mARC] DEPRECATED path:"),
@@ -276,6 +316,7 @@ def main():
 
         tag = f"[{name}]"
         check_link_containment(argv, env, cfgdir, tag)
+        check_project_aliases(argv, env, cfgdir, tag)
         check_portability(argv, env, cfgdir, tag)
         if name in ("claude-code", "codex"):
             sh_argv = ["sh", "-c", argv[-1]]

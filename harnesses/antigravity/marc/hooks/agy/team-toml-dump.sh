@@ -22,8 +22,12 @@ safe_dump() (
     parent="${parent%"$suffix"}"
     resolved="${parent%/}/${1##*/}"
     if [ -L "$resolved" ]; then
+      if ! command -v realpath >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        printf '[mARC] refusing to dump %s: resolving symlinks requires realpath or Python 3\n' "$2"
+        return 1
+      fi
       if ! resolved="$(resolve_link "$resolved")"; then
-        printf '[mARC] refusing to dump %s: could not resolve symlink (requires realpath or Python 3)\n' "$2"
+        printf '[mARC] refusing to dump %s: could not resolve symlink\n' "$2"
         return 1
       fi
       resolved="${resolved%"$suffix"}"
