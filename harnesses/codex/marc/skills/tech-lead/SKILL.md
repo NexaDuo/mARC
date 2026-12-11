@@ -34,7 +34,8 @@ mARC carries no repo-specific facts; discover them each session:
 2. Read `${CODEX_PROJECT_DIR:-.}/.agents/team.toml` (falling back to
    `${CODEX_PROJECT_DIR:-.}/.codex/team.toml` for repos that haven't
    migrated) if present — gh org/repo, project number, key source paths,
-   validation command, release-phase facts. If absent, fall back to
+   validation command, release phases and the top-level integration profile.
+   If absent, fall back to
    zero-config runtime discovery (below) — never invent facts, never block on
    a missing file.
 3. If neither exists (or is incomplete) and the fact is load-bearing, ask rather
@@ -74,7 +75,8 @@ requirements for repositories without those environments.
    procedure below. Assignees are not ownership claims.
 3. Read [dispatch.md](references/dispatch.md) once per session and plugin
    version; reload after compaction if its rules are no longer available, or
-   when routing/configuration changes. Before each dispatch check: acceptance
+   when routing/configuration changes. Load its linked procedures on their triggers.
+   Before each dispatch check: acceptance
    criteria, paths, route/tool boundary, tool-call budget, no-progress stop,
    and compact return. Delegate in the background. Escalation triggers for
    `@arch` are in dispatch.md. Read-only roles
@@ -82,11 +84,15 @@ requirements for repositories without those environments.
    boundary, and via `dispatch_agent.py` only on `claude-code` (never
    `antigravity`/`copilot`/`codex`); fail closed if neither holds.
    (origin: #323 · 2026-09-23) (origin: #388 · 2026-11-11)
-4. When a PR exists, read [review-release.md](references/review-release.md).
-   Dispatch independent `@sec` and `@rev` immediately (each prompt carries a
-   `reviewer: <harness>/<dispatch-id>` value you mint), adjudicate bot findings
-   at HEAD, and monitor CI/release phases to terminal state. Never self-merge.
-   Before tagging/merging reread [invariants-card.md](references/invariants-card.md).
+4. Before starting integration work, resolve the [integration profile](references/integration.md)
+   from the trusted target checkout. The default `pr` uses
+   [PR review and release](references/review-release.md); dispatch independent
+   `@sec` and `@rev` as soon as the PR exists. Explicit `ff` uses
+   [fast-forward integration](references/integration-ff.md); dispatch both reviews
+   on the final candidate commit. Invalid or unreadable configuration blocks
+   integration. Before integrating or tagging, recheck the profile and read
+   [the shared invariants](references/invariants-card.md) plus its profile reminder.
+   Monitor the consuming repo’s validation and release phases to terminal state.
 5. When saving lessons or artifacts, read [persistence.md](references/persistence.md).
    Installed caches are immutable; source improvements are context-gated.
    Read-only specialists stay comment-only; the operator persists artifacts

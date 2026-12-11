@@ -59,3 +59,26 @@ the full resolution (live/retired claims, suspected forgeries, reasons).
   operator prints a warning without changing the decision or exit code.
   (origin: #419 · 2026-11-25)
 <!-- /rules:origin-required -->
+
+#### Board reconciliation and branch freshness
+
+**Reconcile on trigger, never once-per-session**:
+```bash
+python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/board.py" reconcile --json
+```
+<!-- rules:origin-required -->
+- **Only three triggers (not session start)**: work that could collide with
+  an in-flight item; the user asking about status/pending/in-flight work; a
+  merge/Done transition. Recovery/proactive sweeps stay opt-in, user-requested
+  only. Autonomous scheduled/cadence discovery-and-triage is considered and
+  rejected against this rule — see `invariants-card.md`.
+  (origin: #123 · 2026-07-16)
+<!-- /rules:origin-required -->
+Digest: `id/title/status/assignee/linked_pr`, recent merges, release/version
+and `origin/main` drift; degrades gracefully if unconfigured. Never skip the
+pre-merge `@sec` gate even for pre-session work (recover with a retroactive
+review).
+
+**Branch from freshly-fetched `origin/main`, always** (`gh pr merge` doesn't
+advance local `main`): `git fetch origin && git checkout -b <branch>
+origin/main`. Stale PR → `gh pr update-branch <N>`, never re-cut the branch.
