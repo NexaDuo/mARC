@@ -25,6 +25,7 @@ import subprocess
 import time
 import sys
 import tempfile
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H = os.path.join(REPO, "harnesses")
@@ -149,6 +150,49 @@ def body_of(out):
     return mid, ptr
 
 
+def check_link_containment(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    outside_content = b'marc_fixture = "outside"\n'
+    for cfg in dict.fromkeys((".agents", cfgdir)):
+        for link_parent in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                # Similar prefixes ensure a plain startswith check is insufficient.
+                root = Path(tmp) / "repo with spaces"
+                external = root.with_name(f"{root.name}-other")
+                root.mkdir()
+                external.mkdir()
+                (external / "team.toml").write_bytes(outside_content)
+                relative = Path(cfg) / "team.toml"
+                link = root / (cfg if link_parent else relative)
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(external if link_parent else external / "team.toml",
+                                target_is_directory=link_parent)
+                out = run(argv, env, root)
+                check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
+                      and outside_content not in out and HEAD.encode() not in out,
+                      f"{tag} rejects external {'parent' if link_parent else 'file'} at {relative}")
+
+                link.unlink()
+                actual = root / "actual config"
+                actual.mkdir()
+                (actual / "team.toml").write_bytes(content)
+                target = actual if link_parent else actual / "team.toml"
+                link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=link_parent)
+                body, footer, trailing = run(argv, env, root).partition(FOOT.encode())
+                check(body == HEAD.encode() + content and footer == FOOT.encode()
+                      and (cfg == ".agents" or trailing.startswith(b"[mARC] DEPRECATED path:")),
+                      f"{tag} accepts contained {'parent' if link_parent else 'file'} at {relative}")
+
+        with tempfile.TemporaryDirectory() as ws:
+            relative = Path(cfg) / "team.toml"
+            path = Path(ws) / relative
+            path.parent.mkdir(parents=True)
+            path.symlink_to(path.name)  # Resolution failure must not print a dump.
+            out = run(argv, env, ws)
+            check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
+                  and HEAD.encode() not in out, f"{tag} fails closed on cyclic link at {relative}")
+
+
 def main():
     for name, env, cfgdir, argv in variants():
         CURRENT[0] = f"[{name}]"
@@ -182,6 +226,7 @@ def main():
                 return run(argv, env, ws)
 
         tag = f"[{name}]"
+        check_link_containment(argv, env, cfgdir, tag)
         # small: byte for byte, no pointer (also a file with no trailing newline)
         for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
                       b"", b"\n", b"\n\n", b"a\n\nb"):
