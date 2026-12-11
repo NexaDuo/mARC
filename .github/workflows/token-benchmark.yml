@@ -166,10 +166,11 @@ jobs:
       # task alone (the original, verbatim board.py task this badge always
       # represented pre-#275) — same semantics as before, now explicitly one
       # task among several rather than implicitly the only one.
-      # Issues #303 and #518: the badge compares the control task with the
-      # guard disabled in both arms. Arm C (toggle_baseline-control.jsonl) and
-      # arm A (baseline-control.jsonl) explicitly opt out of the new defaults.
-      # Arm B measures guard-only behavior separately.
+      # Issue #303 selected the guard-off arm as the shipped default at the
+      # time. With #518 the shipped default changes. Keep the badge on the
+      # historic guard-off setting to preserve release-to-release comparability.
+      # Arm C (toggle_baseline-control.jsonl) and arm A (baseline-control.jsonl)
+      # both explicitly opt out. The badge reflects that control configuration.
       # --path stays `post-control.jsonl` for the markdown trend chart only
       # (unrelated to the badge computation as of this fix).
       # Issue #296: also feed the "neutral" task's noise-floor pair.

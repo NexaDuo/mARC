@@ -103,13 +103,46 @@ def read_path(inputs):
     return inputs.get('file_path') or inputs.get('path') or inputs.get('AbsolutePath')
 
 
+def bounded_sample(tool, args):
+    # Recognize normal head/tail sampling. A minus for head means "all but"
+    # and a plus for tail means "from here onward". Follow mode and unfamiliar
+    # options stay subject to the conservative large-file probe.
+    count_prefix = '+' if tool == 'head' else '-'
+    options = iter(args)
+    for arg in options:
+        if arg == '--':
+            break
+        if arg in ('-n', '-c', '--lines', '--bytes'):
+            count = next(options, '')
+        elif arg.startswith(('--lines=', '--bytes=')):
+            count = arg.partition('=')[2]
+        elif arg.startswith(('-n', '-c')):
+            count = arg[2:]
+        elif re.fullmatch(r'-[0-9]+', arg):
+            count = arg[1:]
+        elif tool == 'tail' and re.fullmatch(r'\+[0-9]+', arg):
+            return False
+        elif arg.startswith('-') and arg not in ('-', '-q', '-v', '--quiet', '--silent', '--verbose'):
+            return False
+        else:
+            continue
+        if count.startswith(count_prefix):
+            count = count[1:]
+        if not re.fullmatch(r'[0-9]+[A-Za-z]*', count):
+            return False
+    return True
+
+
 def shell_read_paths(inputs):
     command = inputs.get('command') or inputs.get('CommandLine') or ''
-    for match in re.finditer(r'\b(?:cat|less|more|head|tail)\s+([^&;|><]+)', command):
+    for match in re.finditer(r'\b(cat|less|more|head|tail)[ \t]+([^&;|><\n]+)', command):
         try:
-            yield from (arg for arg in shlex.split(match[1]) if not arg.startswith('-'))
+            args = shlex.split(match[2])
         except ValueError:
-            pass
+            continue
+        if match[1] in ('head', 'tail') and bounded_sample(match[1], args):
+            continue
+        yield from (arg for arg in args if not arg.startswith('-'))
 
 
 def exceeds_limit(path, max_lines):
@@ -140,11 +173,7 @@ def read_candidates(tool, inputs):
     return ()
 
 
-def pre_tool_use(tool, paths, config):
-    if tool == 'Read' and config['bulk_reader'] and in_project(paths[0]):
-        # No allow override: the original Read must pass its own permission
-        # checks and complete before a PostToolUse hook can summarize it.
-        return
+def pre_tool_use(paths, config):
     max_lines = config['max_read_lines']
     if any(exceeds_limit(path, max_lines) for path in paths):
         print(json.dumps({'hookSpecificOutput': {
@@ -249,10 +278,16 @@ def main():
         return
 
     config = guard_config()
-    if not config['enabled'] or reviewer_session(payload):
+    if not config['enabled']:
+        return
+    if event == 'PreToolUse' and tool == 'Read' and config['bulk_reader'] and in_project(paths[0]):
+        # No allow override: the original Read must pass its own permission
+        # checks and complete before a PostToolUse hook can summarize it.
+        return
+    if reviewer_session(payload):
         return
     if event == 'PreToolUse':
-        pre_tool_use(tool, paths, config)
+        pre_tool_use(paths, config)
     elif config['bulk_reader']:
         post_tool_use(payload, inputs, config)
 

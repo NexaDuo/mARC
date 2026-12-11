@@ -175,6 +175,23 @@ class ReadGuardTest(unittest.TestCase):
                 self.assertEqual(self.run_hook(self.post(path)), {})
         self.assertFalse(self.calls.exists())
 
+    def test_bounded_shell_samples_are_exempt(self):
+        path = shlex.quote(str(self.path))
+        samples = ("head", "tail", "head -n 40", "tail -n 20", "head -14",
+                   "tail --lines=20", "head -c 500", "tail --bytes 500")
+        for sample in samples:
+            with self.subTest(sample=sample):
+                command = f"{sample} {path}"
+                self.assertEqual(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}), {})
+        guarded = (f"head -n -2 {path}", f"tail -n +1 {path}", f"tail +1 {path}", f"tail -f {path}",
+                   f"cat {path} | grep fixture", f"head -n 20 {path}\ncat {path}")
+        for command in guarded:
+            with self.subTest(command=command):
+                self.assert_deny(self.run_hook(
+                    {"tool_name": "Bash", "tool_input": {"command": command}},
+                ))
+        self.assertFalse(self.calls.exists())
+
     def test_preflight_probes_at_most_a_fixed_prefix(self):
         self.set_config("[token_guard]\nbulk_reader = false\n")
         self.path.write_text(("x" * (256 * 1024 + 8)) + "\n" + CONTENT, encoding="utf-8")
@@ -241,6 +258,15 @@ class ReadGuardTest(unittest.TestCase):
             with self.subTest(tool=tool, inputs=inputs):
                 self.assertEqual(self.run_hook({"tool_name": tool, "tool_input": inputs}), {})
         self.assertFalse(ps_calls.exists())
+
+    def test_default_direct_read_defers_to_harness_without_process_probe(self):
+        ps_calls = self.scratch / "ps.log"
+        self.write_executable("ps", f"#!/bin/sh\ntouch {shlex.quote(str(ps_calls))}\n")
+        self.assertEqual(self.run_hook(self.pre()), {})
+        self.assertFalse(ps_calls.exists())
+        self.assertFalse(self.calls.exists())
+        self.assertIn(SUMMARY, self.replacement(self.post())["content"])
+        self.assertTrue(ps_calls.exists())
 
     def test_worker_timeout_is_capped(self):
         self.set_config("[token_guard]\nbulk_reader_timeout = 99999\n")

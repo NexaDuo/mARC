@@ -114,8 +114,10 @@ enabled = false
 # was verified in Claude Code v2.1.322. Each qualifying read starts a separate
 # model request, including repeated reads, and may use quota or incur charges.
 # The worker receives only the returned text and has no tools or project hooks.
-# In-project shell reads use a byte-capped deny-only probe. External reads use
-# Claude Code's own policy.
+# In-project shell reads use a byte-capped deny-only probe. Ordinary bounded
+# head and tail samples are exempt. Shell pipelines are checked conservatively.
+# Use grep directly on the file for filtered reads. External reads use Claude
+# Code's own policy.
 # Targeted-read advice replaces an oversized result if it is partial, the
 # worker fails or its input would exceed 256 KiB. Claude Code may itself
 # reject files too large to read in one call; use a range for those.
