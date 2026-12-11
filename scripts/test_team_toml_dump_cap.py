@@ -110,9 +110,11 @@ SHIM = make_gawk_shim()
 CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
 
 
-def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
+def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30, path=None):
     env = dict(os.environ)
     env.pop("LC_ALL", None)
+    if path is not None:
+        env["PATH"] = str(path)
     if SHIM:
         env["PATH"] = SHIM + os.pathsep + env.get("PATH", "")
     if UTF8:
@@ -157,7 +159,7 @@ def check_link_containment(argv, env, cfgdir, tag):
         for link_parent in (False, True):
             with tempfile.TemporaryDirectory() as tmp:
                 # Similar prefixes ensure a plain startswith check is insufficient.
-                root = Path(tmp) / "repo with spaces"
+                root = Path(tmp) / "repo with spaces\n"
                 external = root.with_name(f"{root.name}-other")
                 root.mkdir()
                 external.mkdir()
@@ -191,6 +193,53 @@ def check_link_containment(argv, env, cfgdir, tag):
             out = run(argv, env, ws)
             check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
                   and HEAD.encode() not in out, f"{tag} fails closed on cyclic link at {relative}")
+
+
+def check_portability(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "workspace"
+        ws.mkdir()
+        bindir = Path(tmp) / "bin"
+        bindir.mkdir()
+        for tool in ("awk", "bash", "head", "sh"):
+            (bindir / tool).symlink_to(shutil.which(tool))
+        cfg = ws / ".agents/team.toml"
+        cfg.parent.mkdir()
+        cfg.write_bytes(content)
+        check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts ordinary config without realpath or Python 3")
+
+        target = ws / "linked.toml"
+        cfg.rename(target)
+        cfg.symlink_to(os.path.relpath(target, cfg.parent))
+        out = run(argv, env, ws, path=bindir)
+        check(b"requires realpath or Python 3" in out and HEAD.encode() not in out,
+              f"{tag} refuses leaf symlink without a resolver")
+        (bindir / "python3").symlink_to(sys.executable)
+        check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts internal leaf symlink using Python 3 fallback")
+        cfg.unlink()
+        outside = Path(tmp) / "outside.toml"
+        outside.write_bytes(content)
+        cfg.symlink_to(outside)
+        out = run(argv, env, ws, path=bindir)
+        check(out.startswith(b"[mARC] refusing to dump ") and HEAD.encode() not in out,
+              f"{tag} rejects external leaf symlink using Python 3 fallback")
+
+        if cfgdir != ".agents":
+            fallback = ws / cfgdir / "team.toml"
+            fallback.parent.mkdir(parents=True)
+            fallback.write_bytes(content)
+            out = run(argv, env, ws)
+            check(out.startswith(b"[mARC] refusing to dump .agents/team.toml:")
+                  and HEAD.encode() not in out and b"DEPRECATED" not in out,
+                  f"{tag} never reads a fallback after rejecting a primary symlink")
+            cfg.unlink()
+            body, footer, trailing = run(argv, env, ws).partition(FOOT.encode())
+            check(body == HEAD.encode() + content and footer == FOOT.encode()
+                  and trailing.startswith(b"[mARC] DEPRECATED path:"),
+                  f"{tag} reads ordinary fallback when primary is absent")
 
 
 def main():
@@ -227,6 +276,11 @@ def main():
 
         tag = f"[{name}]"
         check_link_containment(argv, env, cfgdir, tag)
+        check_portability(argv, env, cfgdir, tag)
+        if name in ("claude-code", "codex"):
+            sh_argv = ["sh", "-c", argv[-1]]
+            check_link_containment(sh_argv, env, cfgdir, f"{tag} POSIX shell")
+            check_portability(sh_argv, env, cfgdir, f"{tag} POSIX shell")
         # small: byte for byte, no pointer (also a file with no trailing newline)
         for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
                       b"", b"\n", b"\n\n", b"a\n\nb"):
