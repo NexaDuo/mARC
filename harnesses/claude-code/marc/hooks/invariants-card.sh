@@ -58,7 +58,10 @@ profile="$(python3 -I "$SCRIPT_DIR/../scripts/ff_gate.py" --profile \
   --root "$root" --legacy-dir "$legacy_dir" 2>/dev/null)" || profile=""
 case "$profile" in
   pr|ff) cat "${CARD%/*}/invariants-$profile.md" 2>/dev/null || exit 0 ;;
-  *) printf '\n[mARC] Integration profile unresolved. Verify the trusted target configuration before integration.\n' ;;
+  *)
+    printf '\n[mARC] Integration profile unresolved. Integration is blocked until the trusted target configuration resolves. PR prerequisites follow as a reminder.\n'
+    cat "${CARD%/*}/invariants-pr.md" 2>/dev/null || exit 0
+    ;;
 esac
 
 exit 0

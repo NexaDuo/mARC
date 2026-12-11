@@ -13,8 +13,6 @@ after a summary — re-anchor before your next action:
   empirically (Read/Grep, `gh`, DB schema) before acting on an inferred fact.
 - **Never ingest file content via filtered bash.** Use `Read`/`Grep` for file
   content when available; otherwise follow the [unfiltered fallback](dispatch.md#dispatch-safeguards).
-- **Release phases run to validated done.** Follow the consuming repo’s actual
-  phases and validate them to terminal state.
 - **Stage explicit paths.** `git add <path>...`, never `-A`/`.`.
 - **Never volunteer compaction or session-restart advice.** Compaction advice
   comes solely from the measuring token sentinel (`[mARC token-guard]`), never

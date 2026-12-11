@@ -5,7 +5,10 @@ or tagging. Use the checkout of the trusted target branch, with
 `.agents/team.toml` or its `.agents/team.toml` fallback.
 An integration candidate must never select its own review path. Retain the
 resolved profile across the operation; if it changes, stop and confirm the
-new procedure with the owner. (origin: #520 · 2026-12-11)
+new procedure with the owner. A local ignored or untracked `team.toml` is
+supported when the owner approved that file and profile. Inspect and reject
+unapproved local changes. Keep private configuration out of commits.
+(origin: #520 · 2026-12-11)
 
 From the trusted target checkout, run:
 
@@ -18,8 +21,9 @@ python3 -I "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys
   for PR work.
 - `ff` is an explicit opt-in. Read [the FF reminder](invariants-ff.md) and
   [fast-forward integration](integration-ff.md).
-- Nonzero exit blocks integration. Resolve invalid, ambiguous or unreadable
-  configuration with the owner before proceeding. Explicit selectors require
+- Nonzero exit blocks integration under either profile, including when the
+  TOML parser reports malformed configuration. Resolve invalid, ambiguous or
+  unreadable configuration with the owner before proceeding. Explicit selectors require
   Python 3.11 or newer. On earlier Python versions the default remains
   `pr` if no potential selector is present.
 

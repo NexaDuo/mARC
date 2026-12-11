@@ -6,3 +6,5 @@
   dispatch IDs. A rewrite requires fresh reviews. Integrate only the verified
   SHA using an authorized serial fast-forward, then validate the target.
   (origin: #520 · 2026-12-11)
+- **Release phases run to validated done.** Follow the consuming repo’s actual
+  phases and validate them to terminal state.

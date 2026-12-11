@@ -50,11 +50,14 @@ python3 -I "$(claude plugin list --json | python3 -I -c 'exec("import json, os, 
   --rev-evidence <rev-record> --expect-rev <rev-dispatch-id-with-harness>
 ```
 
-Only exit 0 prints a full candidate SHA. The verifier checks the selected
+Only exit 0 prints a full candidate SHA. The verifier requires the target
+checkout to be on a named branch with a clean tracked worktree and index.
+Verify any ignored or untracked `team.toml` is owner-approved before using it.
+The verifier checks the selected
 profile and pins both candidate and target. It matches both records to the
 candidate’s HEAD and requires the target HEAD to equal the full target SHA
 from the review handoff and be an ancestor of the candidate. It makes no changes to the repository. Immediately before
-integration confirm the target branch is still checked out, clean and at
+integration confirm the target branch is still checked out, tracked files are clean and HEAD is at
 the target SHA reviewed. Repeat the gate and compare the pinned candidate
 SHA if either checkout may have moved. If the target moved, stop, synchronize,
 validate and review the final candidate for the new target.

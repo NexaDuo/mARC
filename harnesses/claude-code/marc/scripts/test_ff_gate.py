@@ -77,6 +77,31 @@ class FastForwardGate(unittest.TestCase):
         self.assertEqual(git(self.target, "rev-parse", "HEAD"), target)
         self.assertEqual({role: path.read_bytes() for role, path in self.evidence.items()}, files)
 
+    def test_target_ignored_local_configuration_remains_supported(self):
+        exclude = self.target / ".git/info/exclude"
+        exclude.write_text("/.agents/team.toml\n", encoding="utf-8")
+        self.assertEqual(git(self.target, "check-ignore", ".agents/team.toml"), ".agents/team.toml")
+        self.assertEqual(self.run_gate().stdout, self.commit + "\n")
+
+    def test_detached_target_is_rejected_even_at_reviewed_sha(self):
+        git(self.target, "checkout", "--detach", self.reviewed_target)
+        result = self.run_gate()
+        self.assertBlocked(result)
+        self.assertIn("target checkout must be on a named branch", result.stderr)
+
+    def test_target_tracked_and_staged_changes_are_rejected(self):
+        git(self.target, "add", ".agents/team.toml")
+        self.assertBlocked(self.run_gate())
+        git(self.target, "commit", "-m", "Track team configuration")
+        git(self.candidate, "rebase", "main")
+        self.reviewed_target = git(self.target, "rev-parse", "HEAD")
+        self.write_evidence()
+        self.assertEqual(self.run_gate().stdout, self.commit + "\n")
+        self.config.write_text('integration = "ff" # local changed profile file\n', encoding="utf-8")
+        result = self.run_gate()
+        self.assertBlocked(result)
+        self.assertIn("target checkout has tracked changes", result.stderr)
+
     def test_incomplete_evidence_fails_closed(self):
         self.evidence["rev"].unlink()
         self.assertBlocked(self.run_gate())
@@ -199,6 +224,11 @@ class FastForwardGate(unittest.TestCase):
     def test_older_python_default_profile_and_unresolved_opt_in(self):
         with patch.dict(sys.modules, {"tomllib": None}):
             self.config.write_text('# integration = "ff"\n[validation]\nvalidation_command = "test"\n')
+            self.assertEqual(ff_gate.integration_profile(self.target, ".claude"), "pr")
+            self.config.write_text(
+                '[paths]\napp_paths = [\n    "src\\\\gen",\n    "integration"\n]\n',
+                encoding="utf-8",
+            )
             self.assertEqual(ff_gate.integration_profile(self.target, ".claude"), "pr")
             for text in ('integration = "ff"', r'"\u0069ntegration" = "ff"', "[integration]"):
                 self.config.write_text(text, encoding="utf-8")

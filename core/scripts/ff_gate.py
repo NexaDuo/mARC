@@ -22,8 +22,9 @@ EVIDENCE_LIMIT = 1024
 # On older Python, recognize a possible selector without attempting to parse
 # TOML or allowing an opt-in. Match simple/quoted keys and escaped basic keys
 # which could spell "integration"; require tomllib when any is present.
+POSSIBLE_KEY = r"""(?:integration(?![\w-])|["']integration["']|"[^"\\\r\n]*\\[^\r\n](?:[^"\\\r\n]|\\[^\r\n])*")"""
 PROFILE_KEY = re.compile(
-    r"""^[ \t]*(?:\[\[?[ \t]*)?(?:integration(?![\w-])|["']integration["']|"[^"\\\r\n]*\\)""",
+    rf"^[ \t]*(?:{POSSIBLE_KEY}[ \t]*(?=[.=])|\[\[?[ \t]*{POSSIBLE_KEY}[ \t]*(?=[.\]]))",
     re.MULTILINE | re.ASCII,
 )
 GIT_REDIRECTS = {
@@ -115,6 +116,21 @@ def head(checkout: Path) -> str:
     return commit
 
 
+def checked_target_branch(checkout: Path) -> str:
+    try:
+        branch = git(checkout, "symbolic-ref", "--quiet", "HEAD")
+    except GateError as exc:
+        raise GateError("the target checkout must be on a named branch") from exc
+    if not branch.startswith("refs/heads/"):
+        raise GateError("the target checkout must be on a named branch")
+    # Do not invoke a configured filesystem-monitor command during the status
+    # check. Untracked or ignored owner-managed local settings are allowed.
+    if git(checkout, "-c", "core.fsmonitor=false", "status",
+           "--porcelain", "--untracked-files=no", "--ignore-submodules=none"):
+        raise GateError("the target checkout has tracked changes")
+    return branch
+
+
 def check_record(role: str, path: Path, reviewer: str, commit: str) -> None:
     record = read_regular(path, EVIDENCE_LIMIT)
     # Three complete ASCII lines or the same without the final LF. An exact
@@ -167,6 +183,7 @@ def main() -> int:
         if Path(git(target, *common_dir)).resolve() != Path(git(candidate, *common_dir)).resolve():
             raise GateError("the candidate and target must be worktrees of the same repository")
 
+        target_branch = checked_target_branch(target)
         target_commit = head(target)
         if target_commit != args.expect_target:
             raise GateError("target HEAD does not match the full target SHA in the review handoff")
@@ -174,8 +191,11 @@ def main() -> int:
         git(target, "merge-base", "--is-ancestor", target_commit, commit)
         check_record("sec", args.sec_evidence, args.expect_sec, commit)
         check_record("rev", args.rev_evidence, args.expect_rev, commit)
-        if head(candidate) != commit or head(target) != target_commit:
+        if (checked_target_branch(target) != target_branch
+                or head(candidate) != commit or head(target) != target_commit):
             raise GateError("the candidate or target moved during verification")
+        if integration_profile(target, args.legacy_dir) != profile:
+            raise GateError("the target integration profile changed during verification")
         print(commit)
         return 0
     except (GateError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
