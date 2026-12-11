@@ -40,7 +40,7 @@ safe_dump() (
         fi ;;
     esac
   fi
-  printf '[mARC] refusing to dump %s: path does not resolve to a regular file inside the project\n' "$2"
+  printf '[mARC] refusing to dump %s: path does not resolve to a regular file inside the project. Place team.toml inside the project to load it.\n' "$2"
   return 1
 )
 project="${AGY_PROJECT_DIR:-$PWD}"
