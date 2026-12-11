@@ -251,6 +251,11 @@ read-only analysis, validation) and put any rerouting proposal next to the capac
 recommendation.
 
 <!-- rules:origin-required -->
+Size the model tier for routine work and exploratory read-only audits within
+the configured harnesses and approved budget. Check the
+[delegated authority rules](operating-contract.md#delegated-authority) before
+changing a route. (origin: #519 · 2026-12-11)
+
 Include a capacity recommendation (add or pause a team) from the compared metrics;
 the user decides, and ownership changes follow the concurrency protocol.
 (origin: #415 · 2026-11-24)
