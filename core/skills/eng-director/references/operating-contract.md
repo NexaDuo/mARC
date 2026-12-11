@@ -73,10 +73,15 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 
 <!-- rules:origin-required -->
 Under **Routine delegated** authority, select or downgrade the model tier for
-routine or mechanical work and exploratory read-only audits. An exploratory
-audit can use another configured harness with headroom when existing routes and
-read-only tool restrictions allow it. Stay within the approved budget and
-existing mandate. Changes to formal `@sec` routing, overrides of owner-pinned
+routine or mechanical work and exploratory read-only audits within the approved
+budget and existing mandate. An exploratory audit can use a configured harness
+with headroom if the existing route for its role and the read-only tool
+restrictions allow that dispatch. For rerouting due to quota imbalance, follow
+the [capacity review procedure](#shared-resources-and-operator-feedback) for the
+proposal and record the readings, proposal and decision. Apply the prescribed
+routing, model and evidence requirements to formal security and correctness
+reviews. Exploratory results cannot satisfy those gates or a Reviewed delegated
+review requirement. Changes to formal `@sec` routing, overrides of owner-pinned
 routes, changes to provider plans, billing or credentials, and enabling
 unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11)
 <!-- /rules:origin-required -->
