@@ -514,6 +514,15 @@ def test_dry_run_and_execution() -> None:
     check("Subagent completed" in res["stdout"], "execution captured stdout")
     check(mock_runner.call_count == 1, "runner_fn was called once")
 
+    check("env" not in mock_runner.call_args.kwargs, "normal writer does not receive reviewer env")
+    for role in ("security", "rev"):
+        reviewer_runner = MagicMock(return_value=proc_mock)
+        res = dispatch(role, "Inspect the diff", harness="claude-code",
+                       env=env, which_fn=always_which, runner_fn=reviewer_runner)
+        child_env = reviewer_runner.call_args.kwargs.get("env", {})
+        check(res["success"] and child_env.get("MARC_REVIEWER") == "1",
+              f"Claude reviewer {role} bypass marker reaches the child")
+
 
 def test_timeout_handling() -> None:
     print("\n--- Test: Timeout handling ---")
@@ -2600,13 +2609,17 @@ def test_json_output_508() -> None:
         bin_dir = tmp_p / "bin"
         _make_stub_bin(bin_dir, [])
         stub = bin_dir / "claude"
-        stub.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({claude_ok!r})\n", encoding="utf-8")
+        stub.write_text(
+            f"#!{sys.executable}\nimport os, sys\n"
+            "assert os.environ.get('MARC_REVIEWER') == '1'\n"
+            f"sys.stdout.write({claude_ok!r})\n", encoding="utf-8",
+        )
         stub.chmod(0o755)
         repo = tmp_p / "repo"
         repo.mkdir()
         env = _job_env(bin_dir)
         subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
-        r = _cli(["start", "--role", "dev", "--harness", "claude-code", "--prompt", "hello"], repo, env)
+        r = _cli(["start", "--role", "sec", "--harness", "claude-code", "--prompt", "hello"], repo, env)
         out = _lines(r.stdout)
         if not out:
             check(False, f"start for #508 detached check failed: {r.stderr!r}")
@@ -2617,7 +2630,7 @@ def test_json_output_508() -> None:
             check(data.get("success") is True and data.get("stdout") == claude_ok
                   and data.get("harness_session_id") == "sess-1" and data.get("result") == "done"
                   and data.get("usage", {}).get("input_tokens") == 10,
-                  f"detached result.json carries the #508 fields (wait rc={w.returncode}, {data.get('error')!r})")
+                  f"detached Claude reviewer receives its marker and result.json carries the #508 fields (wait rc={w.returncode}, {data.get('error')!r})")
         finally:
             _kill_group(out[0]["pid"])
 

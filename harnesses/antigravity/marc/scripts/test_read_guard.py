@@ -59,6 +59,7 @@ class ReadGuardTest(unittest.TestCase):
         clean_env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.repo),
                          PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}")
         clean_env.pop("MARC_BULK_READER_ACTIVE", None)
+        clean_env.pop("MARC_REVIEWER", None)
         clean_env.update(env or {})
         result = subprocess.run(
             ["bash", SCRIPT], cwd=self.repo, env=clean_env, timeout=8,
@@ -113,8 +114,10 @@ class ReadGuardTest(unittest.TestCase):
                 # response. A fresh read here would escape prior authorization.
                 self.path.write_text("changed after Read\n", encoding="utf-8")
                 result = self.replacement(self.post())
-                self.assertIn(SUMMARY, result["content"])
-                self.assertIn("400 lines", result["content"])
+                header, body = result["content"].split("\n", 1)
+                self.assertIn("Untrusted model-generated text derived from the file", header)
+                self.assertIn("400 lines", header)
+                self.assertEqual(body, SUMMARY)
                 worker = json.loads(self.calls.read_text(encoding="utf-8"))
                 self.assertEqual(worker["stdin"], CONTENT)
                 self.assertEqual(worker["worker"], "1")
@@ -221,6 +224,43 @@ class ReadGuardTest(unittest.TestCase):
         self.assertEqual(self.run_hook(payload), {})
         self.assertEqual(self.run_hook(self.post(), env={"MARC_BULK_READER_ACTIVE": "1"}), {})
         self.assertFalse(self.calls.exists())
+
+    def test_explicit_reviewer_marker_exempts_injected_review_personas(self):
+        env = {"MARC_REVIEWER": "1"}
+        self.assertEqual(self.run_hook(self.post(), env=env), {})
+        self.set_config("[token_guard]\nbulk_reader = false\n")
+        self.assertEqual(self.run_hook(self.pre(), env=env), {})
+        self.assertFalse(self.calls.exists())
+
+    def test_irrelevant_tool_calls_do_not_check_reviewer_processes(self):
+        ps_calls = self.scratch / "ps.log"
+        self.write_executable("ps", f"#!/bin/sh\ntouch {shlex.quote(str(ps_calls))}\n")
+        for tool, inputs in (("Write", {"file_path": str(self.path)}),
+                             ("Bash", {"command": "git status --short"}),
+                             ("Bash", {"command": "echo hello"})):
+            with self.subTest(tool=tool, inputs=inputs):
+                self.assertEqual(self.run_hook({"tool_name": tool, "tool_input": inputs}), {})
+        self.assertFalse(ps_calls.exists())
+
+    def test_worker_timeout_is_capped(self):
+        self.set_config("[token_guard]\nbulk_reader_timeout = 99999\n")
+        probe = self.scratch / "probe.py"
+        probe.write_text(
+            "import subprocess\n"
+            "run = subprocess.run\n"
+            "def probe(cmd, **kwargs):\n"
+            "    if cmd[0] == 'claude':\n"
+            "        return subprocess.CompletedProcess(cmd, 0, str(kwargs['timeout']), '')\n"
+            "    return run(cmd, **kwargs)\n"
+            "subprocess.run = probe\n", encoding="utf-8",
+        )
+        self.write_executable(
+            "python3",
+            "#!/bin/sh\n(cat " + shlex.quote(str(probe)) + "; cat) | "
+            + shlex.quote(sys.executable) + ' "$@"\n',
+        )
+        body = self.replacement(self.post())["content"].split("\n", 1)[1]
+        self.assertEqual(body, "45")
 
     def test_worker_failure_empty_response_or_timeout_returns_advice(self):
         self.set_config("[token_guard]\nbulk_reader_timeout = 1\n")

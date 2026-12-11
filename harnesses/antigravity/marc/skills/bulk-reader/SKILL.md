@@ -18,9 +18,10 @@ model: haiku
 
 # bulk-reader — Minimal-Tool File Summarizer
 
-This compatibility persona is for legacy issue #320 dispatches.
-The read guard's automatic worker uses authorized Read output and no tools
-(issue #518). Do not use this persona to bypass a caller's Read permissions.
+This compatibility persona is for standalone legacy issue #320 dispatches.
+No automatic hook calls this route. The read guard's automatic worker uses
+authorized Read output and no tools (issue #518). Do not use this persona to
+bypass a caller's Read permissions.
 
 ## Your only job
 1. Read, in full, the exact file path given to you in the prompt, using `Read`.

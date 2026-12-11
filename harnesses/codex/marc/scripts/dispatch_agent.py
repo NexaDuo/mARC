@@ -2016,6 +2016,9 @@ def execute_prepared(
     if (codex_writer and runner_fn is subprocess.run
             and hasattr(os, "killpg") and hasattr(signal, "SIGHUP")):
         runner_fn = _run_sync_in_group
+    launch_kwargs = {}
+    if result.get("harness") == "claude-code" and CANONICAL_ROLES.get(result.get("role")) in ("sec", "rev"):
+        launch_kwargs["env"] = dict(os.environ, MARC_REVIEWER="1")
     start_time = time.time()
     try:
         proc = runner_fn(
@@ -2023,6 +2026,7 @@ def execute_prepared(
             capture_output=True,
             text=True,
             timeout=timeout,
+            **launch_kwargs,
         )
         duration = time.time() - start_time
         result.update({
@@ -2336,12 +2340,13 @@ def _set_pdeathsig() -> None:
 
 
 def _run_in_own_group(cmd: List[str], capture_output: bool = True, text: bool = True,
-                      timeout: Optional[float] = None) -> "subprocess.CompletedProcess[str]":
+                      timeout: Optional[float] = None,
+                      env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
     """subprocess.run()-compatible runner that puts the harness in its own process group."""
     global _HARNESS_PGID
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True,
+        text=True, start_new_session=True, env=env,
         preexec_fn=_set_pdeathsig if _PRCTL is not None else None,
     )
     _HARNESS_PGID = proc.pid

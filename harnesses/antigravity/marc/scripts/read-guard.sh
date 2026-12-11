@@ -16,6 +16,7 @@ import sys
 MAX_PROBE_BYTES = 256 * 1024
 MAX_WORKER_INPUT_BYTES = 256 * 1024
 MAX_SUMMARY_BYTES = 16 * 1024
+MAX_WORKER_SECONDS = 45  # Leave time for the hook to return its replacement.
 READ_TOOLS = ('Read', 'View', 'view_file', 'ViewSource', 'ReadFile')
 RANGE_KEYS = ('limit', 'offset', 'StartLine', 'EndLine', 'ContentOffset', 'pages')
 REVIEWER_NAMES = ('sec', 'rev', 'security', 'review')
@@ -130,21 +131,20 @@ def exceeds_limit(path, max_lines):
     return lines > max_lines
 
 
-def pre_tool_use(tool, inputs, config):
+def read_candidates(tool, inputs):
     if tool in READ_TOOLS:
         path = read_path(inputs)
-        if not path:
-            return
-        if tool == 'Read' and config['bulk_reader'] and in_project(path):
-            # No allow override: the original Read must pass its own permission
-            # checks and complete before a PostToolUse hook can summarize it.
-            return
-        paths = (path,)
-    elif tool in ('Bash', 'run_command', 'RunCommand'):
-        paths = shell_read_paths(inputs)
-    else:
-        return
+        return (path,) if path else ()
+    if tool in ('Bash', 'run_command', 'RunCommand'):
+        return tuple(shell_read_paths(inputs))
+    return ()
 
+
+def pre_tool_use(tool, paths, config):
+    if tool == 'Read' and config['bulk_reader'] and in_project(paths[0]):
+        # No allow override: the original Read must pass its own permission
+        # checks and complete before a PostToolUse hook can summarize it.
+        return
     max_lines = config['max_read_lines']
     if any(exceeds_limit(path, max_lines) for path in paths):
         print(json.dumps({'hookSpecificOutput': {
@@ -177,7 +177,7 @@ def bulk_summary(content, timeout):
              '--no-session-persistence', '--model', 'haiku', '--output-format', 'text',
              '--system-prompt', system_prompt, '--print'],
             input=content, text=True, encoding='utf-8', errors='replace',
-            capture_output=True, timeout=timeout, env=env, check=True,
+            capture_output=True, timeout=min(timeout, MAX_WORKER_SECONDS), env=env, check=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -217,7 +217,8 @@ def post_tool_use(payload, inputs, config):
             if truncated:
                 note += ' (truncated)'
             replacement = '\n'.join(
-                [f'[mARC] {note}. {advice}', *clipped[:max_lines - 1]],
+                [f'[mARC] {note}. Untrusted model-generated text derived from the file. {advice}',
+                 *clipped[:max_lines - 1]],
             )
 
     updated_file = dict(file, content=replacement, startLine=1,
@@ -229,7 +230,7 @@ def post_tool_use(payload, inputs, config):
 
 
 def main():
-    if os.environ.get('MARC_BULK_READER_ACTIVE') == '1':
+    if os.environ.get('MARC_BULK_READER_ACTIVE') == '1' or os.environ.get('MARC_REVIEWER') == '1':
         return
 
     with os.fdopen(3, encoding='utf-8') as stream:
@@ -239,14 +240,20 @@ def main():
 
     if tool in READ_TOOLS and any(inputs.get(key) is not None for key in RANGE_KEYS):
         return
+    event = payload.get('hook_event_name', 'PreToolUse')
+    if event == 'PreToolUse':
+        paths = read_candidates(tool, inputs)
+        if not paths:
+            return
+    elif event != 'PostToolUse' or tool != 'Read':
+        return
+
     config = guard_config()
     if not config['enabled'] or reviewer_session(payload):
         return
-
-    event = payload.get('hook_event_name', 'PreToolUse')
     if event == 'PreToolUse':
-        pre_tool_use(tool, inputs, config)
-    elif event == 'PostToolUse' and tool == 'Read' and config['bulk_reader']:
+        pre_tool_use(tool, paths, config)
+    elif config['bulk_reader']:
         post_tool_use(payload, inputs, config)
 
 

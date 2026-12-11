@@ -302,6 +302,7 @@ class TestReviewer(Base):
         self.assertIn("--strict-mcp-config", cmd)
         self.assertNotIn("--dangerously-skip-permissions", cmd)
         self.assertEqual(kw["cwd"], t.review_dir)
+        self.assertEqual(kw["env"]["MARC_REVIEWER"], "1")
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(t.review_input))
         self.assertIn("abc123", kw["stdin"].read_text())  # prompt on stdin, not in argv
         self.assertNotIn("abc123", " ".join(cmd))
