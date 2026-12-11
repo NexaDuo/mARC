@@ -74,7 +74,8 @@ requirements for repositories without those environments.
    procedure below. Assignees are not ownership claims.
 3. Read [dispatch.md](references/dispatch.md) once per session and plugin
    version; reload after compaction if its rules are no longer available, or
-   when routing/configuration changes. Before each dispatch check: acceptance
+   when routing/configuration changes. Load its linked procedures on their triggers.
+   Before each dispatch check: acceptance
    criteria, paths, route/tool boundary, tool-call budget, no-progress stop,
    and compact return. Delegate in the background. Escalation triggers for
    `@arch` are in dispatch.md. Read-only roles

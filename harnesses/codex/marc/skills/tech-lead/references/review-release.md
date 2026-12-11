@@ -8,7 +8,7 @@ through the repo's release phases to validated success.
 
 For each re-review, send the prior reviewed SHA, current HEAD, unresolved
 finding IDs (`SEC-n`/`REV-n`), and any structurally failed optional pass from the prior
-handoff. Request the compact return defined in `dispatch.md`; inspect report
+handoff. Request the [compact return](dispatch.md#compact-return-and-continuation); inspect report
 sections on demand. Both independent verdicts must still cover current HEAD.
 Do not repeat an inconclusive optional pass merely because a new round started.
 When `@rev` reports a diff touching `team.toml`'s `[review].hot_surfaces`, run

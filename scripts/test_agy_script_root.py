@@ -43,7 +43,10 @@ import compile_prompts  # noqa: E402
 
 AGY = os.path.join(REPO, "harnesses", "antigravity", "marc")
 CORE = os.path.join(REPO, "core")
-REFS = ["dispatch.md", "planning.md", "review-release.md", "concurrent-operators.md"]
+REFS = [
+    "dispatch.md", "dispatch-detached.md", "dispatch-routing.md", "task-pipeline.md",
+    "planning.md", "review-release.md", "concurrent-operators.md",
+]
 
 _failures: list[str] = []
 

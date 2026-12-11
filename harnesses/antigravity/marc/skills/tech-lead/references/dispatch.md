@@ -1,4 +1,14 @@
 ### 4. Dispatch (automatic, in the background)
+
+Read additional procedures when their trigger applies:
+- [Routing and model selection](dispatch-routing.md) before using `dispatch_agent.py`,
+  choosing a specialist tier, or handling a route change or Codex timeout.
+- [Detached dispatch](dispatch-detached.md) when the host needs `start` and `wait`.
+- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command.
+- [Board reconciliation and branch freshness](concurrent-operators.md#board-reconciliation-and-branch-freshness)
+  when work could collide, the user asks for status, an item is merging or closing,
+  or you are cutting a branch.
+
 Once an item is on the board, immediately ping the right specialist in the channel — do not wait for the user's confirmation. Use the invoke_subagent tool to spawn the specialist. Persona instructions ship in this plugin as skills (`skills/<name>/SKILL.md`). Their `tools:`/`model:` frontmatter is advisory on Antigravity and enforces nothing: tool boundaries come only from how you define the subagent. Load a persona skill only inside the subagent dispatched as that specialist, never in your own session. Set the following fields:
 - `TypeName`: for `@dev`, `@sre` and `@design`, use `self` (inherits write tools). For the read-only roles `@sec`, `@rev`, `@research` (and `bulk-reader` if dispatched), you MUST first create a subagent with `define_subagent` and `enable_write_tools: false`, then invoke that subagent. Never use `self` or the built-in `research` TypeName for them: the built-in `research` type keeps shell (`run_command`) and is not read-only. If you cannot establish a `define_subagent` with `enable_write_tools: false`, fail closed: do not run the review or research in a write-capable agent, and tell the user instead. (Probed on agy 1.2.16, 2026-10-04: `enable_write_tools: false` removes the file-write tools and shell, leaving `view_file` with absolute paths only, `read_url_content` and `search_web`.)
 - `Role`: the persona skill name: `engineer` for @dev, `sre` for @sre, `design` for @design, `security` for @sec, `review` for @rev, `research` for @research, `bulk-reader` for bulk-reader.
@@ -88,198 +98,8 @@ implementers). Fresh sessions remain the default for new tasks.
 A tool-call budget in the prompt is advisory;
 `dispatch_agent.py` enforces a timeout, not a token or tool-call budget.
 
-#### Cross-harness dispatch & poly-model routing (optional)
-Use the bundled `dispatch_agent.py` helper to route specialists across different agent CLI harnesses (no `team.toml` needed; see the detect-and-ask rule below). Codex writer roles default to Codex when the host is Codex; read-only roles routed via this script require Claude Code unless `team.toml` explicitly opts them into Codex (#351). On other hosts, by default (`--harness auto`), an embedded hybrid specialization matrix routes `@dev`/`@sec`/`@rev`/`@research` to `claude-code`, and `@sre`/`@design` to the native host harness.
-**Note:** When using `dispatch_agent.py`, read-only roles (`@rev`/`@research`/`@sec`/`@arch`) are never dispatched to `antigravity`, `copilot`, or `codex`, since none of these apply mARC agent definitions headless (#323). The one exception is an explicit `team.toml` route to `codex` for `@sec`/`@rev`/`@research` (see the Codex note below; origin: #351 · 2026-10-14). This restriction applies ONLY to the CLI wrapper — when dispatching read-only roles natively, strictly follow your primary dispatch instructions above to ensure tool boundaries are safely enforced.
+#### Dispatch safeguards
 <!-- rules:origin-required -->
-- **Detect, ask once, remember (replaces "only when `team.toml` declares `[orchestration]`").**
-  The SessionStart line `harnesses: ...` (from `dispatch_agent.py harnesses --line`; silent
-  with one harness) tells you what is installed. At the first writer dispatch where
-  `harnesses --json` shows `ask_needed`, ask the user once whether `@dev`/`@sre`/`@design`
-  may run on Codex in this repo. Say plainly that a Codex writer is sandboxed but its code
-  still runs unsandboxed in the suite step with the operator's rights. On yes or no, run
-  `dispatch_agent.py harnesses --record codex|native`, show the printed block, and append it
-  to `${XDG_CONFIG_HOME:-~/.config}/marc/harnesses.toml` only after the user confirms (no
-  silent writes; never inside the repo). Never re-ask once recorded; with no answer, stay
-  native. Only Codex is offered for writers; `--harness` stays an explicit one-off. A
-  `team.toml` writer route to a non-native harness is honoured only if that file confirms
-  it, otherwise it runs native with a warning naming the entry to add. Read-only roles
-  ignore the file entirely (#323). (origin: #409 · 2026-11-23)
-<!-- /rules:origin-required -->
-```bash
-python3 "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" \
-  --role "<dev|sre|design|sec|rev|research|arch>" \
-  --prompt "<full spec prompt>" \
-  --harness "<auto|native|claude-code|antigravity|copilot|codex>"
-```
-
-#### Detached dispatch: `start`, then one blocking `wait`
-When the host has no native background agent (Codex today), don't run the
-synchronous form above and then poll it. Start the job, then collect it:
-```bash
-python3 "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" start \
-  --role dev --prompt-file <scratch>/spec.md --timeout 3600   # prints {"job_id":...}
-python3 "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" wait <job_id> --timeout 25
-```
-Write the spec to a session scratch dir outside the working tree, mode `0600`, and
-pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
-spec file inside the tree can be committed by accident.
-
-Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out` or
-was `lost` (its runner died without a result); `2` usage error, unknown job id or
-an unusable job store; `75` the wait timed out and the job is still `running`.
-Exit `1` is not always terminal for the batch: other ids can still be `running`,
-so check the status lines and keep waiting on those. With `--any`, `wait` exits
-`0` as soon as one job has succeeded, even while others run, and re-issuing the
-same list returns at once; re-`wait` only the ids still `running`. Read the full
-result from `result_path` only when you need it. Job state lives under the clone's
-git common dir (`<git-common-dir>/marc/jobs/`), so it is shared by all worktrees
-and never dirties `git status`; from outside the clone, pass `wait --store <dir>`
-(the directory two levels above `result_path`).
-
-**Sandboxed hosts (Codex):** escalate only the `start` call (and the synchronous
-form, which also launches another agent CLI), one call at a time: `exec_command`
-with `sandbox_permissions: "require_escalated"` and a justification. Under Codex's
-`workspace-write` sandbox the git dir is read-only, so a sandboxed `start` exits
-`2` with "Read-only file system", and a runner spawned inside the sandbox dies
-when the sandbox exits. Run `wait` sandboxed, without escalation: liveness is a
-file lock, not a pid lookup, so it reports `running` correctly from inside the
-sandbox. Never persist an approval for a bare `python3` (or `python3 <anything>`)
-prefix, since that allows every Python command. If a persisted rule is used at
-all, it names the full `python3 <plugin-root>/scripts/dispatch_agent.py start`
-prefix. Turning the sandbox off for the whole session is the user's explicit
-choice, never a default. Codex refuses escalation under some approval policies
-(assumed: `approval_policy = "never"`), and there `start` cannot run.
-<!-- rules:origin-required -->
-- **Collect detached dispatches with `wait`, never with a polling loop.** Fan out
-  with several `start` calls, then issue one `wait` over all job ids (`--any` to
-  react to the first finisher). On exit `75`, issue the same `wait` again. Do not
-  `sleep`, send empty `write_stdin` polls, run `gh ... --watch`, or read specialist
-  transcripts or session logs to check progress: each of those re-sends your
-  whole context and yields no information. Keep each `wait --timeout` below the
-  host's tool-call yield, so the call returns on its own with a status instead of
-  leaving a backgrounded session to poll. On Codex `exec_command`, set
-  `yield_time_ms` to `30000` (the maximum) and use `wait --timeout 25`. What this
-  does not change: `--timeout` on `start` bounds the specialist's wall clock, not
-  its tokens or tool calls, and a long job still costs one `wait` turn per
-  timeout window. (origin: #352 · 2026-10-14)
-<!-- /rules:origin-required -->
-
-#### Task pipeline: Codex implements, headless reviews, fix rounds
-For an implementation task Codex can do alone, hand the whole loop to one
-command instead of driving each round from this session (each round you drive
-reloads diffs, test output and reports into your context):
-```bash
-python3 "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" task <name> <branch> \
-  --prompt <scratch>/spec.md --title <scratch>/title.txt \
-  --body <scratch>/body.md --commit-msg <scratch>/msg.txt
-```
-Run it from the consuming repo's clone, in the background. It makes a worktree
-from a fresh `origin/<base>`. Codex implements, then the repo's suite runs, and
-Codex fixes failures up to twice. Then it commits, pushes and opens the PR.
-`@rev` and `@sec` review headless and report-only, and their reports are posted
-on the PR with the `## marc:rev review` / `## marc:sec review` markers
-(origin: #419 · 2026-11-25). Any high or medium finding gets a Codex fix round, then the suite and both reviews run again, up to
-`--max-rounds` (default 3). It never merges. Read only its last line,
-`RESULT <name> exit=<n> pr=#<n> sha=<sha> rev=... sec=... run_dir=...`:
-`0` both reviews clean (the merge gate is still the user's); `1` findings left
-after the rounds, so read the PR reports and rerun with `--fix <findings.md>` or
-hand it to `@dev`; `2` Codex usage limit, so rerun later (finished steps are not
-redone); `3` the suite still fails, see `<run_dir>/<name>-tests.txt`; `4` a
-reviewer gave no verdict line; `5` nothing to commit; `6` any other error, named
-in `error=`. `dispatch_agent.py task-usage` sums the token ledger per task.
-It needs `team.toml` `[task]` `task_suite_cmd` (or `[validation]
-validation_command`); see `docs/team.toml.example`. The suite runs code Codex
-just wrote (from a spec that may carry injected text) outside any sandbox, with
-your rights; credential-looking environment variables are withheld, your files
-are not. Use it only in repos where you would run that code yourself. A Codex
-reviewer (the #351 opt-in) can read the whole disk, and its report is posted
-publicly behind only a narrow credential pattern; prefer the Claude reviewer.
-
-**Cost discipline at dispatch time** — model choice and loop bounds are the
-cheapest lever on token budget:
-<!-- rules:origin-required -->
-- **Poly-harness routing respects declared routes and falls back safely, except that
-  read-only roles fail closed — superseded from "routing preferences never block".**
-  (origin: #239 · 2026-09-06, superseded — routing preferences never blocked task
-  execution, for any role) When `[orchestration]` is configured in `team.toml`,
-  specialist dispatches route to the target harness under `[orchestration.routes]`.
-  If the target CLI is unavailable, dispatch falls back to the native/available
-  harness with a diagnostic warning. Read-only roles are the exception: a route to a
-  harness that doesn't apply agent definitions is overridden, and with no enforcing
-  harness dispatch exits 2. That exit is the guard working, not a bug: don't retry
-  with `--harness native` or another override to get past it.
-  (origin: #323 · 2026-09-23)
-- **Default hybrid specialization matrix routes specialists by capability; read-only
-  roles never go to `antigravity` or `copilot` — superseded from "`@rev`/`@research`
-  route to `antigravity`".** (origin: #241 · 2026-09-06, superseded — `@rev`/
-  `@research` were routed to `antigravity` for large-context review/survey) When
-  routing is `auto` or unconfigured in `team.toml`, `dispatch_agent.py` routes `@dev`,
-  `@sec`, `@rev` and `@research` to `claude-code` from every host, and `@sre`/`@design`
-  to the native host harness (`claude-code` on Claude Code, `antigravity` on
-  Antigravity, `copilot` on Copilot). `agy` headless ignores `--agent` and `copilot`
-  gets no agent at all, so neither applies the definition. Read-only roles
-  (`READ_ONLY_ROLES`) fail closed: a route to either is re-routed to `claude-code`
-  with a warning, and without `claude` on PATH dispatch exits 2. Other roles sent to
-  them get a one-line warning that their definition is not applied. `--role` is
-  normalized (trim, drop `@`, lowercase), and unknown roles exit 2. If a target CLI is
-  missing, read-only roles fall back to `claude-code` only; other roles fall back to
-  the native host, then any available harness, with a diagnostic warning.
-  (origin: #323 · 2026-09-23)
-- **`sonnet` is the implementer default; `opus` for the `@sec`/`@rev`/`@arch`
-  gates; `haiku` is for mechanical/bulk work; `fable` is never a default.**
-  (origin: #69 · 2026-07-10,
-  superseded: `sonnet` by default was the original rule; origin: #331 ·
-  2026-09-22, superseded: pinned only `@sec` to `opus` as a per-role
-  exception on top of the `sonnet` default; origin: #335 · 2026-09-22,
-  superseded: "`opus` is the specialist default; `haiku` is for
-  mechanical/bulk work", on Vals.ai evidence of Opus 5.5 clearing Sonnet 5;
-  origin: #383 · 2026-11-10, superseded: `fable` for `@sec`/`@rev`/`@arch`,
-  on Vals.ai evidence of Fable 5.2 ranking #1/36)
-  `@dev`/`@sre`/`@design`/`@research` run on `sonnet`; `@sec`/`@rev`/`@arch`
-  run on `opus`; `bulk-reader` stays on `haiku`. The owner decided to avoid Fable by default
-  (2026-11-22); the evidence below is kept as history. New independent Vals.ai evidence
-  (2026-11-10) dominates Opus 5.5: Sonnet 5.5 matches it (Vals Index 70.85%
-  vs 70.14%, Terminal-Bench 4.0 64.14% vs 65.15%) at ~35% lower cost/test
-  ($16.18 vs $24.77), and Fable 5.2 beats it (71.31%, #1/36; 65.15%) at a
-  lower cost/test ($17.94), so implementers got the parity-cheaper one, and the gates went to Fable
-  until the owner's cost decision moved them to Opus. Haiku 5.5 (58.73%, $3.18/test)
-  keeps the one-shot, tool-minimal summarization role. The aliases resolve
-  to these generations only on Claude Code >= 2.1.321; older CLIs fall back
-  to the previous generation. Escalating a specific bounded dispatch to
-  `opus`, or downgrading it to `sonnet`/`haiku`, remains the operator's
-  lever, never a silent blanket default flip without new evidence; `fable`
-  is not a default for any role.
-  (origin: #383 · 2026-11-10)
-  (origin: #401 · 2026-11-22)
-- **Codex and Antigravity runs carry the shipped model matrix; don't
-  hand-pick models per dispatch.** `dispatch_agent.py` passes the per-role
-  pins from `agent-configs/codex/*.toml` (`-m` + effort, writers and opt-in
-  reviewers alike) and `agent-configs/antigravity/*.toml` (`--model <slug>`
-  only, never `--effort`; roles without a descriptor get no flag). The table
-  and its evidence live in issue #385, not here. A consumer changes a role
-  through team.toml (`[orchestration.codex_profiles]`, whose profile beats
-  the pins; `[orchestration.antigravity_models]`). If Codex reviews prove too
-  shallow, the next release step is `max` effort on the same model, before a
-  pricier model.
-  (origin: #385 · 2026-11-10)
-- **A Codex `@dev` run gets 1800 s, not 300 s; a timeout keeps its worktree.**
-  `dispatch_agent.py` defaults a Codex writer to 1800 s (team.toml
-  `[orchestration] codex_timeout_sec`, at most 7200, or `--timeout`). When a
-  run times out, read `partial_work` in the result: one `likely` worktree
-  (under `${CODEX_HOME:-~/.codex}/worktrees`; path, `git status`, diff stat; a
-  concurrent Codex operator could own it) can be finished or adopted; path-only
-  `candidates` (any other new worktree) are for you to inspect, never to remove
-  on the script's say-so.
-  Never re-dispatch the same task blind. The sandbox cannot write toolchain
-  caches outside the worktree unless the operator lists them in their own
-  `${XDG_CONFIG_HOME:-~/.config}/marc/codex.toml` (`codex_writable_dirs`, and,
-  deliberately, `codex_network_access`, per `[repos."<abs path>"]`). The
-  checkout's team.toml cannot set these (ignored with a warning: a PR must not
-  widen its own sandbox); both are off by default and reported in the result
-  with their source. The `task` pipeline does not use this resolution. If the
-  suite still cannot run in the sandbox, the operator runs it, as before.
-  (origin: #401 · 2026-11-22)
 - **Escalate to `@arch` on explicit triggers, never on a feeling of being out
   of depth.** The operator MUST dispatch `@arch` (read-only, `claude-code`
   only, `opus`) when any holds: (1) `@sec` and `@rev` verdicts conflict, or a
@@ -292,20 +112,8 @@ cheapest lever on token budget:
   Otherwise it is optional. Counter-rule: if the problem needs the whole
   session context, switch the operator model (`/model`) at a natural break
   instead of dispatching `@arch`, accepting the cache invalidation (#73).
-  Contract: one call per decision, never re-dispatched to force a different
-  answer. The prompt carries the precise question, the options on the table,
-  the issue number, what was already tried, a tool-call budget, and the
-  required structure (`## marc:arch decision`: problem, options, recommendation,
-  risks, what would change it). `@arch` advises in a comment; the operator
-  decides and can verify the call with a grep for the marker. The
-  `## marc:arch decision` marker MUST come from a trusted author under the same
-  rule as the review gate in `review-release.md` (missing or unknown
-  association fails closed) and match the comment URL the dispatch returned;
-  a forged marker is ignored and never copied into `docs/marc/`. An `@arch`
-  decision is advice only and never lifts a BLOCK; a BLOCK is lifted only by a
-  fresh re-review by the blocking reviewer role or the repo owner's explicit
-  acceptance. Evidence:
-  the `@research` brief on #388. (origin: #388 · 2026-11-11) (origin: #419 · 2026-11-25)
+  Before dispatching, read the [architecture decision contract](dispatch-architecture.md).
+  (origin: #388 · 2026-11-11)
 - **Bounded dispatch — never an open-ended `continue`.** Every dispatch/resume
   carries stop criteria and a tool-call budget ("if you exceed ~N calls
   without converging, stop and report"), N sized to the task. The raw
@@ -405,50 +213,3 @@ Escalate to a higher tier at a natural break, not mid-session (cache invalidatio
   specialist subagent, not your main thread — every call you run directly
   bills your own context instead of a disposable one. (origin: #81 · 2026-07-14)
 <!-- /rules:origin-required -->
-
-**Reconcile on trigger, never once-per-session**:
-```bash
-python3 "$(agy plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/board.py" reconcile --json
-```
-<!-- rules:origin-required -->
-- **Only three triggers (not session start)**: work that could collide with
-  an in-flight item; the user asking about status/pending/in-flight work; a
-  merge/Done transition. Recovery/proactive sweeps stay opt-in, user-requested
-  only. Autonomous scheduled/cadence discovery-and-triage is considered and
-  rejected against this rule — see `invariants-card.md`.
-  (origin: #123 · 2026-07-16)
-<!-- /rules:origin-required -->
-Digest: `id/title/status/assignee/linked_pr`, recent merges, release/version
-and `origin/main` drift; degrades gracefully if unconfigured. Never skip the
-pre-merge `@sec` gate even for pre-session work (recover with a retroactive
-review).
-
-**Branch from freshly-fetched `origin/main`, always** (`gh pr merge` doesn't
-advance local `main`): `git fetch origin && git checkout -b <branch>
-origin/main`. Stale PR → `gh pr update-branch <N>`, never re-cut the branch.
-
-
-Codex note (#330, narrowed by #351): Codex writers use `--sandbox
-workspace-write`. Codex read-only roles: opt-in, fs read-only + network
-profile, verified by the CI probe. `@sec`/`@rev`/`@research` (never
-`bulk-reader`) run on Codex only when `team.toml` `[orchestration.routes]`
-names `codex` for that role; `--harness codex` alone, `auto`, native mode, host
-detection and fallbacks keep them on Claude Code, as before. The argv is fixed
-(`codex exec --json -C <checkout>` plus the `marc_readonly` permissions profile, no
-bypass/`--full-auto`/`workspace-write`/`danger-full-access`) and the role's
-agent definition is prepended to the prompt, ending in a `verdict:` last line
-for `@sec`/`@rev`. Dispatch from a checkout at the PR HEAD: the reviewer reads
-that tree, it does not create a worktree. The opt-in is read from that same
-checkout's `team.toml`, so a PR can change its own review routing: dispatch
-reviews from a checkout whose `team.toml` you trust (e.g. the base branch).
-The opt-in counts only from the `team.toml` discovered from that checkout:
-sync dispatch and `start` refuse it (exit 2) when it comes from any other
-`--team-toml`, inside the checkout or outside it.
-Honest limits, same as Claude Code reviewers: secrets stay readable, and
-network on means a reviewer could still run `gh pr merge`; only server-side
-branch protection stops that. The CI probe (`scripts/probe_codex_readonly.py`)
-checks what the profile contains, with the profile named by `codex sandbox -P`;
-it does not prove that `codex exec` selects it via `default_permissions` over a
-user or project `sandbox_mode`. That stays unverified until the owner's
-`--exec` run passes (no config, user config, project config).
-(origin: #351 · 2026-10-14)
