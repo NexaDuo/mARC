@@ -8,6 +8,14 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+### Fixed
+- SessionStart (#514, #524) now refuses `team.toml` links targeting files
+  outside the checkout, Git metadata, ignored files, or files missing from the
+  project commit or index. A refused primary config stops the dump before
+  legacy fallback. Linked configs require a Git-trusted project at the
+  worktree top level. Resolving a symbolic file requires `realpath` or Python 3.
+  Ordinary config files keep working without those tools.
+
 ## [26.12.9] - 2026-12-09
 
 ### Added

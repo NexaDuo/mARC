@@ -25,6 +25,7 @@ import subprocess
 import time
 import sys
 import tempfile
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 H = os.path.join(REPO, "harnesses")
@@ -109,9 +110,11 @@ SHIM = make_gawk_shim()
 CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
 
 
-def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
+def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30, path=None, git_env=None):
     env = dict(os.environ)
     env.pop("LC_ALL", None)
+    if path is not None:
+        env["PATH"] = str(path)
     if SHIM:
         env["PATH"] = SHIM + os.pathsep + env.get("PATH", "")
     if UTF8:
@@ -119,6 +122,8 @@ def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30):
     for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
         env.pop(k, None)
     env[env_name] = ws
+    if git_env:
+        env.update(git_env)
     # Own process group, killed as a whole on timeout: a regressed hook must not
     # leave an orphaned awk/cat reading a huge file (REV-12, #511).
     p = subprocess.Popen(argv, cwd=ws, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
@@ -147,6 +152,293 @@ def body_of(out):
     if i >= 0:
         ptr, mid = mid[i:], mid[:i]
     return mid, ptr
+
+
+def fixture_git(root, *args, stdin=None):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", "-C", str(root), *args], env=env, input=stdin,
+                          check=True, capture_output=True, timeout=10).stdout.strip()
+
+
+def track(root, *paths):
+    if not (root / ".git").exists():
+        fixture_git(root, "init", "-q", "--template=")
+    fixture_git(root, "--literal-pathspecs", "add", "-f", "--", *paths)
+    fixture_git(root, "-c", "user.name=mARC fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "Fixture")
+
+
+def check_link_containment(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    outside_content = b'marc_fixture = "outside"\n'
+    for cfg in dict.fromkeys((".agents", cfgdir)):
+        for link_parent in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                # Similar prefixes ensure a plain startswith check is insufficient.
+                root = Path(tmp) / "repo with spaces\n"
+                external = root.with_name(f"{root.name}-other")
+                root.mkdir()
+                external.mkdir()
+                (external / "team.toml").write_bytes(outside_content)
+                relative = Path(cfg) / "team.toml"
+                link = root / (cfg if link_parent else relative)
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(external if link_parent else external / "team.toml",
+                                target_is_directory=link_parent)
+                out = run(argv, env, root)
+                check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
+                      and b"target is outside the project" in out
+                      and outside_content not in out and HEAD.encode() not in out,
+                      f"{tag} rejects external {'parent' if link_parent else 'file'} at {relative}")
+
+                link.unlink()
+                actual = root / "actual config"
+                actual.mkdir()
+                (actual / "team.toml").write_bytes(content)
+                track(root, "actual config/team.toml")
+                target = actual if link_parent else actual / "team.toml"
+                link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=link_parent)
+                body, footer, trailing = run(argv, env, root).partition(FOOT.encode())
+                check(body == HEAD.encode() + content and footer == FOOT.encode()
+                      and (cfg == ".agents" or trailing.startswith(b"[mARC] DEPRECATED path:")),
+                      f"{tag} accepts contained {'parent' if link_parent else 'file'} at {relative}")
+
+        with tempfile.TemporaryDirectory() as ws:
+            relative = Path(cfg) / "team.toml"
+            path = Path(ws) / relative
+            path.parent.mkdir(parents=True)
+            path.symlink_to(path.name)  # Resolution failure must not print a dump.
+            out = run(argv, env, ws)
+            check(out.startswith(f"[mARC] refusing to dump {relative}:".encode())
+                  and b"could not resolve symlink" in out and HEAD.encode() not in out,
+                  f"{tag} fails closed on cyclic link at {relative}")
+
+
+def check_project_aliases(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "workspace"
+        alias = root.with_name("project link")
+        cfg = root / ".agents/team.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_bytes(content)
+        alias.symlink_to(root, target_is_directory=True)
+        check(run(argv, env, alias) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts config when the project root is a symlink")
+
+        if cfgdir == ".github/copilot":
+            cfg.unlink()
+            inside = root / "alternate config"
+            outside = root.with_name("workspace-other")
+            for parent in (inside, outside):
+                fallback = parent / "copilot/team.toml"
+                fallback.parent.mkdir(parents=True)
+                fallback.write_bytes(content)
+
+            track(root, "alternate config/copilot/team.toml")
+            ancestor = root / ".github"
+            ancestor.symlink_to(inside.name, target_is_directory=True)
+            body, footer, trailing = run(argv, env, root).partition(FOOT.encode())
+            check(body == HEAD.encode() + content and footer == FOOT.encode()
+                  and trailing.startswith(b"[mARC] DEPRECATED path:"),
+                  f"{tag} accepts nested fallback through an internal ancestor symlink")
+
+            ancestor.unlink()
+            ancestor.symlink_to(outside, target_is_directory=True)
+            out = run(argv, env, root)
+            check(out.startswith(b"[mARC] refusing to dump .github/copilot/team.toml:")
+                  and HEAD.encode() not in out and b"DEPRECATED" not in out,
+                  f"{tag} refuses nested fallback through an external ancestor symlink")
+
+
+def check_portability(argv, env, cfgdir, tag):
+    content = b'marc_fixture = "contained"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp) / "workspace"
+        ws.mkdir()
+        bindir = Path(tmp) / "bin"
+        bindir.mkdir()
+        for tool in ("awk", "bash", "head", "sh"):
+            (bindir / tool).symlink_to(shutil.which(tool))
+        cfg = ws / ".agents/team.toml"
+        cfg.parent.mkdir()
+        cfg.write_bytes(content)
+        check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts ordinary config without realpath or Python 3")
+
+        target = ws / "linked.toml"
+        cfg.rename(target)
+        cfg.symlink_to(os.path.relpath(target, cfg.parent))
+        out = run(argv, env, ws, path=bindir)
+        check(b"resolving symlinks requires realpath or Python 3" in out and HEAD.encode() not in out,
+              f"{tag} refuses leaf symlink without a resolver")
+        (bindir / "python3").symlink_to(sys.executable)
+        track(ws, target.name)
+        out = run(argv, env, ws, path=bindir)
+        check(b"verifying a symlink target requires Git" in out and HEAD.encode() not in out,
+              f"{tag} refuses tracked leaf symlink without Git")
+        (bindir / "git").symlink_to(shutil.which("git"))
+        check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts internal leaf symlink using Python 3 fallback")
+        cfg.unlink()
+        outside = Path(tmp) / "outside.toml"
+        outside.write_bytes(content)
+        cfg.symlink_to(outside)
+        out = run(argv, env, ws, path=bindir)
+        check(b"target is outside the project" in out and HEAD.encode() not in out,
+              f"{tag} rejects external leaf symlink using Python 3 fallback")
+
+        prefix = b"[mARC] refusing to dump .agents/team.toml: "
+        for target, message in (
+            (cfg.parent / "missing.toml", b"target does not exist"),
+            (outside.with_name("external-missing.toml"), b"target is outside the project"),
+            (cfg, b"could not resolve symlink"),
+        ):
+            cfg.unlink()
+            cfg.symlink_to(target)
+            for resolver_path in (bindir, None):
+                out = run(argv, env, ws, path=resolver_path)
+                check(out == prefix + message + b"\n",
+                      f"{tag} rejects {target.name} with a consistent diagnostic (PATH={resolver_path})")
+
+        if cfgdir != ".agents":
+            fallback = ws / cfgdir / "team.toml"
+            fallback.parent.mkdir(parents=True)
+            fallback.write_bytes(content)
+            cfg.unlink()
+            for target in (outside, cfg.parent / "missing.toml", cfg):
+                cfg.symlink_to(target)
+                out = run(argv, env, ws)
+                check(out.startswith(b"[mARC] refusing to dump .agents/team.toml:")
+                      and HEAD.encode() not in out and b"DEPRECATED" not in out,
+                      f"{tag} never reads a fallback after refusing primary target {target.name}")
+                cfg.unlink()
+            body, footer, trailing = run(argv, env, ws).partition(FOOT.encode())
+            check(body == HEAD.encode() + content and footer == FOOT.encode()
+                  and trailing.startswith(b"[mARC] DEPRECATED path:"),
+                  f"{tag} reads ordinary fallback when primary is absent")
+
+
+def check_git_destinations(argv, env, tag):
+    content = b'marc_fixture = "synthetic destination"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "project"
+        root.mkdir()
+        cfg = root / ".agents/team.toml"
+        cfg.parent.mkdir()
+        fixtures = ("plain.toml", "file1.toml", "file[1].toml", ".env", "staged.toml",
+                    "index-link.toml", "unmerged.toml", "removed-index.toml")
+        for name in fixtures:
+            (root / name).write_bytes(content)
+        (root / ".gitignore").write_text("/.env\n", encoding="utf-8")
+        track(root, ".gitignore", "plain.toml", "file1.toml", ".env", "index-link.toml",
+              "unmerged.toml", "removed-index.toml")
+        fixture_git(root, "add", "--", "staged.toml")
+        fixture_git(root, "rm", "--cached", "--", "removed-index.toml")
+        blob = fixture_git(root, "rev-parse", "HEAD:plain.toml").decode("ascii")
+        fixture_git(root, "update-index", "--cacheinfo", f"120000,{blob},index-link.toml")
+        fixture_git(root, "update-index", "--index-info", stdin=(
+            f"0 {'0' * len(blob)}\tunmerged.toml\n"
+            f"100644 {blob} 1\tunmerged.toml\n"
+            f"100644 {blob} 2\tunmerged.toml\n"
+        ).encode("ascii"))
+        (root / ".git/local-fixture").write_bytes(content)
+
+        # One variable really is a committed ordinary config. Keep a genuine
+        # positive case beside the policy rejections.
+        cfg.symlink_to("../plain.toml")
+        check(run(argv, env, root) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts a committed, indexed and non-ignored destination")
+        cfg.unlink()
+
+        for name in fixtures[2:] + (".git/local-fixture",):
+            cfg.symlink_to(f"../{name}")
+            out = run(argv, env, root)
+            check(b"symlink target must be a tracked, non-ignored project file" in out
+                  and HEAD.encode() not in out and content not in out,
+                  f"{tag} refuses Git-ineligible destination {name}")
+            cfg.unlink()
+
+        # An inherited Git directory or alternate index must not certify a
+        # file untracked by the project that owns the config.
+        foreign = Path(tmp) / "foreign"
+        foreign.mkdir()
+        (foreign / "file[1].toml").write_bytes(content)
+        track(foreign, "file[1].toml")
+        cfg.symlink_to("../file[1].toml")
+        out = run(argv, env, root, git_env={
+            "GIT_DIR": str(foreign / ".git"), "GIT_WORK_TREE": str(root),
+            "GIT_INDEX_FILE": str(foreign / ".git/index"),
+        })
+        check(b"symlink target must be a tracked, non-ignored project file" in out
+              and HEAD.encode() not in out and content not in out,
+              f"{tag} ignores inherited Git repository and index overrides")
+
+        cfg.unlink()
+        cfg.parent.rmdir()
+        local_dir = root / "local-config"
+        local_dir.mkdir()
+        (local_dir / "team.toml").write_bytes(content)
+        cfg.parent.symlink_to(local_dir.name, target_is_directory=True)
+        out = run(argv, env, root)
+        check(b"symlink target must be a tracked, non-ignored project file" in out
+              and HEAD.encode() not in out and content not in out,
+              f"{tag} applies the versioning policy to a symlinked config directory")
+
+
+def check_git_boundary(argv, env, tag):
+    content = b'marc_fixture = "project git boundary"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = Path(tmp) / "parent"
+        project = parent / "package"
+        config = project / ".agents/team.toml"
+        config.parent.mkdir(parents=True)
+        target = project / "tracked.toml"
+        target.write_bytes(content)
+        config.symlink_to("../tracked.toml")
+        out = run(argv, env, project)
+        check(out == b"[mARC] refusing to dump .agents/team.toml: Git could not verify the project root\n",
+              f"{tag} diagnoses a project without a Git root")
+        track(parent, "package/tracked.toml")
+        out = run(argv, env, project)
+        check(out == b"[mARC] refusing to dump .agents/team.toml: "
+                     b"a linked config requires the project directory to be the Git top level\n",
+              f"{tag} refuses a linked config when only the parent directory is a Git root")
+        config.unlink()
+        config.write_bytes(content)
+        check(run(argv, env, project) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts an ordinary config inside a parent repo")
+
+        track(project, "tracked.toml")
+        config.unlink()
+        config.symlink_to("../tracked.toml")
+        bindir = Path(tmp) / "bin"
+        bindir.mkdir()
+        log = Path(tmp) / "git-argv"
+        for tool in ("awk", "bash", "head", "sh", "realpath"):
+            source = shutil.which(tool)
+            if source:
+                (bindir / tool).symlink_to(source)
+        (bindir / "python3").symlink_to(sys.executable)
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            '[ "$1" = -c ] && [ "$2" = core.fsmonitor=false ] && '
+            '[ "$3" = -c ] && [ "$4" = core.untrackedCache=false ] || exit 9\n'
+            'printf "%s\\n" "$*" >> "$MARC_FIXTURE_GIT_LOG"\n'
+            'exec "$MARC_FIXTURE_REAL_GIT" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        out = run(argv, env, project, path=bindir, git_env={
+            "MARC_FIXTURE_REAL_GIT": shutil.which("git"),
+            "MARC_FIXTURE_GIT_LOG": str(log),
+        })
+        args = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        check(out == HEAD.encode() + content + FOOT.encode()
+              and all(any(command in line for line in args) for command in
+                      ("--local-env-vars", "--show-toplevel", "ls-tree", "ls-files", "check-ignore")),
+              f"{tag} disables Git fsmonitor and untracked cache in all Git checks")
 
 
 def main():
@@ -182,6 +474,17 @@ def main():
                 return run(argv, env, ws)
 
         tag = f"[{name}]"
+        check_link_containment(argv, env, cfgdir, tag)
+        check_project_aliases(argv, env, cfgdir, tag)
+        check_portability(argv, env, cfgdir, tag)
+        check_git_destinations(argv, env, tag)
+        check_git_boundary(argv, env, tag)
+        if name in ("claude-code", "codex"):
+            sh_argv = ["sh", "-c", argv[-1]]
+            check_link_containment(sh_argv, env, cfgdir, f"{tag} POSIX shell")
+            check_portability(sh_argv, env, cfgdir, f"{tag} POSIX shell")
+            check_git_destinations(sh_argv, env, f"{tag} POSIX shell")
+            check_git_boundary(sh_argv, env, f"{tag} POSIX shell")
         # small: byte for byte, no pointer (also a file with no trailing newline)
         for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
                       b"", b"\n", b"\n\n", b"a\n\nb"):
