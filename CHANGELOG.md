@@ -8,6 +8,24 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.11] - 2026-12-11
+
+### Added
+- Tech-lead (#520) supports an explicit fast-forward integration profile.
+  The verifier requires separate security and correctness PASS records tied
+  to the final candidate SHA and checks the reviewed target SHA before
+  returning the candidate. A rebase requires fresh evidence. The default
+  PR workflow stays in place. Dispatch references load by task.
+
+### Changed
+- The Claude Code read guard and bulk reader (#518) now default to on.
+  The tool-free Haiku worker summarizes complete in-project text reads
+  after Claude authorizes them. Set `enabled = false` under `[token_guard]`
+  to turn off the guard, or `bulk_reader = false` to keep deny-only behavior.
+- Eng-director (#519) can size model tiers for routine work and report-only
+  exploratory audits within the approved budget and existing routes. Formal
+  review routing and owner-pinned decisions keep their existing authority.
+
 ### Fixed
 - SessionStart (#514, #524) now refuses `team.toml` links targeting files
   outside the checkout, Git metadata, ignored files, or files missing from the

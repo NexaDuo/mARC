@@ -14,7 +14,7 @@
         "source": "git-subdir",
         "url": "NexaDuo/mARC",
         "path": "harnesses/claude-code/marc",
-        "ref": "v26.12.9"
+        "ref": "v26.12.11"
       }
     }
   ]
