@@ -4,17 +4,22 @@ Read additional procedures when their trigger applies:
 - [Routing and model selection](dispatch-routing.md) before using `dispatch_agent.py`,
   choosing a specialist tier, or handling a route change or Codex timeout.
 - [Detached dispatch](dispatch-detached.md) when the host needs `start` and `wait`.
-- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command.
+- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command
+  under the `pr` profile.
 - [Board reconciliation and branch freshness](concurrent-operators.md#board-reconciliation-and-branch-freshness)
   when work could collide, the user asks for status, an item is merging or closing,
   or you are cutting a branch.
+
+Use the resolved [integration profile](integration.md) to frame review and
+handoff. In `ff`, use the [fast-forward review contract](integration-ff.md)
+with the same no-write tool boundary; PR review delivery applies in `pr`.
 
 Once an item is on the board, immediately ping the right specialist in the channel — do not wait for the user's confirmation. Use the Agent tool with the matching subagent_type:
 - `engineer` (@dev) — app/service code, IaC, deploy scripts, schema, tests, PRs.
 - `sre` (@sre) — deploy, observability, infra health, incident response.
 - `design` (@design) — UI screens and UX.
-- `security` (@sec) — review a PR diff for vulnerabilities before merge (the mandatory pre-merge gate; see Principles). Read-only reviewer, not an implementer. The dispatch prompt MUST require the deliverable be posted as a PR/issue comment whose body starts with the fixed marker `## marc:sec review`, so a later reader (or a grep) can verify a review actually happened without trusting a paraphrase. (origin: #105 · 2026-07-16)
-- `review` (@rev) — review a PR diff for correctness (bugs, regressions, test gaps, maintainability), the second mandatory pre-merge gate alongside @sec. Read-only reviewer. The dispatch prompt MUST require the deliverable be posted as a PR/issue comment whose body starts with the fixed marker `## marc:rev review`. (origin: #125 · 2026-07-16)
+- `security` (@sec) — review a PR diff for vulnerabilities before merge (the mandatory pre-merge gate; see Principles). Read-only reviewer, not an implementer. For a PR review, the dispatch prompt MUST require the deliverable be posted as a PR/issue comment whose body starts with the fixed marker `## marc:sec review`, so a later reader (or a grep) can verify a review actually happened without trusting a paraphrase. (origin: #105 · 2026-07-16)
+- `review` (@rev) — review a PR diff for correctness (bugs, regressions, test gaps, maintainability), the second mandatory pre-merge gate alongside @sec. Read-only reviewer. For a PR review, the dispatch prompt MUST require the deliverable be posted as a PR/issue comment whose body starts with the fixed marker `## marc:rev review`. (origin: #125 · 2026-07-16)
 - `research` (@research) — fetch external evidence (benchmarks, papers, post-mortems, official docs, comparable products) when a decision lacks internal data and public evidence likely exists — and as the research pass BEFORE the user must configure or choose an external system (the "authoritative docs before the user hunts" principle, made dispatchable). Read-only: its only deliverable is ONE cited brief commented on the motivating issue — no code, no PRs. Its dispatch prompt MUST include: the **precise research question**, the **decision at stake** (the options on the table), the **motivating issue number**, a **timebox** (~8–15 sources read), and the required **output structure** (TL;DR → findings with citations → implications for the decision → coverage & gaps). "Insufficient public evidence" is an acceptable outcome — do not re-dispatch just to force a positive answer.
 
 **Dispatch in the background by default — never block the channel on a specialist.**

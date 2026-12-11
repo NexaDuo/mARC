@@ -1,0 +1,29 @@
+# Integration profile
+
+Resolve the profile before starting integration work and again before integrating
+or tagging. Use the checkout of the trusted target branch, with
+`{{ agents_dir }}/team.toml` or its `{{ config_dir }}/team.toml` fallback.
+An integration candidate must never select its own review path. Retain the
+resolved profile across the operation; if it changes, stop and confirm the
+new procedure with the owner. (origin: #520 · 2026-12-11)
+
+From the trusted target checkout, run:
+
+```bash
+python3 -I "{{ bundled_scripts_dir }}/ff_gate.py" --profile --legacy-dir "{{ config_dir }}"
+```
+
+- `pr` is the default when the file or top-level key is absent. Read
+  [the PR reminder](invariants-pr.md) and [review and release](review-release.md)
+  for PR work.
+- `ff` is an explicit opt-in. Read [the FF reminder](invariants-ff.md) and
+  [fast-forward integration](integration-ff.md).
+- Nonzero exit blocks integration. Resolve invalid, ambiguous or unreadable
+  configuration with the owner before proceeding. Explicit selectors require
+  Python 3.11 or newer. On earlier Python versions the default remains
+  `pr` if no potential selector is present.
+
+Tracker work, worktree ownership, independent reviewers, the no-write
+boundary and read-only inspection still apply under either profile. Record
+the result in the motivating issue and follow the consuming repository’s
+actual release phases.

@@ -46,6 +46,7 @@ CORE = os.path.join(REPO, "core")
 REFS = [
     "dispatch.md", "dispatch-detached.md", "dispatch-routing.md", "task-pipeline.md",
     "planning.md", "review-release.md", "concurrent-operators.md",
+    "integration.md", "integration-ff.md",
 ]
 
 _failures: list[str] = []
@@ -58,7 +59,7 @@ def check(cond: bool, msg: str) -> None:
 
 
 CWD_FALLBACK = re.compile(r"\$\{[A-Za-z_]+:-(\.|\$PWD)\}/scripts|(^|[\s\"'(])\./scripts/")
-INVOCATION = re.compile(r'python3 "(.+?)/([A-Za-z0-9_.\-]+\.py)"')
+INVOCATION = re.compile(r'python3(?: -I)? "(.+?)/([A-Za-z0-9_.\-]+\.py)"')
 
 
 FENCE = re.compile(r"(?ms)^```[^\n]*\n(.*?)^```")

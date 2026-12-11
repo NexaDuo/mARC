@@ -4,10 +4,15 @@ Read additional procedures when their trigger applies:
 - [Routing and model selection](dispatch-routing.md) before using `dispatch_agent.py`,
   choosing a specialist tier, or handling a route change or Codex timeout.
 - [Detached dispatch](dispatch-detached.md) when the host needs `start` and `wait`.
-- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command.
+- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command
+  under the `pr` profile.
 - [Board reconciliation and branch freshness](concurrent-operators.md#board-reconciliation-and-branch-freshness)
   when work could collide, the user asks for status, an item is merging or closing,
   or you are cutting a branch.
+
+Use the resolved [integration profile](integration.md) to frame review and
+handoff. In `ff`, use the [fast-forward review contract](integration-ff.md)
+with the same no-write tool boundary; PR review delivery applies in `pr`.
 
 {{ dispatch_instructions }}
 

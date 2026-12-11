@@ -44,5 +44,21 @@ CARD="${MARC_INVARIANTS_CARD:-$SCRIPT_DIR/../skills/tech-lead/references/invaria
 [ -f "$CARD" ] && [ -r "$CARD" ] || exit 0
 
 cat "$CARD" 2>/dev/null || exit 0
+# An explicit card override still emits that one card.
+[ -z "${MARC_INVARIANTS_CARD:-}" ] || exit 0
+
+# This is a reminder for the active checkout. The actual gate resolves the
+# profile again from the trusted target checkout before integration.
+root="${CLAUDE_PROJECT_DIR:-${CODEX_PROJECT_DIR:-$PWD}}"
+legacy_dir=.claude
+if [ -n "${CODEX_PROJECT_DIR:-}${PLUGIN_ROOT:-}" ]; then
+  legacy_dir=.codex
+fi
+profile="$(python3 -I "$SCRIPT_DIR/../scripts/ff_gate.py" --profile \
+  --root "$root" --legacy-dir "$legacy_dir" 2>/dev/null)" || profile=""
+case "$profile" in
+  pr|ff) cat "${CARD%/*}/invariants-$profile.md" 2>/dev/null || exit 0 ;;
+  *) printf '\n[mARC] Integration profile unresolved. Verify the trusted target configuration before integration.\n' ;;
+esac
 
 exit 0

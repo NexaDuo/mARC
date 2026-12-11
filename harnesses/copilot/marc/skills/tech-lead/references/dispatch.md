@@ -4,17 +4,22 @@ Read additional procedures when their trigger applies:
 - [Routing and model selection](dispatch-routing.md) before using `dispatch_agent.py`,
   choosing a specialist tier, or handling a route change or Codex timeout.
 - [Detached dispatch](dispatch-detached.md) when the host needs `start` and `wait`.
-- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command.
+- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command
+  under the `pr` profile.
 - [Board reconciliation and branch freshness](concurrent-operators.md#board-reconciliation-and-branch-freshness)
   when work could collide, the user asks for status, an item is merging or closing,
   or you are cutting a branch.
+
+Use the resolved [integration profile](integration.md) to frame review and
+handoff. In `ff`, use the [fast-forward review contract](integration-ff.md)
+with the same no-write tool boundary; PR review delivery applies in `pr`.
 
 Once an item is on the board, immediately ping the right specialist in the channel — do not wait for the user's confirmation. Use the task tool to dispatch to mARC custom agents with `mode: "background"`:
 - `marc:engineer` (@dev) — app/service code, IaC, deploy scripts, schema, tests, PRs.
 - `marc:sre` (@sre) — deploy, observability, infra health, incident response.
 - `marc:design` (@design) — UI screens and UX.
-- `marc:security` (@sec) — pre-merge security review (read-only reviewer, not implementer). Require the deliverable comment marker `## marc:sec review` in the PR/issue.
-- `marc:review` (@rev) — pre-merge correctness review (bugs, regressions, test gaps, maintainability), the second mandatory pre-merge gate alongside @sec. Read-only reviewer, not implementer. Require the deliverable comment marker `## marc:rev review` in the PR/issue.
+- `marc:security` (@sec) — pre-merge security review (read-only reviewer, not implementer). For PR reviews, require the deliverable comment marker `## marc:sec review` in the PR/issue.
+- `marc:review` (@rev) — pre-merge correctness review (bugs, regressions, test gaps, maintainability), the second mandatory pre-merge gate alongside @sec. Read-only reviewer, not implementer. For PR reviews, require the deliverable comment marker `## marc:rev review` in the PR/issue.
 - `marc:research` (@research) — external evidence brief only (no code, no PR).
 
 Use one task call per specialist with:

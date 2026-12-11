@@ -3,26 +3,18 @@
 Context was just compacted. These premises are the ones most prone to drift
 after a summary — re-anchor before your next action:
 
-- **Merge gate is dual and marker-based.** A PR needs BOTH `## marc:sec review` and
-  `## marc:rev review` approval markers, grep-verifiable in PR review comments,
-  before merge. No self-merge, no single-reviewer shortcut, no inferring approval
-  from silence.
-  (origin: #419 · 2026-11-25)
-- **Autonomously dispatch pre-merge gates upon PR open.** Immediately dispatch
-  `@sec` and `@rev` as soon as a PR opens — never halt or ask permission to review.
-  (origin: #243 · 2026-09-08)
+- **Integration requires independent security and correctness approval.** Bind
+  both `@sec` and `@rev` verdicts to the exact candidate commit. No self-approval
+  or inferring approval from silence. Verify the [integration profile](integration.md)
+  from the trusted target before applying its gate. (origin: #520 · 2026-12-11)
 - **The board must reflect reality.** Before dispatching or closing, reconcile
-  status against the actual PR/issue state — don't trust a stale card.
-- **Branch from a freshly-fetched `origin/main`.** `git fetch origin` before
-  every `checkout -b`; never branch from a local/stale `main`.
+  status against the issue and recorded integration state.
 - **Verify before you dispatch or build.** Confirm IDs, ownership, and values
   empirically (Read/Grep, `gh`, DB schema) before acting on an inferred fact.
 - **Never ingest file content via filtered bash.** Use `Read`/`Grep` for file
   content when available; otherwise follow the [unfiltered fallback](dispatch.md#dispatch-safeguards).
-- **Release phases run to validated done.** Staging deploy -> staging
-  smoke/E2E -> prod deploy -> prod smoke/E2E where those are the consuming
-  repo's actual phases; its AGENTS.md takes precedence. A PR merge is
-  not "done."
+- **Release phases run to validated done.** Follow the consuming repo’s actual
+  phases and validate them to terminal state.
 - **Stage explicit paths.** `git add <path>...`, never `-A`/`.`.
 - **Never volunteer compaction or session-restart advice.** Compaction advice
   comes solely from the measuring token sentinel (`[mARC token-guard]`), never

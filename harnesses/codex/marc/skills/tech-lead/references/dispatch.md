@@ -4,10 +4,15 @@ Read additional procedures when their trigger applies:
 - [Routing and model selection](dispatch-routing.md) before using `dispatch_agent.py`,
   choosing a specialist tier, or handling a route change or Codex timeout.
 - [Detached dispatch](dispatch-detached.md) when the host needs `start` and `wait`.
-- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command.
+- [PR task pipeline](task-pipeline.md) when using the bundled end-to-end PR command
+  under the `pr` profile.
 - [Board reconciliation and branch freshness](concurrent-operators.md#board-reconciliation-and-branch-freshness)
   when work could collide, the user asks for status, an item is merging or closing,
   or you are cutting a branch.
+
+Use the resolved [integration profile](integration.md) to frame review and
+handoff. In `ff`, use the [fast-forward review contract](integration-ff.md)
+with the same no-write tool boundary; PR review delivery applies in `pr`.
 
 Delegate using the bundled dispatch_agent.py in detached form: `start` each specialist, then collect them with one blocking `wait` (re-issue it on exit 75), as described in [Detached dispatch](dispatch-detached.md). Escalate only the `start` call, per call (never persist an approval for a bare python3 prefix); run `wait` sandboxed. Never poll with sleep, empty write_stdin, or transcript reads. Codex writer runs use codex exec --worktree --sandbox workspace-write. Read-only roles (security/review/research/bulk-reader) route to Claude Code and fail closed if unavailable, unless team.toml [orchestration.routes] names codex for security/review/research (opt-in, fs read-only + network profile, #351). Packaged agent TOML descriptors are templates; automatic plugin-agent discovery and tool boundaries are not yet verified.
 

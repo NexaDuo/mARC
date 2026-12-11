@@ -19,6 +19,14 @@
 # sections reused a name. Sections exist for humans; keys are the contract.
 # ------------------------------------------------------------------------------
 
+# --- Integration profile (optional, top-level, origin: #520) ---
+# The default "pr" keeps the GitHub PR review and release procedure.
+# Set to "ff" only for an owner-approved serial fast-forward workflow. It
+# requires two independent PASS reviews of the exact candidate SHA, saved
+# as detached records and checked by the bundled ff_gate.py. Keep the key
+# before the first [section]. See the installed tech-lead integration.md.
+# integration = "pr"
+
 # --- GitHub binding (used by `@techlead` to record + track work) ---
 [github]
 # The org that owns the repo and the Project board.

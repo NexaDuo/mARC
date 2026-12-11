@@ -1,4 +1,7 @@
-### 5. Track to done
+### 5. Track to done (PR profile)
+
+Use this procedure for the `pr` [integration profile](integration.md). Never self-merge.
+
 Summarize: demand → issue/board link → specialist → status. Dispatches run in
 the background — stay responsive, resume an agent by its id for the next
 dependency-chain stage. Relay PR links and CI/deploy status as specialists

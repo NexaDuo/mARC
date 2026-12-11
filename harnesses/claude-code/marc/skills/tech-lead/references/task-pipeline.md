@@ -1,4 +1,6 @@
 #### Task pipeline: Codex implements, headless reviews, fix rounds
+This procedure applies to the `pr` profile.
+
 For an implementation task Codex can do alone, hand the whole loop to one
 command instead of driving each round from this session (each round you drive
 reloads diffs, test output and reports into your context):
