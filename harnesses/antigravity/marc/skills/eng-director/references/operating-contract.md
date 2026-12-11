@@ -67,9 +67,25 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 | Level | Director behavior |
 | --- | --- |
 | Observe | Inspect approved status, screens, checkpoints and resource metrics |
-| Routine delegated | Route work, acknowledge delivery, triage, remind or resume within the existing mandate |
+| Routine delegated | Route work, acknowledge delivery, triage, remind, resume or select a model tier for routine work and exploratory read-only audits within the existing mandate |
 | Reviewed delegated | Request the prescribed security/correctness review, then allow the designated executor to act within scope |
 | Owner-only | Present the precise decision; wait without blocking unrelated work |
+
+<!-- rules:origin-required -->
+**Routine model tiers.** Use Routine delegated authority to select or
+downgrade the model tier for routine or mechanical work and exploratory
+read-only audits within the approved budget and existing mandate. An
+exploratory audit can use a configured harness with headroom when the
+existing role route and read-only tool restrictions allow it. For quota-driven
+rerouting, follow the [capacity review procedure](#shared-resources-and-operator-feedback).
+The owner decides the rerouting proposal. Record the readings, proposal and
+decision before rerouting. Keep formal `@sec` and `@rev` reviews on their
+prescribed routes and model tiers, with their prescribed evidence. Exploratory
+audits are report-only. Formal gates and Reviewed delegated review requirements
+require the prescribed reviews. Changes to formal `@sec` routing, overrides of
+owner-pinned routes, changes to provider plans, billing or credentials, and
+enabling unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11)
+<!-- /rules:origin-required -->
 
 A previous grant covers repeated in-scope transitions; do not require human
 confirmation merely because operators share a login. The tracker is still a
