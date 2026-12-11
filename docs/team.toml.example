@@ -9,9 +9,11 @@
 # Anything omitted here falls back to runtime discovery (e.g. `gh repo view`,
 # `gh project list`).
 #
-# The hook loads only files that resolve inside the project. Resolving a
-# team.toml symlink requires realpath or Python 3. An outside, dangling or
-# cyclic primary symlink stops the dump, including the legacy fallback.
+# The hook loads only files that resolve inside the project. If the config
+# or one of its project directories is a symlink, Git must verify that the
+# resolved file is committed and is neither ignored nor in Git metadata.
+# Resolving a symlinked team.toml file requires realpath or Python 3.
+# Rejecting the primary config stops the dump before the legacy fallback.
 #
 # Format: standard TOML. Inline comments after a value are fine.
 #

@@ -7,45 +7,107 @@ dump() { [ -r "$1" ] || { printf '[mARC] %s exists but is not readable\n' "$2"; 
 # in paths through command substitution.
 physical_dir() ( CDPATH= cd -P -- "$1" && pwd -P && printf .; )
 resolve_link() {
-  if command -v realpath >/dev/null 2>&1 && realpath "$1" 2>/dev/null; then
-    printf .
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -I -c 'import os, pathlib, sys; sys.stdout.buffer.write(os.fsencode(pathlib.Path(sys.argv[1]).resolve(strict=True)) + b"\n.")' "$1" 2>/dev/null
-  else
-    return 1
+  if command -v realpath >/dev/null 2>&1; then
+    if realpath_result="$(LC_ALL=C realpath "$1" 2>&1 && printf .)"; then
+      printf '%s' "$realpath_result"
+      return 0
+    fi
   fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import os, pathlib, sys
+try:
+    target = pathlib.Path(sys.argv[1]).resolve(strict=True)
+except FileNotFoundError:
+    sys.exit(2)
+except (OSError, RuntimeError):
+    sys.exit(1)
+sys.stdout.buffer.write(os.fsencode(target) + b"\n.")
+' "$1" 2>/dev/null
+    return $?
+  fi
+  case "$realpath_result" in
+    *"No such file or directory") return 2 ;;
+    *) return 1 ;;
+  esac
 }
+tracked_destination() (
+  relative="$1"
+  case "/$relative/" in */.[gG][iI][tT]/*) return 1 ;; esac
+  # Do not let a caller redirect the repository, index or pathspec interpretation.
+  git_vars="$(git rev-parse --local-env-vars)" || return 1
+  for key in $git_vars; do unset "$key"; done
+  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+  export GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL= GIT_NO_LAZY_FETCH=1
+  top="$(git -C "$root" rev-parse --show-toplevel && printf .)" || return 1
+  [ "$(physical_dir "${top%"$suffix"}")" = "$root$suffix" ] || return 1
+  entry="$(git -C "$root" --literal-pathspecs ls-tree HEAD -- "$relative")" || return 1
+  case "$entry" in "100644 blob "*|"100755 blob "*) ;; *) return 1 ;; esac
+  index_entry="$(git -C "$root" --literal-pathspecs ls-files --stage --error-unmatch -- "$relative")" || return 1
+  tab="$(printf '\t')"
+  case "$index_entry" in
+    *"${suffix%.}"*) return 1 ;;
+    "100644 "*" 0$tab"*|"100755 "*" 0$tab"*) ;;
+    *) return 1 ;;
+  esac
+  git -C "$root" check-ignore --no-index -q -- "./$relative"
+  [ "$?" -eq 1 ]
+)
 safe_dump() (
   suffix="$(printf '\n.')"
-  if root="$(physical_dir "$project" 2>/dev/null)" && parent="$(physical_dir "${1%/*}" 2>/dev/null)"; then
-    root="${root%"$suffix"}"
-    parent="${parent%"$suffix"}"
-    resolved="${parent%/}/${1##*/}"
-    if [ -L "$resolved" ]; then
-      if ! command -v realpath >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
-        printf '[mARC] refusing to dump %s: resolving symlinks requires realpath or Python 3\n' "$2"
-        return 1
-      fi
-      if ! resolved="$(resolve_link "$resolved")"; then
-        printf '[mARC] refusing to dump %s: could not resolve symlink\n' "$2"
-        return 1
-      fi
-      resolved="${resolved%"$suffix"}"
-    fi
-    case "$resolved" in
-      "${root%/}/"*)
-        if [ -f "$resolved" ]; then
-          # Path validation protects a static checkout; the open below is
-          # separate from resolution on platforms supported by this hook.
-          printf '=== mARC :: per-repo team.toml (channel topic) ===\n'
-          dump "$resolved" "$2"
-          printf '\n=== end team.toml ===\n'
-          return 0
-        fi ;;
-    esac
+  if ! root="$(physical_dir "$project" 2>/dev/null)" || ! parent="$(physical_dir "${1%/*}" 2>/dev/null)"; then
+    printf '[mARC] refusing to dump %s: could not resolve the configuration directory\n' "$2"
+    return 1
   fi
-  printf '[mARC] refusing to dump %s: path does not resolve to a regular file inside the project. Place team.toml inside the project to load it.\n' "$2"
-  return 1
+  root="${root%"$suffix"}"
+  parent="${parent%"$suffix"}"
+  resolved="${parent%/}/${1##*/}"
+  linked=0
+  [ "$parent" = "${root%/}/${2%/*}" ] || linked=1
+  if [ -L "$resolved" ]; then
+    linked=1
+    if ! command -v realpath >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+      printf '[mARC] refusing to dump %s: resolving symlinks requires realpath or Python 3\n' "$2"
+      return 1
+    fi
+    resolved="$(resolve_link "$resolved")" || {
+      if [ "$?" -eq 2 ]; then
+        printf '[mARC] refusing to dump %s: symlink target does not exist\n' "$2"
+      else
+        printf '[mARC] refusing to dump %s: could not resolve symlink\n' "$2"
+      fi
+      return 1
+    }
+    resolved="${resolved%"$suffix"}"
+  fi
+  if [ ! -e "$resolved" ]; then
+    printf '[mARC] refusing to dump %s: target does not exist\n' "$2"
+    return 1
+  fi
+  case "$resolved" in
+    "${root%/}/"*) ;;
+    *)
+      printf '[mARC] refusing to dump %s: target is outside the project\n' "$2"
+      return 1 ;;
+  esac
+  if [ ! -f "$resolved" ]; then
+    printf '[mARC] refusing to dump %s: target is not a regular file\n' "$2"
+    return 1
+  fi
+  if [ "$linked" -eq 1 ]; then
+    if ! command -v git >/dev/null 2>&1; then
+      printf '[mARC] refusing to dump %s: verifying a symlink target requires Git\n' "$2"
+      return 1
+    fi
+    if ! tracked_destination "${resolved#"${root%/}/"}" 2>/dev/null; then
+      printf '[mARC] refusing to dump %s: symlink target must be a tracked, non-ignored project file outside Git metadata\n' "$2"
+      return 1
+    fi
+  fi
+  # Path validation protects a static checkout; opening is a separate step.
+  printf '=== mARC :: per-repo team.toml (channel topic) ===\n'
+  dump "$resolved" "$2"
+  printf '\n=== end team.toml ===\n'
 )
 project="${AGY_PROJECT_DIR:-$PWD}"
 cfg="$project/.agents/team.toml"
