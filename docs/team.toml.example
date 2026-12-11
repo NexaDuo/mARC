@@ -11,9 +11,12 @@
 #
 # The hook loads only files that resolve inside the project. If the config
 # or one of its project directories is a symlink, Git must verify that the
-# resolved file is committed and is neither ignored nor in Git metadata.
-# Resolving a symlinked team.toml file requires realpath or Python 3.
-# Rejecting the primary config stops the dump before the legacy fallback.
+# resolved file is committed and indexed, outside Git metadata and ignore rules.
+# For linked configs, the project directory must be the top level of a
+# checkout trusted by Git. Resolving a symbolic team.toml file requires
+# realpath or Python 3. A rejected primary config stops the dump before the
+# legacy fallback. These checks cover symlinks in a static checkout. Hard
+# links and concurrent changes to the filesystem are outside their scope.
 #
 # Format: standard TOML. Inline comments after a value are fine.
 #

@@ -288,13 +288,18 @@ def check_portability(argv, env, cfgdir, tag):
         check(b"target is outside the project" in out and HEAD.encode() not in out,
               f"{tag} rejects external leaf symlink using Python 3 fallback")
 
-        for target, message in ((cfg.parent / "missing.toml", b"target does not exist"),
-                                (cfg, b"could not resolve symlink")):
+        prefix = b"[mARC] refusing to dump .agents/team.toml: "
+        for target, message in (
+            (cfg.parent / "missing.toml", b"target does not exist"),
+            (outside.with_name("external-missing.toml"), b"target is outside the project"),
+            (cfg, b"could not resolve symlink"),
+        ):
             cfg.unlink()
             cfg.symlink_to(target)
-            out = run(argv, env, ws, path=bindir)
-            check(message in out and HEAD.encode() not in out,
-                  f"{tag} rejects {target.name} using Python 3 fallback with accurate diagnostic")
+            for resolver_path in (bindir, None):
+                out = run(argv, env, ws, path=resolver_path)
+                check(out == prefix + message + b"\n",
+                      f"{tag} rejects {target.name} with a consistent diagnostic (PATH={resolver_path})")
 
         if cfgdir != ".agents":
             fallback = ws / cfgdir / "team.toml"
@@ -322,12 +327,14 @@ def check_git_destinations(argv, env, tag):
         cfg = root / ".agents/team.toml"
         cfg.parent.mkdir()
         fixtures = ("plain.toml", "file1.toml", "file[1].toml", ".env", "staged.toml",
-                    "index-link.toml", "unmerged.toml")
+                    "index-link.toml", "unmerged.toml", "removed-index.toml")
         for name in fixtures:
             (root / name).write_bytes(content)
         (root / ".gitignore").write_text("/.env\n", encoding="utf-8")
-        track(root, ".gitignore", "plain.toml", "file1.toml", ".env", "index-link.toml", "unmerged.toml")
+        track(root, ".gitignore", "plain.toml", "file1.toml", ".env", "index-link.toml",
+              "unmerged.toml", "removed-index.toml")
         fixture_git(root, "add", "--", "staged.toml")
+        fixture_git(root, "rm", "--cached", "--", "removed-index.toml")
         blob = fixture_git(root, "rev-parse", "HEAD:plain.toml").decode("ascii")
         fixture_git(root, "update-index", "--cacheinfo", f"120000,{blob},index-link.toml")
         fixture_git(root, "update-index", "--index-info", stdin=(
@@ -379,6 +386,61 @@ def check_git_destinations(argv, env, tag):
               f"{tag} applies the versioning policy to a symlinked config directory")
 
 
+def check_git_boundary(argv, env, tag):
+    content = b'marc_fixture = "project git boundary"\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = Path(tmp) / "parent"
+        project = parent / "package"
+        config = project / ".agents/team.toml"
+        config.parent.mkdir(parents=True)
+        target = project / "tracked.toml"
+        target.write_bytes(content)
+        config.symlink_to("../tracked.toml")
+        out = run(argv, env, project)
+        check(out == b"[mARC] refusing to dump .agents/team.toml: Git could not verify the project root\n",
+              f"{tag} diagnoses a project without a Git root")
+        track(parent, "package/tracked.toml")
+        out = run(argv, env, project)
+        check(out == b"[mARC] refusing to dump .agents/team.toml: "
+                     b"a linked config requires the project directory to be the Git top level\n",
+              f"{tag} refuses a linked config when only the parent directory is a Git root")
+        config.unlink()
+        config.write_bytes(content)
+        check(run(argv, env, project) == HEAD.encode() + content + FOOT.encode(),
+              f"{tag} accepts an ordinary config inside a parent repo")
+
+        track(project, "tracked.toml")
+        config.unlink()
+        config.symlink_to("../tracked.toml")
+        bindir = Path(tmp) / "bin"
+        bindir.mkdir()
+        log = Path(tmp) / "git-argv"
+        for tool in ("awk", "bash", "head", "sh", "realpath"):
+            source = shutil.which(tool)
+            if source:
+                (bindir / tool).symlink_to(source)
+        (bindir / "python3").symlink_to(sys.executable)
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            '[ "$1" = -c ] && [ "$2" = core.fsmonitor=false ] && '
+            '[ "$3" = -c ] && [ "$4" = core.untrackedCache=false ] || exit 9\n'
+            'printf "%s\\n" "$*" >> "$MARC_FIXTURE_GIT_LOG"\n'
+            'exec "$MARC_FIXTURE_REAL_GIT" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        out = run(argv, env, project, path=bindir, git_env={
+            "MARC_FIXTURE_REAL_GIT": shutil.which("git"),
+            "MARC_FIXTURE_GIT_LOG": str(log),
+        })
+        args = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        check(out == HEAD.encode() + content + FOOT.encode()
+              and all(any(command in line for line in args) for command in
+                      ("--local-env-vars", "--show-toplevel", "ls-tree", "ls-files", "check-ignore")),
+              f"{tag} disables Git fsmonitor and untracked cache in all Git checks")
+
+
 def main():
     for name, env, cfgdir, argv in variants():
         CURRENT[0] = f"[{name}]"
@@ -416,10 +478,13 @@ def main():
         check_project_aliases(argv, env, cfgdir, tag)
         check_portability(argv, env, cfgdir, tag)
         check_git_destinations(argv, env, tag)
+        check_git_boundary(argv, env, tag)
         if name in ("claude-code", "codex"):
             sh_argv = ["sh", "-c", argv[-1]]
             check_link_containment(sh_argv, env, cfgdir, f"{tag} POSIX shell")
             check_portability(sh_argv, env, cfgdir, f"{tag} POSIX shell")
+            check_git_destinations(sh_argv, env, f"{tag} POSIX shell")
+            check_git_boundary(sh_argv, env, f"{tag} POSIX shell")
         # small: byte for byte, no pointer (also a file with no trailing newline)
         for small in (b'a = 1\nb = "x"\n', b"a = 1\nlast = 2", b"x" * BUDGET, b"x" * (BUDGET - 1) + b"\n",
                       b"", b"\n", b"\n\n", b"a\n\nb"):

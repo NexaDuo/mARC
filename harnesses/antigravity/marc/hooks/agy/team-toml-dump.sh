@@ -16,10 +16,12 @@ resolve_link() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -I -c '
 import os, pathlib, sys
+path = pathlib.Path(sys.argv[1])
 try:
-    target = pathlib.Path(sys.argv[1]).resolve(strict=True)
-except FileNotFoundError:
-    sys.exit(2)
+    try:
+        target = path.resolve(strict=True)
+    except FileNotFoundError:
+        target = path.resolve()
 except (OSError, RuntimeError):
     sys.exit(1)
 sys.stdout.buffer.write(os.fsencode(target) + b"\n.")
@@ -31,26 +33,32 @@ sys.stdout.buffer.write(os.fsencode(target) + b"\n.")
     *) return 1 ;;
   esac
 }
+safe_git() { command git -c core.fsmonitor=false -c core.untrackedCache=false "$@"; }
 tracked_destination() (
   relative="$1"
   case "/$relative/" in */.[gG][iI][tT]/*) return 1 ;; esac
   # Do not let a caller redirect the repository, index or pathspec interpretation.
-  git_vars="$(git rev-parse --local-env-vars)" || return 1
-  for key in $git_vars; do unset "$key"; done
+  git_vars="$(safe_git rev-parse --local-env-vars)" || return 3
+  while IFS="${suffix%.}" read -r key; do
+    [ -z "$key" ] || unset "$key" || return 3
+  done <<MARC_GIT_VARS
+$git_vars
+MARC_GIT_VARS
   unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
   export GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL= GIT_NO_LAZY_FETCH=1
-  top="$(git -C "$root" rev-parse --show-toplevel && printf .)" || return 1
-  [ "$(physical_dir "${top%"$suffix"}")" = "$root$suffix" ] || return 1
-  entry="$(git -C "$root" --literal-pathspecs ls-tree HEAD -- "$relative")" || return 1
+  top="$(safe_git -C "$root" rev-parse --show-toplevel && printf .)" || return 3
+  physical_top="$(physical_dir "${top%"$suffix"}")" || return 3
+  [ "$physical_top" = "$root$suffix" ] || return 2
+  entry="$(safe_git -C "$root" --literal-pathspecs ls-tree HEAD -- "$relative")" || return 1
   case "$entry" in "100644 blob "*|"100755 blob "*) ;; *) return 1 ;; esac
-  index_entry="$(git -C "$root" --literal-pathspecs ls-files --stage --error-unmatch -- "$relative")" || return 1
+  index_entry="$(safe_git -C "$root" --literal-pathspecs ls-files --stage --error-unmatch -- "$relative")" || return 1
   tab="$(printf '\t')"
   case "$index_entry" in
     *"${suffix%.}"*) return 1 ;;
     "100644 "*" 0$tab"*|"100755 "*" 0$tab"*) ;;
     *) return 1 ;;
   esac
-  git -C "$root" check-ignore --no-index -q -- "./$relative"
+  safe_git -C "$root" check-ignore --no-index -q -- "./$relative"
   [ "$?" -eq 1 ]
 )
 safe_dump() (
@@ -72,7 +80,7 @@ safe_dump() (
     fi
     resolved="$(resolve_link "$resolved")" || {
       if [ "$?" -eq 2 ]; then
-        printf '[mARC] refusing to dump %s: symlink target does not exist\n' "$2"
+        printf '[mARC] refusing to dump %s: target does not exist\n' "$2"
       else
         printf '[mARC] refusing to dump %s: could not resolve symlink\n' "$2"
       fi
@@ -80,16 +88,16 @@ safe_dump() (
     }
     resolved="${resolved%"$suffix"}"
   fi
-  if [ ! -e "$resolved" ]; then
-    printf '[mARC] refusing to dump %s: target does not exist\n' "$2"
-    return 1
-  fi
   case "$resolved" in
     "${root%/}/"*) ;;
     *)
       printf '[mARC] refusing to dump %s: target is outside the project\n' "$2"
       return 1 ;;
   esac
+  if [ ! -e "$resolved" ]; then
+    printf '[mARC] refusing to dump %s: target does not exist\n' "$2"
+    return 1
+  fi
   if [ ! -f "$resolved" ]; then
     printf '[mARC] refusing to dump %s: target is not a regular file\n' "$2"
     return 1
@@ -99,12 +107,17 @@ safe_dump() (
       printf '[mARC] refusing to dump %s: verifying a symlink target requires Git\n' "$2"
       return 1
     fi
-    if ! tracked_destination "${resolved#"${root%/}/"}" 2>/dev/null; then
-      printf '[mARC] refusing to dump %s: symlink target must be a tracked, non-ignored project file outside Git metadata\n' "$2"
+    tracked_destination "${resolved#"${root%/}/"}" 2>/dev/null || {
+      case "$?" in
+        2) printf '[mARC] refusing to dump %s: a linked config requires the project directory to be the Git top level\n' "$2" ;;
+        3) printf '[mARC] refusing to dump %s: Git could not verify the project root\n' "$2" ;;
+        *) printf '[mARC] refusing to dump %s: symlink target must be a tracked, non-ignored project file outside Git metadata\n' "$2" ;;
+      esac
       return 1
-    fi
+    }
   fi
-  # Path validation protects a static checkout; opening is a separate step.
+  # Path validation protects symlinks in a static checkout. Hard links and
+  # changes between validation and opening are outside this check.
   printf '=== mARC :: per-repo team.toml (channel topic) ===\n'
   dump "$resolved" "$2"
   printf '\n=== end team.toml ===\n'
