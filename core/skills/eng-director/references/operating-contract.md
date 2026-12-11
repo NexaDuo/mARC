@@ -67,7 +67,7 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 | Level | Director behavior |
 | --- | --- |
 | Observe | Inspect approved status, screens, checkpoints and resource metrics |
-| Routine delegated | Route work, acknowledge delivery, triage, remind, resume or select a routine model tier within the existing mandate |
+| Routine delegated | Route work, acknowledge delivery, triage, remind, resume or select a model tier for routine work within the existing mandate |
 | Reviewed delegated | Request the prescribed security/correctness review, then allow the designated executor to act within scope |
 | Owner-only | Present the precise decision; wait without blocking unrelated work |
 

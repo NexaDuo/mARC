@@ -252,9 +252,10 @@ recommendation.
 
 <!-- rules:origin-required -->
 Size the model tier for routine work and exploratory read-only audits within
-the configured harnesses and approved budget. Check the
-[delegated authority rules](operating-contract.md#delegated-authority) before
-changing a route. (origin: #519 · 2026-12-11)
+the approved budget and existing dispatch routes. Use the
+[capacity review procedure](operating-contract.md#shared-resources-and-operator-feedback)
+for quota-driven rerouting proposals and record the readings, proposal and decision.
+(origin: #519 · 2026-12-11)
 
 Include a capacity recommendation (add or pause a team) from the compared metrics;
 the user decides, and ownership changes follow the concurrency protocol.
