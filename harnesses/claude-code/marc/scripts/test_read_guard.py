@@ -177,13 +177,16 @@ class ReadGuardTest(unittest.TestCase):
 
     def test_bounded_shell_samples_are_exempt(self):
         path = shlex.quote(str(self.path))
-        samples = ("head", "tail", "head -n 40", "tail -n 20", "head -14",
-                   "tail --lines=20", "head -c 500", "tail --bytes 500")
+        samples = ("head", "tail", "head -n 350", "tail -n 20", "head -14",
+                   "tail --lines=20", "head -c 262144", "tail --bytes 500")
         for sample in samples:
             with self.subTest(sample=sample):
                 command = f"{sample} {path}"
                 self.assertEqual(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}), {})
-        guarded = (f"head -n -2 {path}", f"tail -n +1 {path}", f"tail +1 {path}", f"tail -f {path}",
+        guarded = (f"head -n -2 {path}", f"tail -n +1 {path}", f"tail +1 {path}",
+                   f"tail -n 20 {path} --follow", f"head -n 20 {path} --lines=-2",
+                   f"head -n 351 {path}", f"tail -5000 {path}", f"head -c 262145 {path}",
+                   f"head -c 1G {path}", f"head -c 1K {path}",
                    f"cat {path} | grep fixture", f"head -n 20 {path}\ncat {path}")
         for command in guarded:
             with self.subTest(command=command):
@@ -191,6 +194,40 @@ class ReadGuardTest(unittest.TestCase):
                     {"tool_name": "Bash", "tool_input": {"command": command}},
                 ))
         self.assertFalse(self.calls.exists())
+
+    def test_shell_line_exemptions_respect_nondefault_limit(self):
+        self.set_config("[token_guard]\nmax_read_lines = 9\n")
+        for tool in ("head", "tail"):
+            for option, exempt in (("", False), ("--lines=9", True), ("--lines=10", False)):
+                with self.subTest(tool=tool, option=option):
+                    command = f"{tool} {option} {shlex.quote(str(self.path))}"
+                    result = self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}})
+                    if exempt:
+                        self.assertEqual(result, {})
+                    else:
+                        self.assert_deny(result)
+
+    def test_external_preflight_skips_reviewer_process_probe(self):
+        ps_calls = self.scratch / "ps.log"
+        self.write_executable("ps", f"#!/bin/sh\ntouch {shlex.quote(str(ps_calls))}\n")
+        external = self.scratch / "external.txt"
+        external.write_text(CONTENT, encoding="utf-8")
+        outside_link = self.repo / "outside-link.txt"
+        outside_link.symlink_to(external)
+        self.set_config("[token_guard]\nbulk_reader = false\n")
+        for path in (external, outside_link):
+            self.assertEqual(self.run_hook(self.pre(path)), {})
+        path = shlex.quote(str(outside_link))
+        (self.repo / "5000").write_text(CONTENT, encoding="utf-8")
+        for command in (f"cat {path}", f"head -n 5000 {path}"):
+            self.assertEqual(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}), {})
+        self.assertFalse(ps_calls.exists())
+
+        inside_link = self.repo / "inside-link.txt"
+        inside_link.symlink_to(self.path)
+        command = f"cat {path} {shlex.quote(str(inside_link))}"
+        self.assert_deny(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}))
+        self.assertTrue(ps_calls.exists())
 
     def test_preflight_probes_at_most_a_fixed_prefix(self):
         self.set_config("[token_guard]\nbulk_reader = false\n")

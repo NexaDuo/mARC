@@ -18,6 +18,9 @@ MAX_WORKER_INPUT_BYTES = 256 * 1024
 MAX_SUMMARY_BYTES = 16 * 1024
 MAX_WORKER_SECONDS = 45  # Leave time for the hook to return its replacement.
 READ_TOOLS = ('Read', 'View', 'view_file', 'ViewSource', 'ReadFile')
+SHELL_TOOLS = ('Bash', 'run_command', 'RunCommand')
+SAMPLE_TOOLS = ('head', 'tail')
+COUNT_FLAGS = ('-n', '-c', '--lines', '--bytes')
 RANGE_KEYS = ('limit', 'offset', 'StartLine', 'EndLine', 'ContentOffset', 'pages')
 REVIEWER_NAMES = ('sec', 'rev', 'security', 'review')
 
@@ -103,23 +106,23 @@ def read_path(inputs):
     return inputs.get('file_path') or inputs.get('path') or inputs.get('AbsolutePath')
 
 
-def bounded_sample(tool, args):
-    # Recognize normal head/tail sampling. A minus for head means "all but"
-    # and a plus for tail means "from here onward". Follow mode and unfamiliar
-    # options stay subject to the conservative large-file probe.
+def bounded_sample(tool, args, max_lines):
+    # Recognize ordinary head/tail sampling within the configured limits.
+    # A minus for head means "all but"; a plus for tail means "from here onward".
     count_prefix = '+' if tool == 'head' else '-'
+    has_count = False
     options = iter(args)
     for arg in options:
         if arg == '--':
             break
-        if arg in ('-n', '-c', '--lines', '--bytes'):
-            count = next(options, '')
+        if arg in COUNT_FLAGS:
+            flag, count = arg, next(options, '')
         elif arg.startswith(('--lines=', '--bytes=')):
-            count = arg.partition('=')[2]
+            flag, _, count = arg.partition('=')
         elif arg.startswith(('-n', '-c')):
-            count = arg[2:]
+            flag, count = arg[:2], arg[2:]
         elif re.fullmatch(r'-[0-9]+', arg):
-            count = arg[1:]
+            flag, count = '-n', arg[1:]
         elif tool == 'tail' and re.fullmatch(r'\+[0-9]+', arg):
             return False
         elif arg.startswith('-') and arg not in ('-', '-q', '-v', '--quiet', '--silent', '--verbose'):
@@ -128,29 +131,61 @@ def bounded_sample(tool, args):
             continue
         if count.startswith(count_prefix):
             count = count[1:]
-        if not re.fullmatch(r'[0-9]+[A-Za-z]*', count):
+        if not re.fullmatch(r'[0-9]+', count):
             return False
-    return True
+        count = count.lstrip('0') or '0'
+        cap = str(MAX_PROBE_BYTES if flag in ('-c', '--bytes') else max_lines)
+        if (len(count), count) > (len(cap), cap):
+            return False
+        has_count = True
+    return has_count or max_lines >= 10
 
 
-def shell_read_paths(inputs):
+def shell_reads(inputs):
     command = inputs.get('command') or inputs.get('CommandLine') or ''
     for match in re.finditer(r'\b(cat|less|more|head|tail)[ \t]+([^&;|><\n]+)', command):
         try:
             args = shlex.split(match[2])
         except ValueError:
             continue
-        if match[1] in ('head', 'tail') and bounded_sample(match[1], args):
+        if args:
+            yield match[1], args
+
+
+def shell_read_paths(commands, max_lines):
+    for tool, args in commands:
+        sampling = tool in SAMPLE_TOOLS
+        if sampling and bounded_sample(tool, args, max_lines):
             continue
-        yield from (arg for arg in args if not arg.startswith('-'))
+        operands = iter(args)
+        for arg in operands:
+            if arg == '--':
+                yield from operands
+                break
+            if sampling and arg in COUNT_FLAGS:
+                next(operands, None)
+            elif not arg.startswith('-'):
+                yield arg
 
 
-def exceeds_limit(path, max_lines):
-    # This pre-permission probe never inspects external paths or reads an
-    # unbounded line. An inconclusive byte-capped prefix leaves the tool call
-    # to the harness's normal permission and size checks.
-    target = os.path.realpath(path)
-    if not in_project(target) or not os.path.isfile(target):
+def project_candidates(paths):
+    root = project_root()
+    for path in paths:
+        target = os.path.realpath(path)
+        try:
+            contained = os.path.commonpath((root, target)) == root
+        except ValueError:
+            # On Windows a path can name a drive other than the project drive.
+            continue
+        if contained and os.path.isfile(target):
+            yield target
+
+
+def exceeds_limit(target, max_lines):
+    # The candidate was canonicalized before reviewer checks. Reject any
+    # path that now resolves somewhere else before opening it. The bounded
+    # prefix makes even an unusually long single line safe to probe.
+    if os.path.realpath(target) != target or not os.path.isfile(target):
         return False
     flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     with os.fdopen(os.open(target, flags), 'rb') as stream:
@@ -162,15 +197,6 @@ def exceeds_limit(path, max_lines):
     if len(data) <= MAX_PROBE_BYTES and prefix and not prefix.endswith(b'\n'):
         lines += 1
     return lines > max_lines
-
-
-def read_candidates(tool, inputs):
-    if tool in READ_TOOLS:
-        path = read_path(inputs)
-        return (path,) if path else ()
-    if tool in ('Bash', 'run_command', 'RunCommand'):
-        return tuple(shell_read_paths(inputs))
-    return ()
 
 
 def pre_tool_use(paths, config):
@@ -271,8 +297,15 @@ def main():
         return
     event = payload.get('hook_event_name', 'PreToolUse')
     if event == 'PreToolUse':
-        paths = read_candidates(tool, inputs)
-        if not paths:
+        if tool in READ_TOOLS:
+            path = read_path(inputs)
+            if not path:
+                return
+        elif tool in SHELL_TOOLS:
+            commands = tuple(shell_reads(inputs))
+            if not commands:
+                return
+        else:
             return
     elif event != 'PostToolUse' or tool != 'Read':
         return
@@ -280,15 +313,16 @@ def main():
     config = guard_config()
     if not config['enabled']:
         return
-    if event == 'PreToolUse' and tool == 'Read' and config['bulk_reader'] and in_project(paths[0]):
-        # No allow override: the original Read must pass its own permission
-        # checks and complete before a PostToolUse hook can summarize it.
-        return
-    if reviewer_session(payload):
-        return
     if event == 'PreToolUse':
-        pre_tool_use(paths, config)
-    elif config['bulk_reader']:
+        if tool == 'Read' and config['bulk_reader']:
+            # No allow override: the original Read must pass its permissions
+            # and complete before a PostToolUse hook can summarize it.
+            return
+        paths = (path,) if tool in READ_TOOLS else shell_read_paths(commands, config['max_read_lines'])
+        targets = tuple(project_candidates(paths))
+        if targets and not reviewer_session(payload):
+            pre_tool_use(targets, config)
+    elif config['bulk_reader'] and not reviewer_session(payload):
         post_tool_use(payload, inputs, config)
 
 
