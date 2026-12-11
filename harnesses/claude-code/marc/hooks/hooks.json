@@ -56,6 +56,15 @@
             "command": "script=\"${CLAUDE_PLUGIN_ROOT:-$PWD}/hooks/outdated-recheck.sh\"; if [ -f \"$script\" ]; then bash \"$script\" 2>/dev/null; else st=\"${MARC_STATE_DIR:-$HOME/.claude/marc-state}/hook-missing\"; mkdir -p \"$st\" 2>/dev/null; sid=\"$(cat 2>/dev/null | LC_ALL=C sed -n -e 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' -e 's/.*\"conversationId\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n1)\"; sid=\"${sid:-${ANTIGRAVITY_CONVERSATION_ID:-$PPID}}\"; mk=\"$st/$(printf '%s' \"${sid:-nosession}_outdated-recheck.sh\" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')\"; if [ ! -f \"$mk\" ]; then echo \"[mARC] hook script not found: $script (is CLAUDE_PLUGIN_ROOT set for this harness?)\" >&2;  touch \"$mk\" 2>/dev/null; fi; fi; exit 0"
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then bash \"${CLAUDE_PLUGIN_ROOT}/scripts/read-guard.sh\"; fi"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -75,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT:-$PWD}/scripts/read-guard.sh\""
+            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then bash \"${CLAUDE_PLUGIN_ROOT}/scripts/read-guard.sh\"; fi"
           }
         ]
       }

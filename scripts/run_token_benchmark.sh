@@ -1394,8 +1394,14 @@ JSON
         claude plugin install marc@nexaduo
 
         mkdir -p .agents
-        echo "[telemetry]" > .agents/team.toml
-        echo "enabled = true" >> .agents/team.toml
+        cat << CONFIG > .agents/team.toml
+[telemetry]
+enabled = true
+[token_guard]
+enabled = false
+max_read_lines = 999999
+bulk_reader = false
+CONFIG
 
         for idx in "${!TASK_NAMES[@]}"; do
             name="${TASK_NAMES[$idx]}"
@@ -1419,6 +1425,7 @@ JSON
 enabled = true
 [token_guard]
 max_read_lines = $ARM_BD_MAX_READ_LINES
+bulk_reader = false
 CONFIG
 
     for idx in "${!TASK_NAMES[@]}"; do
@@ -1429,12 +1436,14 @@ CONFIG
         run_claude_safely "$prompt" "$PWD/post-$name.jsonl" "$HOME/.claude/marc-state-b-$name" "$ITERATIONS" "arm B / task=$name"
     done
 
-    echo "--- RUNNING ARM C ($CURRENT_REF with guard=999999) ---"
+    echo "--- RUNNING ARM C ($CURRENT_REF with read guard disabled) ---"
     cat << CONFIG > .agents/team.toml
 [telemetry]
 enabled = true
 [token_guard]
+enabled = false
 max_read_lines = 999999
+bulk_reader = false
 CONFIG
 
     for idx in "${!TASK_NAMES[@]}"; do
@@ -1449,7 +1458,8 @@ CONFIG
     # Issue #324: arm D actually exercises the bulk-reader execution layer
     # #322 shipped -- until this arm existed, NO benchmark arm ever set
     # `bulk_reader = true`, so the feature it measures could never be
-    # measured (arm B/C above only ever toggle max_read_lines). Runs against
+    # measured. Arms B/C keep delegation off explicitly after #518 changed
+    # the shipped defaults. Runs against
     # ARM_D_TASK ONLY (not the full task set) -- these are real, billed
     # `claude` invocations through the worker delegation path, and only
     # ARM_D_TASK is verified to deterministically trip the guard's
@@ -1467,11 +1477,8 @@ CONFIG
     # instead of denying actually helps. scripts/benchmark_report.py prints
     # this exact B-vs-D contrast explicitly, by name, for the same reason.
     #
-    # THIS ARM DOES NOT FEED THE BADGE. Per #303/#305 the badge is fed the
-    # SHIPPED-DEFAULT arm, and `bulk_reader` defaults to OFF (see
-    # docs/team.toml.example) -- arm D is opt-in-on-opt-in and nobody ships
-    # it by default. token-benchmark.yml's "Generate Dashboard Files" step
-    # is unchanged by this arm and continues reading only
+    # The badge needs a control run. Arm D measures only the forced bulk-read
+    # workload and does not have a control run. The workflow continues reading
     # baseline-control.jsonl / toggle_baseline-control.jsonl / arm B+C
     # neutral files -- see the comment there.
     echo "--- RUNNING ARM D ($CURRENT_REF with guard=$ARM_BD_MAX_READ_LINES + bulk_reader=true, task=$ARM_D_TASK only) ---"

@@ -166,24 +166,17 @@ jobs:
       # task alone (the original, verbatim board.py task this badge always
       # represented pre-#275) — same semantics as before, now explicitly one
       # task among several rather than implicitly the only one.
-      # Issue #303: --badge-current is `toggle_baseline-control.jsonl` (arm
-      # C, guard=999999, i.e. structurally off), NOT `post-control.jsonl`
-      # (arm B, guard=350) — the read-guard ships opt-in and DISABLED (no
-      # `[token_guard]` in .agents/team.toml; the template ships it
-      # commented out), so arm C's guard-off, same-commit behavior is what a
-      # real user on the shipped default actually experiences. Arm A
-      # (baseline-control.jsonl, the previous release) also never configures
-      # `[token_guard]`, so this keeps both sides of the badge's diff on the
-      # same "guard off" footing. Feeding the badge arm B previously
-      # inverted its sign relative to reality (run 34987534132: -68.9% from
-      # arm B vs +35.0% from arm C on the exact same current-commit data).
+      # Issues #303 and #518: the badge compares the control task with the
+      # guard disabled in both arms. Arm C (toggle_baseline-control.jsonl) and
+      # arm A (baseline-control.jsonl) explicitly opt out of the new defaults.
+      # Arm B measures guard-only behavior separately.
       # --path stays `post-control.jsonl` for the markdown trend chart only
       # (unrelated to the badge computation as of this fix).
       # Issue #296: also feed the "neutral" task's noise-floor pair.
       # `neutral` is the task the guard structurally cannot fire on, so any
       # gap between two arms that only differ by the guard's threshold is
       # pure measurement noise, not a guard effect. That pairing MUST be
-      # same-commit — arm C (toggle_baseline, guard=999999) vs arm B
+      # same-commit — arm C (toggle_baseline, guard off) vs arm B
       # (toggle_post, guard=350), the codebase's own "Causal Proof" pairing
       # — never baseline-neutral.jsonl/post-neutral.jsonl (arm A, the
       # PREVIOUS release, vs arm B). That inter-release pairing differs by
@@ -206,17 +199,8 @@ jobs:
       # a push to main, a PR, or a dispatch left at the default
       # `real_run=false` never reaches here (job summary + artifact only,
       # same as always).
-      # Issue #324: arm D (bulk_reader=true, bulk_read_forced task only)
-      # deliberately does NOT appear anywhere in this step. The badge must
-      # be fed the SHIPPED-DEFAULT arm (#303/#305), and `bulk_reader`
-      # defaults to OFF (docs/team.toml.example) -- arm D is an opt-in
-      # execution-layer measurement, never a configuration any shipped
-      # release actually runs with. --badge-current stays
-      # toggle_baseline-control.jsonl (arm C, guard=999999, bulk_reader
-      # absent/off) precisely because that IS the shipped default. See
-      # scripts/benchmark_report.py's dedicated "Execution Layer Proof"
-      # section (arm B vs arm D) for where arm D's own numbers are reported
-      # instead -- report.txt in the job summary, not this badge.
+      # Arm D runs only the forced bulk-read workload. Its lead-session
+      # telemetry is reported separately and excludes the tool-free worker.
       - name: Generate Dashboard Files
         if: steps.run_benchmark.outputs.real_run == 'true'
         run: |

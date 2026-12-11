@@ -63,7 +63,14 @@
       "id": "read-guard",
       "event": "pre_tool_use",
       "kind": "inline",
-      "command": "bash \"${{{ plugin_root_env }}:-$PWD}/scripts/read-guard.sh\""
+      "command": "if [ -n \"${{{ plugin_root_env }}:-}\" ]; then bash \"${{{ plugin_root_env }}}/scripts/read-guard.sh\"; fi"
+    },
+    {
+      "id": "read-guard-summary",
+      "event": "post_tool_use",
+      "kind": "inline",
+      "claude_code_matcher": "Read",
+      "command": "if [ -n \"${{{ plugin_root_env }}:-}\" ]; then bash \"${{{ plugin_root_env }}}/scripts/read-guard.sh\"; fi"
     }
   ]
 }

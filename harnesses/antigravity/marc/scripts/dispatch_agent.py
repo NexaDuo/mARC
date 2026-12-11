@@ -132,10 +132,8 @@ ROLE_TO_AGENT: Dict[str, str] = {
     "research": "research",
     "arch": "architect",  # read-only advisor (#388)
     "architect": "architect",
-    # Minimal-tool worker (issue #320, #322/#323 review): read-only-by-design
-    # specialist the read-guard hook delegates untrusted-file summarization
-    # to. Kept distinct from "research" (which carries Bash/WebFetch/
-    # WebSearch) precisely because it must have no execution surface.
+    # Compatibility route for the former path-based worker (#320/#323).
+    # The read guard now uses its own tool-free worker (#518).
     "bulk-reader": "bulk-reader",
 }
 

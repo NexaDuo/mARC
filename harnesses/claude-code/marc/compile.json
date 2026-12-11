@@ -19,6 +19,7 @@
     "token-guard",
     "outdated-recheck",
     "token-telemetry",
-    "read-guard"
+    "read-guard",
+    "read-guard-summary"
   ]
 }
