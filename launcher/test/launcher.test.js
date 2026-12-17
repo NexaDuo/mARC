@@ -7,9 +7,10 @@ import { rmSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStyle, stripControls } from '../lib/style.js';
-import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, tempRoots, HARNESSES } from '../lib/main.js';
+import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, lockedPluginError, tempRoots, HARNESSES } from '../lib/main.js';
 import { tagToNpm, npmToTag } from '../lib/version.js';
-import { safeValue, spawnSpec, resolveExecutable, createRunner } from '../lib/process.js';
+import { safeValue, spawnSpec, resolveExecutable, createRunner, COMMAND_TIMEOUT_MS } from '../lib/process.js';
+import { createProgress } from '../lib/progress.js';
 import { classifyMarketplace, enrichMarketplaces, describeSource, redactSource, safeVersion, parsePlugins, parseMarketplaces, marketplaceWarnings, marketplaceMatches, sourceHasPointer, readCatalogSource } from '../lib/lists.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -881,15 +882,15 @@ test('strip regex covers ALM, Mongolian vowel separator and word-joiner range', 
   }
 });
 
-test('buffered color mode keeps a line for a harness not registered via begin()', () => {
+test('color mode prints lines as they come, grouped under one header per harness (#498)', () => {
   const logs = [];
   const out = makeOut(l => logs.push(l), createStyle({ env: { FORCE_COLOR: '1' }, isTTY: false }));
-  out.begin(['claude']);
-  out.line('codex', 'warn', 'codex: late');
   out.line('claude', 'warn', 'claude: early');
+  assert.equal(logs.length, 2, 'printed at once: header + line, nothing buffered');
+  out.line('codex', 'warn', 'codex: late');
   out.flush();
   const text = logs.map(l => l.replace(SGR, ''));
-  assert.deepEqual(text.filter(l => /late|early/.test(l)), ['  ! claude: early', '  ! codex: late']);
+  assert.deepEqual(text, ['# claude', '  ! claude: early', '', '# codex', '  ! codex: late']);
 });
 
 test('result detail reflects the outcome, not a pre-consent warning; doctor exceptions show the error', async () => {
@@ -2048,4 +2049,238 @@ test('#466 round 2 (REV-5/6): a row with no path is worded apart; a missing row 
   const list = JSON.stringify(JSON.parse(fixtures.claude).map(r => r.scope === 'project' ? { ...r, version: '26.11.14' } : r));
   const d = await doctorRun('claude', { list });
   assert.ok(d.text.some(l => l.includes('project path was not reported by the harness')) && !d.text.some(l => l.includes('--all-scopes') || l.includes('no longer exists')), d.text.join('|'));
+});
+
+// #498: progress during slow native commands, and per-harness output.
+function fakeTimers() {
+  const t = { ms: 0, cb: null, cleared: 0, now: () => t.ms,
+    setInterval: cb => { t.cb = cb; return { unref() {} }; }, clearInterval: () => { t.cb = null; t.cleared++; } };
+  t.at = ms => { t.ms = ms; if (t.cb) t.cb(); };
+  return t;
+}
+function fakeStream(isTTY, columns = 80) {
+  const s = { isTTY, columns, chunks: [], write(c) { s.chunks.push(c); return true; } };
+  return s;
+}
+// What a terminal would show after a series of \r-redrawn writes.
+function screen(text) {
+  let line = '';
+  for (const part of text.split('\r')) line = part + line.slice(part.length);
+  return line;
+}
+
+test('progress (TTY): first frame at once, live elapsed time and timeout, kept after the command until clear()', async () => {
+  const t = fakeTimers(), stream = fakeStream(true);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  let finish;
+  const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+  assert.equal(stream.chunks.length, 1, 'the first frame is drawn before any timer tick');
+  assert.match(screen(stream.chunks[0]), /running codex plugin list --json {2}0s \(timeout 120s\)/);
+  t.at(1200);
+  t.at(12400);
+  const shown = stream.chunks.join('');
+  assert.ok(stream.chunks.every(c => c.startsWith('\r')), 'every frame redraws in place');
+  assert.match(screen(shown), /running codex plugin list --json {2}12s \(timeout 120s\)/);
+  assert.ok(!shown.includes('\x1b') && !shown.includes('\n'), 'no escape sequences, no newline');
+  const before = stream.chunks.length;
+  finish('out');
+  assert.equal(await done, 'out');
+  assert.equal(t.cleared, 1, 'the animation stops');
+  assert.equal(stream.chunks.length, before, '#502: nothing is erased when the command ends');
+  assert.match(screen(stream.chunks.join('')), /12s \(timeout 120s\)/, 'the line stays on screen');
+  p.clear();
+  assert.equal(screen(stream.chunks.join('')).trim(), '', 'clear() erases it');
+  p.clear();
+  assert.equal(stream.chunks.length, before + 1, 'a second clear() writes nothing');
+});
+
+test('progress (TTY): consecutive commands overwrite each other with no erase in between (#502)', async () => {
+  const t = fakeTimers(), stream = fakeStream(true);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  await p.track('running codex plugin marketplace list --json', async () => { t.at(1000); });
+  const n = stream.chunks.length;
+  await p.track('running agy plugin list --json', async () => {});
+  const next = stream.chunks.slice(n);
+  assert.equal(next.length, 1, 'only the new first frame');
+  assert.ok(next[0].trim() !== '' && /^\r[|/\\-] running agy/.test(next[0]), 'it overwrites; no blank frame');
+  assert.equal(screen(stream.chunks.join('')).trimEnd(), '| running agy plugin list --json  0s (timeout 120s)', 'no remnant of the longer previous line');
+});
+test('progress (TTY): line fits the terminal width, survives a failing command, ASCII without unicode', async () => {
+  const t = fakeTimers(), stream = fakeStream(true, 30);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  const done = p.track('running codex plugin marketplace list --json', () => new Promise((_, rej) => { t.at(2000); rej(new Error('boom')); }));
+  await assert.rejects(done, /boom/);
+  assert.equal(t.cleared, 1);
+  p.clear();
+  assert.ok(stream.chunks.every(c => c.replace(/\r/g, '').length <= 29), 'at most columns-1 visible characters, erase included');
+  assert.match(stream.chunks[0], /^\r[|/\\-] /);
+  assert.equal(screen(stream.chunks.join('')).trim(), '');
+});
+test('progress (non-TTY and TERM=dumb): plain lines only after 10s, then every 30s, no control characters', async () => {
+  for (const [isTTY, env] of [[false, {}], [true, { TERM: 'dumb' }]]) {
+    const t = fakeTimers(), stream = fakeStream(isTTY);
+    const p = createProgress({ stream, env, timeoutMs: 120000, timers: t });
+    assert.equal(p.tty, false);
+    let finish;
+    const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+    t.at(9999);
+    assert.equal(stream.chunks.length, 0, 'a fast command prints nothing');
+    t.at(10000); t.at(39999);
+    assert.deepEqual(stream.chunks, ['running codex plugin list --json: still running after 10s (timeout 120s)\n']);
+    t.at(40000);
+    assert.equal(stream.chunks.length, 2);
+    assert.match(stream.chunks[1], /after 40s \(timeout 120s\)\n$/);
+    finish();
+    await done;
+    const all = stream.chunks.join('');
+    assert.ok(!/[\r\x1b]/.test(all), 'no CR or ESC in non-TTY output');
+    assert.equal(stream.chunks.length, 2, 'nothing written on completion');
+  }
+});
+
+test('install prints each harness section before reading the next harness, plain and color (#498)', async () => {
+  for (const color of [false, true]) {
+    const events = [];
+    const calls = [];
+    const base = runner(calls);
+    const run = async (h, args, options) => { events.push(`run ${h} ${args.join(' ')}`); return base(h, args, options); };
+    const env = color ? { FORCE_COLOR: '1' } : {};
+    await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'], { release, run,
+      log: l => events.push(`log ${String(l).replace(SGR, '')}`), isTTY: false, env, stdoutIsTTY: false, columns: 20,
+      home: '/nonexistent/home', stderr: fakeStream(false) });
+    const claudeLine = events.findIndex(e => /^log +(\* )?claude: /.test(e));
+    const codexRead = events.indexOf('run codex plugin list --json');
+    assert.ok(claudeLine >= 0 && codexRead >= 0, events.join('\n'));
+    assert.ok(claudeLine < codexRead, `color=${color}: claude section printed before the codex read:\n${events.join('\n')}`);
+  }
+});
+
+test('Claude --scope warning closes the Claude section, before the next harness (#498)', async () => {
+  const logs = [];
+  await main(['install', '--dry-run', '--harness', 'claude', '--harness', 'codex', '--scope', 'project'], { release, run: runner([]),
+    log: l => logs.push(l), isTTY: false, env: {}, stdoutIsTTY: false, home: '/nonexistent/home', stderr: fakeStream(false) });
+  const warn = logs.findIndex(l => /^Claude may edit .*\(project scope\)$/.test(l));
+  const firstCodex = logs.findIndex(l => /^codex/.test(l));
+  const lastClaude = logs.findLastIndex(l => /^claude/.test(l));
+  assert.ok(warn > lastClaude && warn < firstCodex, logs.join('\n'));
+});
+
+test('progress (TTY): width is re-read on every draw and the erase never wraps', async () => {
+  const t = fakeTimers(), stream = fakeStream(true, 80);
+  const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
+  let finish;
+  const done = p.track('running codex plugin marketplace list --json', () => new Promise(r => { finish = r; }));
+  t.at(1000);
+  assert.ok(stream.chunks[0].length > 30);
+  const wide = stream.chunks.length;
+  stream.columns = 20;
+  t.at(2000);
+  finish();
+  await done;
+  p.clear();
+  assert.ok(stream.chunks.slice(wide).every(c => c.replace(/\r/g, '').length <= 19), stream.chunks.map(c => JSON.stringify(c)).join('\n'));
+});
+
+test('every native command is tracked with its label and the enforced timeout; output clears the status line', async () => {
+  const seen = [];
+  let clears = 0;
+  const progress = { tty: false, clear: () => { clears++; }, track: async (label, fn) => { seen.push(label); return fn(); } };
+  const calls = [];
+  const logs = [];
+  await main(['install', '--dry-run', '--harness', 'codex'], { release, run: runner(calls), log: l => logs.push(l), isTTY: false,
+    env: {}, stdoutIsTTY: false, home: '/nonexistent/home', progress });
+  assert.deepEqual(seen, calls.map(([h, args]) => `running ${h} ${args.join(' ')}`));
+  assert.ok(seen.includes('running codex plugin list --json'));
+  assert.ok(clears >= logs.length && logs.length > 0, 'each log line clears the status line first');
+  assert.equal(COMMAND_TIMEOUT_MS, 120000);
+  const src = await readFile(path.join(ROOT, 'launcher/lib/process.js'), 'utf8');
+  assert.match(src, /}, COMMAND_TIMEOUT_MS\);/, 'the runner enforces the displayed limit');
+});
+
+// #502: the launcher clears the status line before prompts and when main ends.
+function recordingProgress(events) {
+  return { tty: true, clear: () => events.push('clear'), track: async (label, fn) => { events.push(`track ${label}`); return fn(); } };
+}
+
+test('main clears the status line before the consent prompt and on return (#502)', async () => {
+  const events = [];
+  const calls = [];
+  const code = await main(['install', '--harness', 'codex'], { release, run: freshRunner(calls), log: () => events.push('log'), isTTY: true,
+    env: {}, stdoutIsTTY: false, home: '/nonexistent/home', progress: recordingProgress(events), confirm: async () => { events.push('confirm'); return false; } });
+  assert.equal(code, 1);
+  const c = events.indexOf('confirm');
+  assert.ok(c > 0 && events[c - 1] === 'clear', events.join('\n'));
+  assert.equal(events.at(-1), 'clear', 'cleared when main returns');
+});
+
+test('main clears the status line right before the scope prompt (#502)', async t => {
+  const s = await scopedRegistry(t), events = [];
+  await main(['install', '--harness', 'claude'], baseOpts(s, { isTTY: true, log: () => events.push('log'), progress: recordingProgress(events),
+    confirm: async () => false, selectScopes: async () => { events.push('select'); return []; } }));
+  const at = events.indexOf('select');
+  assert.ok(at > 0 && events.slice(0, at).some(e => e.startsWith('track ')), events.join('\n'));
+  assert.equal(events[at - 1], 'clear', events.join('\n'));
+});
+
+test('main clears the status line right before the typed replace prompt (#502)', async () => {
+  const events = [];
+  await force(['install', '--force', '--harness', 'claude'], { claude: { markets: [LOCAL.claude], plugins: [] } }, {},
+    { isTTY: true, log: () => events.push('log'), progress: recordingProgress(events), confirm: async () => { events.push('confirm'); return true; },
+      confirmLocal: async () => { events.push('typed'); return ''; } });
+  const at = events.indexOf('typed');
+  assert.ok(at > 0 && events.slice(0, at).some(e => e.startsWith('track ')), events.join('\n'));
+  assert.equal(events[at - 1], 'clear', events.join('\n'));
+});
+
+test('main clears the status line when it throws (#502)', async () => {
+  const events = [];
+  const run = async () => { throw new Error('should not run'); };
+  await assert.rejects(main(['install', '--yes'], { release, run, log: () => events.push('log'), isTTY: false, env: {}, stdoutIsTTY: false,
+    home: '/nonexistent/home', discover: () => { throw new Error('absent'); }, progress: recordingProgress(events) }), /No supported harness/);
+  assert.equal(events.at(-1), 'clear');
+});
+
+// #503: agy cannot move a plugin folder another process holds open (Windows).
+const LOCKED = 'agy plugin install C:/t/marc-x/release/harnesses/antigravity/marc failed (1): Error: failed to copy plugin: moving the installed plugin C:\\Users\\u\\.gemini\\config\\plugins\\marc aside: rename C:\\Users\\u\\.gemini\\config\\plugins\\marc C:\\Users\\u\\.gemini\\config\\plugins\\.install-123\\previous: Access is denied.';
+
+test('locked agy plugin folder on Windows gives an actionable diagnostic with the kept version (#503)', async () => {
+  const calls = [];
+  const run = async (h, args) => { calls.push([h, args]); return JSON.stringify([{ name: 'marc', enabled: true, version: '26.11.25.7' }]); };
+  const e = await lockedPluginError(new Error(LOCKED), { run, platform: 'win32' });
+  assert.match(e.message, /another process has files open in ~\/\.gemini\/config\/plugins\/marc/);
+  assert.match(e.message, /Antigravity session/);
+  assert.match(e.message, /Installed marc is still 26\.11\.25\.7\./);
+  assert.match(e.message, /Close those sessions and windows, then run the same npx @nexaduo\/marc command again/);
+  assert.match(e.message, /agy said: .*Access is denied\./);
+  assert.deepEqual(calls, [['agy', ['plugin', 'list', '--json']]], 'only a read-only re-list; no retry, no process listing');
+  // Localized OS text does not matter: agy's own wording is the key.
+  const pt = await lockedPluginError(new Error(LOCKED.replace('Access is denied.', 'Acesso negado.')), { run, platform: 'win32' });
+  assert.match(pt.message, /Antigravity session/);
+  const unlisted = await lockedPluginError(new Error(LOCKED), { run: async () => { throw new Error('list failed'); }, platform: 'win32' });
+  assert.match(unlisted.message, /The installed version could not be read\./);
+  const two = await lockedPluginError(new Error(LOCKED), { run: async () => JSON.stringify([{ name: 'marc', version: '26.11.25.7' }, { name: 'marc', version: '26.12.8' }, { name: 'marc', version: '26.12.8' }]), platform: 'win32' });
+  assert.match(two.message, /Installed marc is still 26\.11\.25\.7, 26\.12\.8\./, 'every distinct version, not only the first row');
+  const none = await lockedPluginError(new Error(LOCKED), { run: async () => '[]', platform: 'win32' });
+  assert.match(none.message, /marc is not listed as installed\./);
+});
+
+test('other agy failures and non-Windows platforms keep the raw error (#503)', async () => {
+  const run = async () => { throw new Error('must not re-list'); };
+  for (const [msg, platform] of [[LOCKED, 'linux'], [LOCKED, 'darwin'], ['agy plugin install x failed (1): Error: invalid manifest', 'win32']]) {
+    const original = new Error(msg);
+    assert.equal(await lockedPluginError(original, { run, platform }), original);
+  }
+});
+
+test('Antigravity locked-folder failure cleans up, does not retry or enable, and surfaces the diagnostic (#503)', async t => {
+  const dir = await temp(t), calls = [];
+  const base = agyRunner(calls);
+  const run = async (h, args, options) => {
+    if (h === 'agy' && args[1] === 'install') { calls.push([h, args, options]); throw new Error(LOCKED); }
+    return base(h, args, options);
+  };
+  await assert.rejects(installAgy({ run, release, tmpRoot: dir, platform: 'win32' }), /Antigravity session.*Installed marc is still 26\.11\.25\./s);
+  assert.deepEqual(await readdir(dir), [], 'temp clone removed');
+  assert.equal(calls.filter(([h, a]) => h === 'agy' && a[1] === 'install').length, 1, 'no retry');
+  assert.ok(!calls.some(([h, a]) => h === 'agy' && a[1] === 'enable'));
 });

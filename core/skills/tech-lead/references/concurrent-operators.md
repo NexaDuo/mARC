@@ -59,3 +59,26 @@ the full resolution (live/retired claims, suspected forgeries, reasons).
   operator prints a warning without changing the decision or exit code.
   (origin: #419 · 2026-11-25)
 <!-- /rules:origin-required -->
+
+#### Board reconciliation and branch freshness
+
+**Reconcile on trigger, never once-per-session**:
+```bash
+python3 "{{ bundled_scripts_dir }}/board.py" reconcile --json
+```
+<!-- rules:origin-required -->
+- **Only three triggers (not session start)**: work that could collide with
+  an in-flight item; the user asking about status/pending/in-flight work; a
+  merge/Done transition. Recovery/proactive sweeps stay opt-in, user-requested
+  only. Autonomous scheduled/cadence discovery-and-triage is considered and
+  rejected against this rule — see `invariants-card.md`.
+  (origin: #123 · 2026-07-16)
+<!-- /rules:origin-required -->
+Digest: `id/title/status/assignee/linked_pr`, recent merges, release/version
+and `origin/main` drift; degrades gracefully if unconfigured. Never skip the
+pre-merge `@sec` gate even for pre-session work (recover with a retroactive
+review).
+
+**Branch from freshly-fetched `origin/main`, always** (`gh pr merge` doesn't
+advance local `main`): `git fetch origin && git checkout -b <branch>
+origin/main`. Stale PR → `gh pr update-branch <N>`, never re-cut the branch.

@@ -62,6 +62,15 @@ Think of your project as an IRC channel. `@techlead` holds channel-operator stat
 
 Roster and how teams coordinate: [docs/teams.md](docs/teams.md).
 
+## Integration profiles
+
+mARC uses pull requests by default, including when a repository has no
+`.agents/team.toml`. An owner can opt into serial fast-forward integration
+with top-level `integration = "ff"`. Both paths require independent security
+and correctness reviews on the exact candidate commit. The FF workflow uses
+detached review records and the bundled offline verifier.
+[PR and FF setup](core/skills/tech-lead/references/integration.md)
+
 ## Learn more
 
 - [Install, update, bind to a repo](docs/install.md)

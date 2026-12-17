@@ -8,6 +8,100 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.11] - 2026-12-11
+
+### Added
+- Tech-lead (#520) supports an explicit fast-forward integration profile.
+  The verifier requires separate security and correctness PASS records tied
+  to the final candidate SHA and checks the reviewed target SHA before
+  returning the candidate. A rebase requires fresh evidence. The default
+  PR workflow stays in place. Dispatch references load by task.
+
+### Changed
+- The Claude Code read guard and bulk reader (#518) now default to on.
+  The tool-free Haiku worker summarizes complete in-project text reads
+  after Claude authorizes them. Set `enabled = false` under `[token_guard]`
+  to turn off the guard, or `bulk_reader = false` to keep deny-only behavior.
+- Eng-director (#519) can size model tiers for routine work and report-only
+  exploratory audits within the approved budget and existing routes. Formal
+  review routing and owner-pinned decisions keep their existing authority.
+
+### Fixed
+- SessionStart (#514, #524) now refuses `team.toml` links targeting files
+  outside the checkout, Git metadata, ignored files, or files missing from the
+  project commit or index. A refused primary config stops the dump before
+  legacy fallback. Linked configs require a Git-trusted project at the
+  worktree top level. Resolving a symbolic file requires `realpath` or Python 3.
+  Ordinary config files keep working without those tools.
+
+## [26.12.9] - 2026-12-09
+
+### Added
+- Dispatch (#508): detached and sync dispatches run Claude, agy and Codex workers in their JSON
+  mode (Claude and agy `--output-format json`, Codex `exec --json`); Copilot is unchanged. `result.json` records
+  `harness_session_id`, numeric `usage` (finite values below 2^63 only, never text), `harness_status`
+  and the final `result` text (with `result_truncated` at the cap). Raw `stdout` is kept, and success
+  still follows the exit code. The Codex read-only probe reads its rows only from the real `probe.sh`
+  output in the JSONL stream. Field names come from the docs; real-run checks are proposed in #508.
+
+### Changed
+- Eng-director (#509): the contact probe reports its OS domain (`linux`/`wsl`/`windows`/`macos`) and
+  strict help- or version-derived capabilities (`codex queue`, `claude agents --json`, `notify_when_idle`, agy
+  `stream-json`/`acp`). A team in another OS domain (`--team-domain`) keeps only the inbox, because
+  SendMessage does not cross WSL and native Windows. Binaries resolve only through absolute PATH
+  entries; on Windows, npm's extensionless shim is never chosen over `<name>.cmd`.
+  `operations.md` documents all of it.
+
+### Fixed
+- Hooks (#510): the `team-toml-dump` SessionStart hook reads at most 8,001 bytes of `team.toml`,
+  prints whole lines up to 8,000 bytes, and ends with a pointer to the file when it truncates. An
+  unreadable file prints one clear line. Files within the budget print unchanged.
+
+## [26.12.8.2] - 2026-12-08
+
+### Fixed
+- Launcher (#502): the status line no longer blinks between commands. Each command overwrites
+  the previous line at once, and the line is erased only before normal output, before a prompt
+  and when the launcher exits.
+- Launcher (#503): on Windows, when `agy plugin install` cannot move the installed plugin aside
+  because another process has files open in that folder (most likely an open Antigravity
+  session), the launcher says so and shows the version still installed. It asks you to close
+  those sessions and rerun, with no retry and no process killed. agy keeps the previous install.
+
+## [26.12.8.1] - 2026-12-08
+
+### Fixed
+- Launcher (#498): `npx @nexaduo/marc install` no longer sits silent while a harness check runs.
+  Each native command shows a live status line (command, elapsed seconds, the 120 s timeout) in a
+  terminal, or a plain "still running" line after 10 s when output is not a terminal. Each harness's
+  section prints as soon as its state is read, so in plain output the Claude `--scope` warning
+  now closes the Claude section instead of ending the plan. The plan's commands, consent and exit
+  codes are unchanged.
+
+## [26.12.8] - 2026-12-08
+
+### Added
+- Eng-director (#485): `harness_quota.py` compares quota across harnesses. An unknown quota is
+  never treated as idle, and rerouting is proposal-only: the director proposes moving eligible
+  work and never moves it on its own.
+- Eng-director (#487): `director_schedule.py`, a bounded, opt-in scheduled-review adapter. It
+  sends at most once per ref, installs no schedule, and records completion from transcript
+  evidence only. Validated in a real Codex idle/busy run.
+
+### Changed
+- Eng-director (#486): the skill entry is now under the Codex 8,000 B skill-injection cap, with
+  detail moved to references. A CI size gate keeps it there.
+- Init (#486): the skill entry is now under the same Codex cap, with detail moved verbatim to
+  references and a link check over all skill entries.
+- Codex read-only profile probe covers a trusted project config (#358).
+- `test_installed_harness.py --source` works for Codex and Copilot (#477).
+- `test_token_sentinel.py` is hermetic across harness copies (#386).
+- Plugin rollback is documented as unsupported, with the `team.toml` consequence (#174).
+
+### Fixed
+- Bench (#282): `manifest.json` is built with `jq`, and `git describe` is hardened against refs
+  that start with `-`.
+
 ## [26.11.27] - 2026-11-27
 
 ### Added

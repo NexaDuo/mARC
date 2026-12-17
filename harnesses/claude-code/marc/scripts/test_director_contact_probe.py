@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 PROBE = Path(__file__).resolve().parent / "director_contact_probe.py"
@@ -254,6 +255,206 @@ class ProbeTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertIsNone(d["harnesses"]["codex"]["app_server"])
         self.assertEqual(d["adapters"]["codex"], ["exec-resume", "inbox"])
+
+    def test_os_domain_detection(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dcp", PROBE)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        d = m.detect_os_domain
+        self.assertEqual(d({}, "linux", "Linux version 6.1 (gcc) generic"), "linux")
+        self.assertEqual(d({}, "linux", "Linux version 6.18-microsoft-standard-WSL2"), "wsl")
+        self.assertEqual(d({}, "linux", "Linux version 5 MICROSOFT"), "wsl")
+        self.assertEqual(d({"WSL_DISTRO_NAME": "Ubuntu"}, "linux", "plain"), "wsl")
+        self.assertEqual(d({"WSL_INTEROP": "/run/WSL/1"}, "linux", "plain"), "wsl")
+        self.assertEqual(d({}, "win32", ""), "windows")
+        self.assertEqual(d({}, "cygwin", ""), "windows")
+        self.assertEqual(d({}, "darwin", "Darwin microsoft"), "macos")
+        self.assertIsNone(d({}, "freebsd14", ""))
+        self.assertIn(self.data()["os_domain"], m.OS_DOMAINS)
+
+    def test_capabilities_from_help_only(self):
+        fake(self.bin, "claude",
+             'case "$*" in "agents --help") echo "Usage: claude agents [options]"; echo "  --json  Print sessions" ;; *) echo "2.1.236 (Claude Code)" ;; esac')
+        fake(self.bin, "codex",
+             'case "$*" in "--help") echo "  queue   Queue a message" ;; *) echo "codex 0.172.0" ;; esac')
+        fake(self.bin, "agy",
+             'case "$*" in "--help") echo "stream-json"; echo "  acp  Start ACP" ;; *) echo "1.5.25" ;; esac')
+        c = self.data()["capabilities"]
+        self.assertEqual(c, {"codex_queue": True, "claude_agents_json": True,
+                             "claude_notify_when_idle": True, "agy_stream_json": True,
+                             "agy_acp": True})
+        fake(self.bin, "claude", 'echo "2.1.235 (Claude Code)"')
+        c = self.data()["capabilities"]
+        self.assertIs(c["claude_notify_when_idle"], False)
+        self.assertIs(c["claude_agents_json"], False)
+        d = self.data()
+        for k in ("codex_queue", "claude_agents_json", "claude_notify_when_idle", "agy_stream_json"):
+            self.assertIn(k, d["capability_help"])
+        self.assertIn("NOT an ACK", d["capability_help"]["codex_queue"])
+        self.assertIn("mcp-server", d["capability_help"]["codex_queue"])
+        self.assertIn("no ACK", d["capability_help"]["claude_agents_json"])
+        self.assertIn("mARC itself starts", d["capability_help"]["agy_stream_json"])
+
+    def test_capabilities_unknown_when_absent(self):
+        c = self.data()["capabilities"]
+        self.assertTrue(all(v is None for v in c.values()), c)
+
+    def test_no_send_message_across_domains(self):
+        fake(self.bin, "claude", "echo 2.2.0")
+        fake(self.bin, "tmux", "exit 0")
+        own = self.data()["os_domain"]
+        other = "windows" if own != "windows" else "linux"
+        d = self.data("--team", "a=claude-code", "--team-domain", f"a={other}")
+        t = d["teams"][0]
+        self.assertIs(t["cross_domain"], True)
+        self.assertNotIn("send-message", t["adapters"])
+        self.assertNotIn("multiplexer-interactive", t["adapters"])
+        self.assertIn("inbox", t["adapters"])
+        self.assertIn("inbox", t["note"])
+        self.assertNotIn("Remote Control", t["note"] + d["domain_note"])
+        self.assertNotIn("resume", " ".join(t["adapters"]))
+        d = self.data("--team", "a=claude-code", "--team-domain", f"a={own}")
+        self.assertIn("send-message", d["teams"][0]["adapters"])
+        self.assertNotIn("cross_domain", d["teams"][0])
+        self.assertIn("never cross OS domains", d["domain_note"])
+        r = self.run_probe("--team", "a=claude-code", "--team-domain", "a=beos")
+        self.assertEqual(r.returncode, 2)
+        r = self.run_probe("--team", "a=claude-code", "--team-domain", "zz=wsl")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not given via --team", r.stderr)
+
+    def load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dcp2", PROBE)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_cross_domain_drops_resume_and_steer_keeps_inbox(self):
+        m = self.load()
+        ad = {"codex": ["app-server-steer", "multiplexer-interactive", "exec-resume", "inbox"]}
+        t = m.team_entry("a", "codex", ad, "linux", "windows")
+        self.assertEqual(t["adapters"], ["inbox"])
+        self.assertEqual(m.team_entry("a", "codex", ad, "linux", "linux")["adapters"], ad["codex"])
+
+    def test_unknown_own_domain_fails_closed(self):
+        m = self.load()
+        ad = {"claude-code": ["send-message", "multiplexer-interactive", "resume", "inbox"]}
+        t = m.team_entry("a", "claude-code", ad, None, "wsl")
+        self.assertIs(t["cross_domain"], True)
+        self.assertEqual(t["adapters"], ["inbox"])
+        self.assertIn("unknown", t["warning"])
+        self.assertNotIn("cross_domain", m.team_entry("a", "claude-code", ad, None, None))
+
+    def test_windows_cross_session_minimum(self):
+        m = self.load()
+        self.assertEqual(m.CROSS_SESSION_MIN_WINDOWS, (2, 1, 234))
+        fake(self.bin, "claude", 'echo "2.1.230"')
+        m.detect_os_domain = lambda env: "windows"
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            self.assertIs(m.build([])["claude_cross_session"], False)
+            fake(self.bin, "claude", 'echo "2.1.233"')
+            self.assertIs(m.build([])["claude_cross_session"], False)
+            fake(self.bin, "claude", 'echo "2.1.234"')
+            self.assertIs(m.build([])["claude_cross_session"], True)
+            m.detect_os_domain = lambda env: "linux"
+            fake(self.bin, "claude", 'echo "2.1.230"')
+            self.assertIs(m.build([])["claude_cross_session"], True)
+
+    def test_find_binary_ignores_relative_and_empty_path_entries(self):
+        marker = self.cwd / "ran"
+        fake(self.cwd, "agy", f"touch {marker}; echo 1.0.0")
+        fake(self.cwd, "claude", f"touch {marker}; echo 2.2.0")
+        for path in (":" + str(self.bin), ".", str(self.bin) + os.pathsep + ".", ""):
+            r = subprocess.run([sys.executable, str(PROBE)], cwd=self.cwd, env={"PATH": path, "HOME": str(self.cwd)},
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            d = json.loads(r.stdout)
+            self.assertFalse(d["harnesses"]["antigravity"]["on_path"], path)
+            self.assertFalse(d["harnesses"]["claude-code"]["on_path"], path)
+            self.assertFalse(marker.exists(), path)
+
+    def test_find_binary_walks_only_absolute_entries_no_cwd(self):
+        m = self.load()
+        real = self.bin / "tool"
+        fake(self.bin, "tool", "echo 1.0.0")
+        fake(self.cwd, "tool", "echo 9.9.9")
+        old = os.getcwd()
+        os.chdir(self.cwd)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", ".", str(self.bin)])}):
+                self.assertEqual(m.find_binary("tool"), str(real))
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", "."])}):
+                self.assertIsNone(m.find_binary("tool"))
+            # win32: a planted cwd agy.exe neither runs nor shadows the real one
+            (self.cwd / "agy.exe").write_text("x")
+            (self.bin / "agy.exe").write_text("x")
+            (self.bin / "agy.ps1").write_text("x")
+            env = {"PATH": os.pathsep.join([".", str(self.bin)]), "PATHEXT": ".PS1;.EXE;.COM"}
+            with mock.patch.object(m.sys, "platform", "win32"), mock.patch.dict(os.environ, env):
+                self.assertEqual(m.find_binary("agy"), str(self.bin / "agy.exe"))
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": ".", "PATHEXT": ".EXE"}):
+                self.assertIsNone(m.find_binary("agy"))
+            # REV-9/SEC-7 (#512): npm's extensionless shim next to the .cmd is never picked
+            (self.bin / "claude").write_text("#!/bin/sh\n")
+            (self.bin / "claude.cmd").write_text("@echo off")
+            (self.bin / "claude.ps1").write_text("x")
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".COM;.EXE;.BAT;.CMD;.PS1"}):
+                self.assertEqual(m.find_binary("claude"), str(self.bin / "claude.cmd"))
+            # empty PATHEXT falls back to the default allowed list
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ""}):
+                self.assertEqual(m.find_binary("claude"), str(self.bin / "claude.cmd"))
+            # a name that already carries an allowed extension resolves as given
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".EXE"}):
+                self.assertEqual(m.find_binary("claude.cmd"), str(self.bin / "claude.cmd"))
+            # only the extensionless shim present: not found on Windows
+            (self.bin / "claude.cmd").unlink()
+            with mock.patch.object(m.sys, "platform", "win32"), \
+                    mock.patch.dict(os.environ, {"PATH": str(self.bin), "PATHEXT": ".CMD"}):
+                self.assertIsNone(m.find_binary("claude"))
+        finally:
+            os.chdir(old)
+
+    def test_capability_detection_is_strict(self):
+        # unknown subcommand falls back to top-level help (exit 0): must not match
+        top = ('echo "Usage: claude [options] [command] [prompt]"; '
+               'echo "  --json-schema <schema>  JSON Schema"')
+        fake(self.bin, "claude", 'case "$*" in "--version") echo "2.1.236";; *) ' + top + ' ;; esac')
+        fake(self.bin, "codex", 'case "$*" in "--help") echo "  exec   run"; echo "  queued-up x";; *) echo 0.1.0;; esac')
+        fake(self.bin, "agy", 'case "$*" in "--help") echo "  --output-format <f> text, json"; echo "  acpx  other";; *) echo 1.0.0;; esac')
+        c = self.data()["capabilities"]
+        self.assertIs(c["claude_agents_json"], False)
+        self.assertIs(c["codex_queue"], False)
+        self.assertIs(c["agy_acp"], False)
+        self.assertIs(c["agy_stream_json"], False)
+        # agents usage present but only --json-schema: still False
+        fake(self.bin, "claude",
+             'case "$*" in "agents --help") echo "Usage: claude agents [options]"; echo "  --json-schema <s>";; *) echo 2.1.236;; esac')
+        self.assertIs(self.data()["capabilities"]["claude_agents_json"], False)
+
+    def test_help_runs_once_per_cli_and_list_sessions_uses_runner(self):
+        m = self.load()
+        calls = []
+
+        class R:
+            returncode, stdout, stderr = 0, "s1\n", ""
+
+        m.RUNNER = lambda cmd, **kw: (calls.append(cmd), R())[1]
+        m.cli_help("/x/codex")
+        m.cli_help("/x/codex")
+        m.cli_help("/x/codex", "app-server")
+        self.assertEqual(calls, [["/x/codex", "--help"], ["/x/codex", "app-server", "--help"]])
+        calls.clear()
+        fake(self.bin, "tmux", "exit 0")
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            out = m.list_sessions(["tmux"])
+        self.assertEqual(out["tmux"]["sessions"], ["s1"])
+        self.assertEqual(len(calls), 1)
 
     def test_no_writes(self):
         fake(self.bin, "claude", 'echo "2.1.230"')

@@ -67,9 +67,25 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 | Level | Director behavior |
 | --- | --- |
 | Observe | Inspect approved status, screens, checkpoints and resource metrics |
-| Routine delegated | Route work, acknowledge delivery, triage, remind or resume within the existing mandate |
+| Routine delegated | Route work, acknowledge delivery, triage, remind, resume or select a model tier for routine work and exploratory read-only audits within the existing mandate |
 | Reviewed delegated | Request the prescribed security/correctness review, then allow the designated executor to act within scope |
 | Owner-only | Present the precise decision; wait without blocking unrelated work |
+
+<!-- rules:origin-required -->
+**Routine model tiers.** Use Routine delegated authority to select or
+downgrade the model tier for routine or mechanical work and exploratory
+read-only audits within the approved budget and existing mandate. An
+exploratory audit can use a configured harness with headroom when the
+existing role route and read-only tool restrictions allow it. For quota-driven
+rerouting, follow the [capacity review procedure](#shared-resources-and-operator-feedback).
+The owner decides the rerouting proposal. Record the readings, proposal and
+decision before rerouting. Keep formal `@sec` and `@rev` reviews on their
+prescribed routes and model tiers, with their prescribed evidence. Exploratory
+audits are report-only. Formal gates and Reviewed delegated review requirements
+require the prescribed reviews. Changes to formal `@sec` routing, overrides of
+owner-pinned routes, changes to provider plans, billing or credentials, and
+enabling unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11)
+<!-- /rules:origin-required -->
 
 A previous grant covers repeated in-scope transitions; do not require human
 confirmation merely because operators share a login. The tracker is still a
@@ -140,6 +156,22 @@ specifies queue order, per-team concurrency, reserve floor and who can alter the
 When pressure rises, stop admitting lower-priority work within delegated scope;
 protect in-progress atomic operations and record the next eligible work. Unknown
 quota is unknown, not zero or unlimited. Recheck before resuming admission.
+
+<!-- rules:origin-required -->
+- **Balance quota across harnesses.** With more than one harness configured, each
+  periodic review lists every harness's quota (window, used fraction, reset, source)
+  via `python3 "$(cat "${COPILOT_HOME:-$HOME/.copilot}/config.json" | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/harness_quota.py" --imbalance`, passing
+  `--harness` for each configured harness and `--claude-statusline-json <captured
+  status-line JSON>` when one exists. Harnesses with no readable reading are listed
+  as `unknown_harnesses`, never assumed idle or cool. Among the readable ones, one
+  at or above its first containment band while another is below half its window is
+  an imbalance: before any pause or throttle, propose moving eligible work (read-only
+  analysis, cross-validation evidence, roles the consumer's routes allow) to the
+  harness with headroom. Security-review routing and owner-pinned routes change only
+  by owner decision. Record readings, proposal and decision, redacting local paths
+  before recording them anywhere public. A stale, future-dated, reset or unreadable
+  quota is unknown, never idle. (origin: #485 · 2026-12-03)
+<!-- /rules:origin-required -->
 
 User summaries name the observed artifact and its stage. "Inventory recorded at
 <commit>; implementation pending" is accurate when only inventory exists.

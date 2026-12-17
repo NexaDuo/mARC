@@ -444,13 +444,11 @@ def main(argv=None) -> int:
     # against; every other task legitimately has no `bulk_reader-<task>.jsonl`
     # file and is not a report bug.
     #
-    # This table does NOT feed the "Tokens Saved" badge (generate_badge() in
-    # scripts/generate_telemetry_dashboard.py) -- the badge is fed the
-    # SHIPPED-DEFAULT arm (#303/#305), and `bulk_reader` defaults to OFF, so
-    # this comparison is reported here, in the console/job-summary report,
-    # and nowhere else.
+    # The release badge uses its own guard-off control. Arm D runs the
+    # forced bulk-read workload and is reported only in the job summary.
     result_d = None
     if ARM_D_TASK in task_names:
+        print("Arm D measures the lead session. The hookless worker is excluded from token and cost totals.")
         result_d = print_comparison_table(
             f"Execution Layer Proof (Arm B: enforcement-only/deny vs Arm D: "
             f"enforcement+execution/bulk_reader=true, same commit, '{ARM_D_TASK}' only) -- issue #324",
@@ -462,11 +460,7 @@ def main(argv=None) -> int:
 
     has_untrustworthy = result_a["has_untrustworthy"] or result_b["has_untrustworthy"]
     if result_d is not None:
-        # Arm D's worker invocations are real, billed `claude` calls
-        # (issue #324) -- a worker failure/instrument-loss on that cell must
-        # gate the run exactly the same way arm A/B/C already do, not
-        # silently bias the cell by reporting a median over a
-        # silently-reduced n.
+        # Apply the same lead-session sample-count gate to all arms.
         has_untrustworthy = has_untrustworthy or result_d["has_untrustworthy"]
 
     # Issue #346: the free stub path writes codex_* files too, so every CI

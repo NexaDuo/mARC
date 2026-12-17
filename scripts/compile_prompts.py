@@ -376,7 +376,7 @@ def render_claude_code_hooks(selected_hooks, config):
     out = {"hooks": {}}
     for hook in selected_hooks:
         event_name = _CC_EVENT_MAP[hook["event"]]
-        matcher = _CC_MATCHER_MAP[hook["event"]]
+        matcher = hook.get("claude_code_matcher", _CC_MATCHER_MAP[hook["event"]])
         command = _build_command(hook, config)
         out["hooks"].setdefault(event_name, []).append({
             "matcher": matcher,

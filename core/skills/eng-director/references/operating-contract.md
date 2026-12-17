@@ -67,9 +67,25 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 | Level | Director behavior |
 | --- | --- |
 | Observe | Inspect approved status, screens, checkpoints and resource metrics |
-| Routine delegated | Route work, acknowledge delivery, triage, remind or resume within the existing mandate |
+| Routine delegated | Route work, acknowledge delivery, triage, remind, resume or select a model tier for routine work and exploratory read-only audits within the existing mandate |
 | Reviewed delegated | Request the prescribed security/correctness review, then allow the designated executor to act within scope |
 | Owner-only | Present the precise decision; wait without blocking unrelated work |
+
+<!-- rules:origin-required -->
+**Routine model tiers.** Use Routine delegated authority to select or
+downgrade the model tier for routine or mechanical work and exploratory
+read-only audits within the approved budget and existing mandate. An
+exploratory audit can use a configured harness with headroom when the
+existing role route and read-only tool restrictions allow it. For quota-driven
+rerouting, follow the [capacity review procedure](#shared-resources-and-operator-feedback).
+The owner decides the rerouting proposal. Record the readings, proposal and
+decision before rerouting. Keep formal `@sec` and `@rev` reviews on their
+prescribed routes and model tiers, with their prescribed evidence. Exploratory
+audits are report-only. Formal gates and Reviewed delegated review requirements
+require the prescribed reviews. Changes to formal `@sec` routing, overrides of
+owner-pinned routes, changes to provider plans, billing or credentials, and
+enabling unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11)
+<!-- /rules:origin-required -->
 
 A previous grant covers repeated in-scope transitions; do not require human
 confirmation merely because operators share a login. The tracker is still a
@@ -140,6 +156,22 @@ specifies queue order, per-team concurrency, reserve floor and who can alter the
 When pressure rises, stop admitting lower-priority work within delegated scope;
 protect in-progress atomic operations and record the next eligible work. Unknown
 quota is unknown, not zero or unlimited. Recheck before resuming admission.
+
+<!-- rules:origin-required -->
+- **Balance quota across harnesses.** With more than one harness configured, each
+  periodic review lists every harness's quota (window, used fraction, reset, source)
+  via `python3 "{{ bundled_scripts_dir }}/harness_quota.py" --imbalance`, passing
+  `--harness` for each configured harness and `--claude-statusline-json <captured
+  status-line JSON>` when one exists. Harnesses with no readable reading are listed
+  as `unknown_harnesses`, never assumed idle or cool. Among the readable ones, one
+  at or above its first containment band while another is below half its window is
+  an imbalance: before any pause or throttle, propose moving eligible work (read-only
+  analysis, cross-validation evidence, roles the consumer's routes allow) to the
+  harness with headroom. Security-review routing and owner-pinned routes change only
+  by owner decision. Record readings, proposal and decision, redacting local paths
+  before recording them anywhere public. A stale, future-dated, reset or unreadable
+  quota is unknown, never idle. (origin: #485 · 2026-12-03)
+<!-- /rules:origin-required -->
 
 User summaries name the observed artifact and its stage. "Inventory recorded at
 <commit>; implementation pending" is accurate when only inventory exists.

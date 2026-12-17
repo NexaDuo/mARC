@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
+// Hard limit for one native command; the progress line shows the same value (#498).
+export const COMMAND_TIMEOUT_MS = 120000;
 export const SAFE_VALUE = /^[A-Za-z0-9@._/:#-]+$/;
 const SAFE_GENERATED_PATH = /^[A-Za-z0-9@._/:#~\\-]+$/;
 const FLAGS = new Set(['--json', '--dry-run', '--scope', '--depth', '--branch', '--no-checkout', '--no-optional-locks', '--detach', '--force', '-r']);
@@ -103,7 +105,7 @@ export function createRunner({ env = process.env, cwd = process.cwd() } = {}) {
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
       let stdout = '', stderr = '';
-      const timer = setTimeout(() => { child.kill(); reject(new Error(`${name} timed out`)); }, 120000);
+      const timer = setTimeout(() => { child.kill(); reject(new Error(`${name} timed out after ${COMMAND_TIMEOUT_MS / 1000}s`)); }, COMMAND_TIMEOUT_MS);
       child.stdout.on('data', b => { stdout += b; if (stdout.length > 4 * 1024 * 1024) child.kill(); });
       child.stderr.on('data', b => { stderr += b; if (stderr.length > 4 * 1024 * 1024) child.kill(); });
       child.on('error', e => { clearTimeout(timer); reject(e); });

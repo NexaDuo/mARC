@@ -800,7 +800,8 @@ class Task:
         if self.reviewer(kind) == "claude":
             out = self.file(f"{step}.json")
             code = run_to_file(cmd, stdin=prompt_file, out=out, err=self.file(f"{step}.log"),
-                               cwd=self.review_dir, timeout=AGENT_TIMEOUT)
+                               cwd=self.review_dir, timeout=AGENT_TIMEOUT,
+                               env=dict(os.environ, MARC_REVIEWER="1"))
             if code == "timeout":
                 return Verdict(kind=kind, error=f"claude timeout {AGENT_TIMEOUT}s")
             try:
