@@ -600,6 +600,7 @@ class WorkflowLintTest(unittest.TestCase):
         self.binary = "/bin/actionlint"
         self.executed = []
         self.api_calls = []
+        self.merge_base = OLD
 
     def git_tree(self, commit, files):
         def save(kind, data, oid=None):
@@ -646,6 +647,8 @@ class WorkflowLintTest(unittest.TestCase):
         if path == "pulls/497/files?per_page=100":
             self.assertIn("--paginate", args)
             return "\n".join(json.dumps(row) for row in self.rows)
+        if path == f"compare/{OLD}...{HEAD}?per_page=1":
+            return self.merge_base + "\n"
         return json.dumps(self.git[path])
 
     def execute(self, args, cwd):
@@ -696,6 +699,8 @@ class WorkflowLintTest(unittest.TestCase):
         self.rows = [{"filename": "README.md", "status": "modified"},
                      {"filename": self.workflow, "status": "removed"},
                      {"filename": "config.yaml", "previous_filename": self.config, "status": "renamed"}]
+        self.git_tree(OLD, {self.workflow: b"old workflow", self.config: b"old config"})
+        self.git_tree(HEAD, {})
         result = self.check()
         self.assertEqual(result["state"], "SKIPPED")
         self.assertTrue(result["config_changed"])
@@ -735,6 +740,35 @@ class WorkflowLintTest(unittest.TestCase):
         self.assertEqual(result["state"], "UNVERIFIED")
         self.assertIn("not a regular file", result["message"])
         self.assertFalse(self.executed)
+
+    def test_mutable_file_list_cannot_hide_an_immutable_workflow_change(self):
+        self.git_tree(OLD, {".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        self.rows = [{"filename": "notes.md", "status": "modified"}]
+        result = self.check()
+        self.assertEqual(result["state"], "UNVERIFIED")
+        self.assertTrue(result["blocking"])
+        self.assertIn("disagrees", result["message"])
+        self.assertFalse(self.executed)
+
+    def test_diff_uses_merge_base_but_policy_and_configuration_use_target_base(self):
+        ancestor = "c" * 40
+        self.git_tree(ancestor, {".agents/team.toml": b"[workflow_lint]\nrequired = false\n"})
+        self.git_tree(OLD, {self.workflow: b"name: example\n",
+                            ".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        self.merge_base = ancestor
+        self.binary = None
+        result = self.check()
+        self.assertEqual(result["state"], "UNAVAILABLE")
+        self.assertTrue(result["blocking"])
+
+    def test_spaces_and_unicode_are_passed_as_literal_multi_file_arguments(self):
+        other = ".github/workflows/build and café.yml"
+        self.git_tree(HEAD, {self.workflow: b"name: example\n",
+                             other: "name: café\n".encode()})
+        self.rows.append({"filename": other, "status": "added"})
+        result = self.check()
+        self.assertEqual(result["state"], "PASSED")
+        self.assertEqual(self.executed[-1][-2:], [other, self.workflow])
 
     def test_main_uses_lint_blocking_flag_and_separate_status(self):
         with patch.object(mg, "fetch", return_value=(pr(repository=self.repo), [])), \
