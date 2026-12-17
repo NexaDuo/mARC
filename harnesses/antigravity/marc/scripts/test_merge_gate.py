@@ -601,6 +601,7 @@ class WorkflowLintTest(unittest.TestCase):
         self.executed = []
         self.api_calls = []
         self.merge_base = OLD
+        self.head_repo = self.repo
 
     def git_tree(self, commit, files):
         def save(kind, data, oid=None):
@@ -634,7 +635,8 @@ class WorkflowLintTest(unittest.TestCase):
     def run_gh(self, args):
         self.api_calls.append(args)
         endpoint = args[2] if args[2] != "--paginate" else args[3]
-        path = endpoint.removeprefix(f"repos/{self.repo}/")
+        _, owner, name, path = endpoint.split("/", 3)
+        api_repo = f"{owner}/{name}"
         if path == "pulls/497":
             self.metadata_reads += 1
             if self.metadata_reads == 2 and self.final_read_error:
@@ -642,14 +644,17 @@ class WorkflowLintTest(unittest.TestCase):
             head = HEAD if self.metadata_reads == 1 else self.head_after
             base = OLD if self.metadata_reads == 1 else self.base_after
             count = len(self.rows) if self.report_count is None else self.report_count
-            return json.dumps({"head": {"sha": head, "repo": {"full_name": self.repo}},
+            return json.dumps({"head": {"sha": head, "repo": {"full_name": self.head_repo}},
                                "base": {"sha": base}, "changed_files": count})
         if path == "pulls/497/files?per_page=100":
             self.assertIn("--paginate", args)
             return "\n".join(json.dumps(row) for row in self.rows)
         if path == f"compare/{OLD}...{HEAD}?per_page=1":
             return self.merge_base + "\n"
-        return json.dumps(self.git[path])
+        payload = copy.deepcopy(self.git[path])
+        for entry in payload.get("tree", []):
+            entry["url"] = f"https://api.github.com/repos/{api_repo}/git/objects/{entry['sha']}"
+        return json.dumps(payload)
 
     def execute(self, args, cwd):
         self.executed.append(args)
@@ -769,6 +774,19 @@ class WorkflowLintTest(unittest.TestCase):
         result = self.check()
         self.assertEqual(result["state"], "PASSED")
         self.assertEqual(self.executed[-1][-2:], [other, self.workflow])
+
+    def test_fork_metadata_urls_do_not_turn_identical_files_into_changes(self):
+        self.head_repo = "contributor/mARC"
+        unchanged = ".github/workflows/unchanged.yml"
+        config = b"self-hosted-runner: {}\n"
+        self.git_tree(OLD, {self.workflow: b"name: old\n", unchanged: b"name: same\n",
+                            self.config: config})
+        self.git_tree(HEAD, {self.workflow: b"name: example\n", unchanged: b"name: same\n",
+                             self.config: config})
+        result = self.check()
+        self.assertEqual(result["state"], "PASSED")
+        self.assertEqual(result["files"], [self.workflow])
+        self.assertFalse(result["config_changed"])
 
     def test_main_uses_lint_blocking_flag_and_separate_status(self):
         with patch.object(mg, "fetch", return_value=(pr(repository=self.repo), [])), \

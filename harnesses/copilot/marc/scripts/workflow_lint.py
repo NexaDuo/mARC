@@ -48,7 +48,12 @@ class Snapshot:
             payload = api(self.run, f"repos/{self.repo}/git/trees/{sha}")
             if payload["truncated"] is not False:
                 raise ValueError("incomplete Git tree")
-            self.trees[sha] = {entry["path"]: entry for entry in payload["tree"]}
+            # GitHub attaches repository-specific URLs to otherwise identical
+            # entries. Keep only fields that identify the Git object.
+            self.trees[sha] = {
+                entry["path"]: {key: entry[key] for key in ("sha", "mode", "type")}
+                for entry in payload["tree"]
+            }
         return self.trees[sha]
 
     def entry(self, path):
