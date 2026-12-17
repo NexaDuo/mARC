@@ -40,6 +40,10 @@ plus the PR's review threads (GraphQL `reviewThreads`) and decides:
     a named human ask; an empty `reviewDecision` is expected for a PR whose
     author cannot self-approve and is not a blocker (#105/#133).
 
+Workflow lint checks changed GitHub Actions YAML at the reviewed HEAD.
+If actionlint is absent, it reports UNAVAILABLE. Repositories can require it
+with [workflow_lint] required = true in .agents/team.toml on the PR base.
+
 Exit 0 does NOT cover CI checks or `mergeStateStatus` (reported, not
 adjudicated): confirm CI separately.
 Exit: 0 = gate passes, 1 = blocked (see `blockers`), 2 = could not read the PR.
@@ -61,6 +65,8 @@ import subprocess
 import sys
 import unicodedata
 from typing import Callable, Optional
+
+import workflow_lint
 
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 KINDS = ("sec", "rev")
@@ -287,6 +293,7 @@ def fetch(run: Runner, pr: int, repo: Optional[str]) -> tuple[dict, list]:
     if not repo:
         repo = run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
     owner, name = repo.split("/", 1)
+    pr_json["repository"] = repo
     return pr_json, fetch_threads(run, owner, name, pr)
 
 
@@ -321,6 +328,15 @@ def render(res: dict) -> str:
     for k in KINDS:
         v = res["verdicts"].get(k)
         lines.append(f"  @{k}: " + (f"{v['verdict']} {v['url']}" if v else "missing at HEAD"))
+    lint = res.get("workflow_lint")
+    if lint:
+        lines.append(f"  workflow lint: {lint['state']} ({lint['message']!r})")
+        if lint["version"]:
+            lines.append(f"    actionlint version: {lint['version']!r}")
+        if lint["config_changed"]:
+            lines.append("    PR changes actionlint configuration; only base configuration is used")
+        if lint.get("details"):
+            lines.append(f"    diagnostics: {lint['details']!r}")
     for b in res["blockers"]:
         lines.append(f"  ! {b}")
     for t in res["unresolved_threads"]:
@@ -364,6 +380,11 @@ def main(argv: Optional[list] = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     res = adjudicate(pr_json, threads, expect)
+    lint = workflow_lint.check(_default_runner, pr_json["repository"], a.pr, res["head"])
+    res["workflow_lint"] = lint
+    if lint["blocking"]:
+        res["blockers"].append(f"workflow lint {lint['state']}; see diagnostic above")
+        res["ok"] = False
     print(json.dumps(res, indent=2, sort_keys=True) if a.json else render(res))
     return 0 if res["ok"] else 1
 

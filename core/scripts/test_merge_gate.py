@@ -14,13 +14,17 @@ Fixtures are `gh` payload SHAPES, verified on 2026-10-24:
 """
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
 import io
 import json
 import os
 import sys
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -573,6 +577,227 @@ class MentionFreeGrammar(unittest.TestCase):
             self.assertTrue(error.startswith(
                 f"line 1 is not exactly `## marc:{kind} review` (or `## @{kind} review`)"), error)
 
+
+
+class WorkflowLintTest(unittest.TestCase):
+    workflow = ".github/workflows/ci.yml"
+    config = ".github/actionlint.yaml"
+    repo = "NexaDuo/mARC"
+
+    def setUp(self):
+        self.rows = [{"filename": self.workflow, "status": "modified"}]
+        self.git = {}
+        self.git_tree(HEAD, {self.workflow: b"name: example\n",
+                            self.config: b"head config must not be read",
+                            ".agents/team.toml": b"[workflow_lint]\nrequired = false\n"})
+        self.git_tree(OLD, {self.config: b"self-hosted-runner: {}\n"})
+        self.metadata_reads = 0
+        self.report_count = None
+        self.head_after = HEAD
+        self.base_after = OLD
+        self.final_read_error = False
+        self.returncode = 0
+        self.binary = "/bin/actionlint"
+        self.executed = []
+        self.api_calls = []
+        self.merge_base = OLD
+        self.head_repo = self.repo
+
+    def git_tree(self, commit, files):
+        def save(kind, data, oid=None):
+            oid = oid or hashlib.sha1(json.dumps(data).encode()).hexdigest()
+            self.git[f"git/{kind}/{oid}"] = data
+            return oid
+
+        def node(items, oid=None):
+            contents = {}
+            for filename, data in items.items():
+                part, slash, rest = filename.partition("/")
+                if slash:
+                    contents.setdefault(part, {})[rest] = data
+                else:
+                    contents[part] = data
+            entries = []
+            for path, data in contents.items():
+                if isinstance(data, dict):
+                    info = {"type": "tree", "mode": "040000", "sha": node(data)}
+                else:
+                    mode, payload = data if isinstance(data, tuple) else ("100644", data)
+                    blob_hash = hashlib.sha1(payload).hexdigest()
+                    blob = {"sha": blob_hash, "size": len(payload), "encoding": "base64",
+                            "content": base64.b64encode(payload).decode()}
+                    info = {"type": "blob", "mode": mode, "sha": save("blobs", blob, blob_hash)}
+                entries.append({"path": path, **info})
+            return save("trees", {"tree": entries, "truncated": False}, oid)
+
+        node(files, commit)
+
+    def run_gh(self, args):
+        self.api_calls.append(args)
+        endpoint = args[2] if args[2] != "--paginate" else args[3]
+        _, owner, name, path = endpoint.split("/", 3)
+        api_repo = f"{owner}/{name}"
+        if path == "pulls/497":
+            self.metadata_reads += 1
+            if self.metadata_reads == 2 and self.final_read_error:
+                raise RuntimeError("rate limit")
+            head = HEAD if self.metadata_reads == 1 else self.head_after
+            base = OLD if self.metadata_reads == 1 else self.base_after
+            count = len(self.rows) if self.report_count is None else self.report_count
+            return json.dumps({"head": {"sha": head, "repo": {"full_name": self.head_repo}},
+                               "base": {"sha": base}, "changed_files": count})
+        if path == "pulls/497/files?per_page=100":
+            self.assertIn("--paginate", args)
+            return "\n".join(json.dumps(row) for row in self.rows)
+        if path == f"compare/{OLD}...{HEAD}?per_page=1":
+            return self.merge_base + "\n"
+        payload = copy.deepcopy(self.git[path])
+        for entry in payload.get("tree", []):
+            entry["url"] = f"https://api.github.com/repos/{api_repo}/git/objects/{entry['sha']}"
+        return json.dumps(payload)
+
+    def execute(self, args, cwd):
+        self.executed.append(args)
+        if args[-1] == "-version":
+            return SimpleNamespace(returncode=0, stdout="1.7.7\n", stderr="")
+        self.assertEqual((cwd / self.workflow).read_bytes(), b"name: example\n")
+        if self.config in args:
+            self.assertEqual((cwd / self.config).read_bytes(), b"self-hosted-runner: {}\n")
+        return SimpleNamespace(returncode=self.returncode, stdout="diagnostic" if self.returncode else "",
+                               stderr="")
+
+    def check(self):
+        return mg.workflow_lint.check(self.run_gh, self.repo, 497, HEAD,
+                                      find=lambda name: self.binary, execute=self.execute)
+
+    def test_workflow_is_linted_from_head_with_base_config(self):
+        self.rows.append({"filename": self.config, "status": "modified"})
+        result = self.check()
+        self.assertEqual(result["state"], "PASSED")
+        self.assertEqual(result["version"], "1.7.7")
+        self.assertTrue(result["config_changed"])
+        self.assertEqual(self.executed[-1], [self.binary, "-shellcheck=", "-pyflakes=", "-no-color",
+                                             "-config-file", self.config, self.workflow])
+
+    def test_actionlint_failure_blocks(self):
+        self.returncode = 1
+        result = self.check()
+        self.assertEqual(result["state"], "FAILED")
+        self.assertTrue(result["blocking"])
+
+    def test_missing_binary_is_an_advisory_by_default(self):
+        self.binary = None
+        result = self.check()
+        self.assertEqual(result["state"], "UNAVAILABLE")
+        self.assertFalse(result["blocking"])
+        self.assertIn("was not run", result["message"])
+        self.assertEqual(self.executed, [])
+
+    def test_missing_binary_blocks_when_base_requires_it(self):
+        self.binary = None
+        self.git_tree(OLD, {".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        result = self.check()
+        self.assertEqual(result["state"], "UNAVAILABLE")
+        self.assertTrue(result["blocking"])
+
+    def test_non_workflow_and_removal_skip_but_config_change_is_visible(self):
+        self.rows = [{"filename": "README.md", "status": "modified"},
+                     {"filename": self.workflow, "status": "removed"},
+                     {"filename": "config.yaml", "previous_filename": self.config, "status": "renamed"}]
+        self.git_tree(OLD, {self.workflow: b"old workflow", self.config: b"old config"})
+        self.git_tree(HEAD, {})
+        result = self.check()
+        self.assertEqual(result["state"], "SKIPPED")
+        self.assertTrue(result["config_changed"])
+        self.assertEqual(self.executed, [])
+
+    def test_rename_lints_the_destination(self):
+        self.rows[0].update(status="renamed", previous_filename=".github/workflows/old.yml")
+        self.assertEqual(self.check()["files"], [self.workflow])
+
+    def test_incomplete_list_fails_required_policy(self):
+        self.report_count = 2
+        self.git_tree(OLD, {".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        result = self.check()
+        self.assertEqual(result["state"], "UNVERIFIED")
+        self.assertTrue(result["blocking"])
+        self.assertIn("incomplete", result["message"])
+        self.assertFalse(self.executed)
+
+    def test_ref_race_and_final_read_failure_invalidate_lint(self):
+        for head, base, error in [(OLD, OLD, False), (HEAD, HEAD, False), (HEAD, OLD, True)]:
+            with self.subTest(head=head, base=base, error=error):
+                self.metadata_reads = 0
+                self.head_after, self.base_after, self.final_read_error = head, base, error
+                result = self.check()
+                self.assertEqual(result["state"], "UNVERIFIED")
+                self.assertTrue(result["blocking"])
+
+    def test_traversal_symlink_and_reserved_name_are_never_materialized(self):
+        for filename in [".github/workflows/../x.yml", ".github/workflows/CON.yml",
+                         ".github/workflows/.git/x.yml"]:
+            with self.subTest(filename=filename):
+                self.rows[0]["filename"] = filename
+                self.assertEqual(self.check()["state"], "UNVERIFIED")
+        self.rows[0]["filename"] = self.workflow
+        self.git_tree(HEAD, {self.workflow: ("120000", b"/etc/passwd")})
+        result = self.check()
+        self.assertEqual(result["state"], "UNVERIFIED")
+        self.assertIn("not a regular file", result["message"])
+        self.assertFalse(self.executed)
+
+    def test_mutable_file_list_cannot_hide_an_immutable_workflow_change(self):
+        self.git_tree(OLD, {".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        self.rows = [{"filename": "notes.md", "status": "modified"}]
+        result = self.check()
+        self.assertEqual(result["state"], "UNVERIFIED")
+        self.assertTrue(result["blocking"])
+        self.assertIn("disagrees", result["message"])
+        self.assertFalse(self.executed)
+
+    def test_diff_uses_merge_base_but_policy_and_configuration_use_target_base(self):
+        ancestor = "c" * 40
+        self.git_tree(ancestor, {".agents/team.toml": b"[workflow_lint]\nrequired = false\n"})
+        self.git_tree(OLD, {self.workflow: b"name: example\n",
+                            ".agents/team.toml": b"[workflow_lint]\nrequired = true\n"})
+        self.merge_base = ancestor
+        self.binary = None
+        result = self.check()
+        self.assertEqual(result["state"], "UNAVAILABLE")
+        self.assertTrue(result["blocking"])
+
+    def test_spaces_and_unicode_are_passed_as_literal_multi_file_arguments(self):
+        other = ".github/workflows/build and café.yml"
+        self.git_tree(HEAD, {self.workflow: b"name: example\n",
+                             other: "name: café\n".encode()})
+        self.rows.append({"filename": other, "status": "added"})
+        result = self.check()
+        self.assertEqual(result["state"], "PASSED")
+        self.assertEqual(self.executed[-1][-2:], [other, self.workflow])
+
+    def test_fork_metadata_urls_do_not_turn_identical_files_into_changes(self):
+        self.head_repo = "contributor/mARC"
+        unchanged = ".github/workflows/unchanged.yml"
+        config = b"self-hosted-runner: {}\n"
+        self.git_tree(OLD, {self.workflow: b"name: old\n", unchanged: b"name: same\n",
+                            self.config: config})
+        self.git_tree(HEAD, {self.workflow: b"name: example\n", unchanged: b"name: same\n",
+                             self.config: config})
+        result = self.check()
+        self.assertEqual(result["state"], "PASSED")
+        self.assertEqual(result["files"], [self.workflow])
+        self.assertFalse(result["config_changed"])
+
+    def test_main_uses_lint_blocking_flag_and_separate_status(self):
+        with patch.object(mg, "fetch", return_value=(pr(repository=self.repo), [])), \
+             patch.object(mg.workflow_lint, "check") as check:
+            for blocking in [False, True]:
+                check.return_value = {"state": "UNAVAILABLE", "blocking": blocking,
+                                      "message": "workflow lint was not run"}
+                with redirect_stdout(io.StringIO()) as output:
+                    rc = mg.main(["--pr", "497", "--json"])
+                self.assertEqual(rc, int(blocking))
+                self.assertEqual(json.loads(output.getvalue())["workflow_lint"]["state"], "UNAVAILABLE")
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

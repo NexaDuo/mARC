@@ -336,3 +336,11 @@ has_release_pipeline = true
 real_urls = ["https://staging.example.com", "https://app.example.com"]
 # Free-text notes on the deploy model / non-negotiables specific to this repo.
 release_notes = "deploy via GitHub Actions; validate with real URLs; monitor CI to green."
+
+# Optional workflow lint policy. merge_gate reads this only from the PR base.
+# By default a missing actionlint binary is reported without blocking the gate.
+# With required = true, workflow changes require a completed actionlint check.
+# A lint failure blocks in either mode. The gate uses Python 3.11+ to read this
+# policy from a base that has a team.toml file.
+# [workflow_lint]
+# required = true
