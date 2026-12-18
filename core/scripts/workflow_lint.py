@@ -83,7 +83,7 @@ class Snapshot:
         return content
 
 
-def required_policy(base):
+def required_policy(base, section="workflow_lint"):
     raw = base.read(".agents/team.toml")
     if raw is None:
         return False
@@ -92,12 +92,12 @@ def required_policy(base):
     except ImportError:
         # As in ff_gate, allow zero-config on older runtimes. A backslash
         # could encode a TOML key, so defer to a real parser in that case.
-        if b"workflow_lint" in raw or b"\\" in raw:
-            raise ValueError("reading workflow lint policy requires Python 3.11 or later") from None
+        if section.encode("ascii") in raw or b"\\" in raw:
+            raise ValueError(f"reading {section} policy requires Python 3.11 or later") from None
         return False
-    policy = tomllib.loads(raw.decode("utf-8")).get("workflow_lint", {})
+    policy = tomllib.loads(raw.decode("utf-8")).get(section, {})
     if not isinstance(policy, dict) or not isinstance(policy.get("required", False), bool):
-        raise ValueError("base workflow_lint.required must be a boolean")
+        raise ValueError(f"base {section}.required must be a boolean")
     return policy.get("required", False)
 
 
@@ -208,6 +208,7 @@ def check(run, repo, number, reviewed_head, *, find=shutil.which, execute=action
         if type(count) is not int or count < 0:
             raise ValueError("invalid changed-file count")
         base = Snapshot(run, repo, base_sha)
+        status["base_sha"] = base_sha
         identifier(head_sha, SHA)
     except READ_ERRORS as error:
         return {**status, "message": f"workflow lint could not be verified: {error}"}

@@ -44,6 +44,15 @@ Workflow lint checks changed GitHub Actions YAML at the reviewed HEAD.
 If actionlint is absent, it reports UNAVAILABLE. Repositories can require it
 with [workflow_lint] required = true in .agents/team.toml on the PR base.
 
+EVIDENCE: PRESENT | STALE | MISSING | N/A. A trusted PR comment uses
+the exact first lines "## marc:evidence", "sha: <40 lowercase hex>" and
+"kind: repro|acceptance|n/a". For repro/acceptance, add "command: <same
+command>", "before: FAIL <outcome>" (acceptance may use ABSENT instead),
+and "after: PASS <outcome>". For n/a, add "reason: <one-line reason>".
+The latest trusted record supersedes older ones. The gate checks records,
+never runs commands. Base [execution_evidence] required = true makes
+missing/stale evidence blocking (N/A is a documented exception).
+
 Exit 0 does NOT cover CI checks or `mergeStateStatus` (reported, not
 adjudicated): confirm CI separately.
 Exit: 0 = gate passes, 1 = blocked (see `blockers`), 2 = could not read the PR.
@@ -66,6 +75,7 @@ import sys
 import unicodedata
 from typing import Callable, Optional
 
+import execution_evidence
 import workflow_lint
 
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -337,6 +347,13 @@ def render(res: dict) -> str:
             lines.append("    PR changes actionlint configuration; only base configuration is used")
         if lint.get("details"):
             lines.append(f"    diagnostics: {lint['details']!r}")
+    evidence = res.get("execution_evidence")
+    if evidence:
+        lines.append(f"  EVIDENCE: {evidence['state']} ({evidence['message']!r})")
+        if evidence.get("sha"):
+            lines.append(f"    recorded SHA: {evidence['sha']}")
+        if evidence.get("policy_error"):
+            lines.append(f"    policy diagnostic: {evidence['policy_error']!r}")
     for b in res["blockers"]:
         lines.append(f"  ! {b}")
     for t in res["unresolved_threads"]:
@@ -384,6 +401,13 @@ def main(argv: Optional[list] = None) -> int:
     res["workflow_lint"] = lint
     if lint["blocking"]:
         res["blockers"].append(f"workflow lint {lint['state']}; see diagnostic above")
+        res["ok"] = False
+    evidence = execution_evidence.check(_default_runner, pr_json["repository"], a.pr,
+                                        res["head"], pr_json.get("comments") or [], TRUSTED,
+                                        expected_base=lint.get("base_sha"))
+    res["execution_evidence"] = evidence
+    if evidence["blocking"]:
+        res["blockers"].append("execution evidence blocked; see evidence diagnostic")
         res["ok"] = False
     print(json.dumps(res, indent=2, sort_keys=True) if a.json else render(res))
     return 0 if res["ok"] else 1
