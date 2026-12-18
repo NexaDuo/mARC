@@ -335,6 +335,7 @@ class TestReviewer(Base):
         for name in ("write_diff", "drop_review_checkout"):
             setattr(t, name, lambda: None)
         t.checkout_for_review = lambda sha: None
+        t.read_review_ci = lambda pr, sha: "test snapshot"
         t.review_cmd = lambda kind: []
         t.posted = []
         t.post_review = lambda pr, v, sha: t.posted.append(v.kind)
@@ -370,6 +371,29 @@ class TestReviewer(Base):
         t.gh = lambda *a, check=True: ""
         t.post_review("1", v, "fff")
         return t.file(f"review-{v.kind}-comment.md").read_text()
+
+    def test_review_ci_snapshot_is_bound_and_excludes_raw_urls(self):
+        t = _task(self.tmp)
+        sha = "f" * 40
+        def reply(*args, **kwargs):
+            self.assertEqual(args, ("pr", "view", "1", "--json",
+                                    "headRefOid,statusCheckRollup"))
+            return json.dumps({"headRefOid": sha, "statusCheckRollup": [
+                {"name": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/123/job/456?secret=value"},
+                {"context": "external", "state": "PENDING"}]})
+        t.gh = reply
+        t.review_ci_snapshot = t.read_review_ci("1", sha)
+        snapshot = json.loads(t.review_ci_snapshot)
+        self.assertEqual(snapshot["head"], sha)
+        self.assertEqual(snapshot["checks"][0]["run_id"], "123")
+        self.assertEqual(snapshot["checks"][0]["job_id"], "456")
+        self.assertEqual(snapshot["checks"][0]["conclusion"], "FAILURE")
+        self.assertEqual(snapshot["checks"][1]["status"], "PENDING")
+        self.assertNotIn("secret=value", t.review_ci_snapshot)
+        self.assertIn(t.review_ci_snapshot, t.review_prompt("sec", sha))
+        with self.assertRaisesRegex(tp.TaskError, "HEAD changed"):
+            t.read_review_ci("1", "e" * 40)
 
     def test_review_prompt_uses_mention_free_header(self):
         t = _task(self.tmp)
