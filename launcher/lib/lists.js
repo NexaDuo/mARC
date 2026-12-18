@@ -117,23 +117,39 @@ export function enrichMarketplaces(harness, markets, rows) {
   return markets.map(m => src && m.marketplaceSource === undefined && m.source === undefined ? { ...m, marketplaceSource: src } : m);
 }
 
-// Human-readable "sourceType: X, source: Y" for a marketplace row, with control
-// characters stripped (native CLI output is untrusted text).
-// One redaction for every place a native source value is printed: controls
-// stripped, URL/scp userinfo replaced, query VALUES replaced. Everything else,
-// including the #fragment (a pin), is kept verbatim. Local paths are kept
-// as-is (a "#" or "?" can be part of a directory name).
+// Native source text is untrusted. Preserve genuine path/ref text, but mask
+// remote userinfo and query/fragment parameters, including key-only tokens.
+function redactParams(text) {
+  return text.split(/([&;])/).map((part, i) => {
+    if (i % 2 || !part) return part;
+    const eq = part.indexOf('=');
+    return eq < 0 ? '***' : part.slice(0, eq + 1) + '***';
+  }).join('');
+}
+function redactQuery(text) {
+  const q = text.indexOf('?');
+  return q < 0 ? text : text.slice(0, q + 1) + redactParams(text.slice(q + 1));
+}
 export function redactSource(value) {
   const v = String(value ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '');
   if (looksLocal(v)) return v;
   const hash = v.indexOf('#');
   let head = hash < 0 ? v : v.slice(0, hash);
-  const frag = hash < 0 ? '' : v.slice(hash);
-  head = head.replace(/^([a-z][a-z0-9+.-]*:\/\/)(?!git@)[^/]*@/i, '$1***@')
-    // scp-style tok@host:path; the conventional "git" user is not a credential
-    .replace(/^(?!git@)(?![a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+@(?=[\w.-]+:)/i, '***@')
-    .replace(/([?&;][^=&;]*=)[^&;]*/g, '$1***');
-  return head + frag;
+  let frag = hash < 0 ? '' : v.slice(hash + 1);
+  const maskUser = user => user === 'git' ? 'git' : '***';
+  // Use the last @ in userinfo, including malformed multiple-@ authorities.
+  // Only the exact conventional git username is preserved.
+  head = head.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/?]*@)/i,
+    (_, scheme, user) => scheme + maskUser(user.slice(0, -1)) + '@')
+    .replace(/^(?![a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@(?=[\w.-]+:)/i,
+      (_, user) => maskUser(user) + '@');
+  head = redactQuery(head);
+  const q = frag.indexOf('?');
+  const ref = q < 0 ? frag : frag.slice(0, q);
+  // Keep a normal #ref. A parameter-like fragment is treated as a query.
+  if (/[=&;]/.test(ref)) frag = redactParams(ref) + (q < 0 ? '' : frag.slice(q));
+  frag = redactQuery(frag);
+  return head + (hash < 0 ? '' : '#' + frag);
 }
 
 // Human-readable "sourceType: X, source: Y" for a marketplace row (native CLI
