@@ -8,6 +8,33 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.18] - 2026-12-18
+
+### Added
+- Merge gate (#497, PR #531) checks changed GitHub Actions workflows with
+  actionlint at the reviewed PR HEAD. A lint failure blocks the gate.
+  Missing actionlint is reported by default; set `required = true` under
+  `[workflow_lint]` on the PR base to require the completed lint check.
+- Merge gate (#532, PR #536) reports execution evidence at the reviewed SHA
+  through a trusted `marc:evidence` record of the command and before/after
+  outcomes, or an explicit N/A reason. Missing or stale evidence is advisory
+  by default; set `[execution_evidence]` `required = true` on the PR base to
+  require evidence. Reviewers rerun the after check or state the limitation.
+
+### Changed
+- CI (#368, PR #484) verifies isolated cross-repo installation and upgrade
+  paths for Codex, Copilot and Antigravity, including installed file content,
+  stale-file removal and registered components.
+- CI (#172, PR #476) executes installed hook commands in its test matrix only
+  when they match the compiled hook commands from the checkout. A mismatched
+  command fails the test before execution.
+
+### Fixed
+- Board (#478, PR #479) treats automatic project membership as success when
+  creating an issue, resolves the board item and applies the requested status.
+  Non-permission failures report the actual error instead of a misleading
+  scope hint.
+
 ## [26.12.11] - 2026-12-11
 
 ### Added
