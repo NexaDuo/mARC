@@ -319,19 +319,6 @@ def analyze(path: str, include_subagents: bool = False):
         turns.append(t)
         return t
 
-    seen_ids: set[str] = set()
-
-    def first_sighting(msg: dict) -> bool:
-        """Records sharing a `message.id` repeat the same usage; sum it once
-        (origin: #402 REV-7). Records without an id are always counted."""
-        mid = msg.get("id")
-        if not isinstance(mid, str) or not mid:
-            return True
-        if mid in seen_ids:
-            return False
-        seen_ids.add(mid)
-        return True
-
     def add_usage(turn: dict, usage: dict, sidechain: bool) -> None:
         turn["raw_tokens"] += usage_tokens(usage)
         fresh, cache_read = usage_components(usage)
@@ -348,6 +335,34 @@ def analyze(path: str, include_subagents: bool = False):
         turn["input_tokens"] += _safe_int(usage.get("input_tokens"))
         turn["cache_write_tokens"] += cw_raw
 
+    # A streamed message can repeat with progressively larger usage counters.
+    # Keep its original turn/sidechain attribution and independent field maxima.
+    # Defer accumulation for identified messages so cache TTL weighting/rounding
+    # is applied exactly once to the final combined usage.
+    messages: dict[str, tuple[dict, dict, bool]] = {}
+    fields = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+              "cache_creation_input_tokens")
+    ttl_fields = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+    def collect_usage(turn: dict, msg: dict, sidechain: bool) -> None:
+        usage = msg.get("usage")
+        if not isinstance(usage, dict):
+            return
+        mid = msg.get("id")
+        if not isinstance(mid, str) or not mid:
+            add_usage(turn, usage, sidechain)
+            return
+        if mid not in messages:
+            messages[mid] = (turn, {}, sidechain)
+        combined = messages[mid][1]
+        for field in fields:
+            combined[field] = max(combined.get(field, 0), _safe_int(usage.get(field)))
+        ttl = usage.get("cache_creation")
+        if isinstance(ttl, dict):
+            combined_ttl = combined.setdefault("cache_creation", {})
+            for field in ttl_fields:
+                combined_ttl[field] = max(combined_ttl.get(field, 0), _safe_int(ttl.get(field)))
+
     with open(path, "r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -356,6 +371,10 @@ def analyze(path: str, include_subagents: bool = False):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("type") in ("user", "assistant") and not isinstance(rec.get("message"), dict):
                 continue
             if is_real_user_turn(rec):
                 current = new_turn(user_text(rec)[:60] or "(non-text prompt)")
@@ -375,11 +394,8 @@ def analyze(path: str, include_subagents: bool = False):
                 if n_calls:
                     current["requests"] += 1
                 usage = msg.get("usage")
-                if isinstance(usage, dict) and first_sighting(msg):
-                    # Cost accumulators count EVERY assistant message, main-thread
-                    # or sidechain: subagent spend is real spend (do not gate these
-                    # on isSidechain below, origin: #178 follow-up).
-                    add_usage(current, usage, rec.get("isSidechain") is True)
+                # Cost accumulators include both main-thread and sidechain spend.
+                collect_usage(current, msg, rec.get("isSidechain") is True)
                 ts = rec.get("timestamp")
                 if isinstance(ts, str) and ts:
                     current["last_ts"] = ts
@@ -404,26 +420,39 @@ def analyze(path: str, include_subagents: bool = False):
         subs = sorted(glob.glob(os.path.join(sub_dir, "agent-*.jsonl")))
         for sub in subs[:MAX_SUBAGENT_FILES]:
             try:
-                st = os.lstat(sub)
-                if not stat.S_ISREG(st.st_mode):  # no symlinks / specials
+                # Verify the opened descriptor, not just the path. Nonblocking
+                # prevents a swapped FIFO from hanging the hook before fstat.
+                before = os.lstat(sub)
+                if not stat.S_ISREG(before.st_mode):
                     continue
-                read = 0
-                with open(sub, "r", encoding="utf-8") as fh:
-                    for line in fh:
-                        read += len(line)
-                        if read > MAX_SUBAGENT_FILE_BYTES:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                fd = os.open(sub, flags)
+                try:
+                    opened = os.fstat(fd)
+                    if (not stat.S_ISREG(opened.st_mode)
+                            or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                            or opened.st_size > MAX_SUBAGENT_FILE_BYTES):
+                        continue
+                    fh = os.fdopen(fd, "rb")
+                    fd = None  # ownership transferred to fh
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+                with fh:
+                    remaining = MAX_SUBAGENT_FILE_BYTES
+                    while remaining:
+                        line = fh.readline(remaining + 1)
+                        if not line or len(line) > remaining:
                             break
+                        remaining -= len(line)
                         try:
-                            rec = json.loads(line)
-                        except json.JSONDecodeError:
+                            rec = json.loads(line.decode("utf-8"))
+                        except (json.JSONDecodeError, UnicodeDecodeError):
                             continue
                         if not isinstance(rec, dict) or rec.get("type") != "assistant":
                             continue
                         msg = rec.get("message")
                         if not isinstance(msg, dict):
-                            continue
-                        usage = msg.get("usage")
-                        if not isinstance(usage, dict) or not first_sighting(msg):
                             continue
                         # Attribute to the latest turn that started at/before
                         # this record (ISO-8601 UTC strings sort chronologically);
@@ -435,9 +464,11 @@ def analyze(path: str, include_subagents: bool = False):
                             for t in turns:
                                 if t["start_ts"] and t["start_ts"] <= ts:
                                     target = t
-                        add_usage(target, usage, True)
+                        collect_usage(target, msg, True)
             except (OSError, ValueError):  # incl. UnicodeDecodeError: skip this file only
                 continue
+    for turn, usage, sidechain in messages.values():
+        add_usage(turn, usage, sidechain)
     return turns
 
 
