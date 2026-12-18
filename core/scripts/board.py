@@ -965,6 +965,22 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_decisions(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+    import board_decisions
+
+    config = _resolve_config(args)
+    _print_unbound_notice(config)
+    try:
+        result = board_decisions.collect(lambda cmd: board_decisions.retry_read(_default_runner, cmd),
+                                         config, datetime.now(timezone.utc))
+    except Exception as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True) if args.json else board_decisions.render(result))
+    return 0
+
+
 def _cmd_set_status(args: argparse.Namespace) -> int:
     config = _resolve_config(args)
     _print_unbound_notice(config)
@@ -1140,6 +1156,14 @@ def main() -> int:
     reconcile_p.add_argument("--open-limit", type=int, default=50)
     reconcile_p.set_defaults(func=_cmd_reconcile)
 
+    decisions_p = subparsers.add_parser(
+        "decisions", help="list owner decisions and ready PRs (read-only)",
+        description="Requests: ## marc:decision-needed, then id:, question:, options:, "
+                    "recommendation:, parked: (one line each). Owner answers: "
+                    "## marc:decision, then id:, answer:. Agents never post owner answers.")
+    _add_common_args(decisions_p)
+    decisions_p.set_defaults(func=_cmd_decisions)
+
     set_status_p = subparsers.add_parser("set-status", help="move a board item's Status in one call")
     _add_common_args(set_status_p)
     set_status_p.add_argument("--issue", type=int, required=True, help="issue/PR number linked to the board item")
@@ -1197,7 +1221,7 @@ def main() -> int:
     # keep working unchanged.
     argv = sys.argv[1:]
     if not argv or argv[0] not in ("reconcile", "set-status", "create", "claim-status", "claim",
-                                   "withdraw", "worktrees", "-h", "--help"):
+                                   "withdraw", "worktrees", "decisions", "-h", "--help"):
         argv = ["reconcile"] + argv
 
     args = parser.parse_args(argv)

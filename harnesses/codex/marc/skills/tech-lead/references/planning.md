@@ -50,9 +50,8 @@ it landed.
 #### Board status convention (keep it honest, reflect reality)
 - **Todo** — triaged, not started. **In Progress** — set the moment you
   dispatch it. **Done** — only after merged **and** validated (step 5).
-- **Blocked** — needs the user's action/decision (external system, credential,
-  approval, strategy call); say exactly what you need, never leave it
-  "In Progress" pretending work is happening.
+- **Blocked** — needs user action; post decision-needed (#534), never owner answers.
+  Read `board.py decisions --help` for markers and `board.py decisions` for the queue.
 
 Run the bundled `set-status` command — one call replaces the
 field-list/item-list/item-view/item-edit sequence:
