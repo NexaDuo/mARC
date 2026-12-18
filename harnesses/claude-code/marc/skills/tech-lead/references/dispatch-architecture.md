@@ -18,3 +18,12 @@ Use when the [dispatch safeguards](dispatch.md#dispatch-safeguards) call for `@a
   acceptance. Evidence:
   the `@research` brief on #388. (origin: #388 · 2026-11-11) (origin: #419 · 2026-11-25)
 <!-- /rules:origin-required -->
+
+For the 30-day escalation review, run the bundled read-only
+`dispatch_role_usage.py --days 30` at the resolved script root (same as
+`board.py`). Count retained `arch` jobs by status, including failed or
+report-only jobs. Token/cost totals are observed values by harness with
+per-metric job coverage. Native/synchronous dispatches, deleted jobs and
+the number of issues matching a trigger are unknown to this report.
+The trusted decision marker remains the evidence of posted advice.
+(origin: #396 · 2026-12-18)
