@@ -901,6 +901,9 @@ jobs:
       - name: board_reconcile digest contract self-test
         run: python3 core/scripts/test_board_reconcile.py
 
+      - name: board decision queue offline self-test
+        run: python3 core/scripts/test_board_decisions.py
+
       # 8c-claim. Claim protocol + merge gate self-tests (issue #378): the
       #     concurrent-operators and pre-merge gate procedures as scripts,
       #     driven by recorded `gh --json` / GraphQL / worktree payloads.
@@ -931,6 +934,12 @@ jobs:
       # 8c-task. Task pipeline self-test (issue #361): real temp git repo, fake agents.
       - name: task pipeline self-test
         run: python3 core/scripts/test_task_pipeline.py
+
+      - name: factory scorecard offline self-test
+        run: python3 core/scripts/test_factory_scorecard.py
+
+      - name: factory snapshot report offline self-test
+        run: python3 core/scripts/test_factory_report.py
 
       # 8c-contact. Director contact probe self-test (issue #433): real script,
       #     fake harness CLIs on a controlled PATH, read-only/no-write property.

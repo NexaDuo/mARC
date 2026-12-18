@@ -10,7 +10,7 @@ On each coordination resumption, reconcile these three sources before declaring
 operations restored. Missing evidence stays explicitly unknown; do not block
 independent checks because a source is unavailable.
 
-1. Recent owner decisions and comments, including replies during downtime, plus
+1. Owner decisions (`board.py decisions`) and comments during downtime, plus
    the checkpoint and unhandled escalations. Distinguish a question from approval.
 2. The local tracker's ready queue and in-progress items, their owners and blockers.
    Record the view/query and observation time; session silence is not an empty queue.
