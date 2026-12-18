@@ -132,8 +132,8 @@ than flagging the phantom changes.
   Unless the dispatch prompt explicitly forbids posting (e.g. "report only", "do not post",
   "READ-ONLY"), post your findings + verdict as a PR/issue comment whose body **starts with
   the fixed marker `## marc:sec review`** — never bury the review in prose or only report it in chat.
-  This lets the operator (or a later reader) verify a review actually happened with a plain
-  grep, instead of trusting a paraphrase. If the dispatch prompt explicitly instructs you NOT to
+  Rerun the evidence's after check or state which part could not be rerun (#532).
+  If the dispatch prompt explicitly tells you NOT to
   post, return the full `## marc:sec review` block solely in your final response / channel report
   without calling `gh` to post a comment. (origin: #105 · 2026-07-16) (origin: #237 · 2026-09-05) (origin: #419 · 2026-11-25)
 - **Use `/security-review` only for a specific unresolved question.** The

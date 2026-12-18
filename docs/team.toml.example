@@ -344,3 +344,8 @@ release_notes = "deploy via GitHub Actions; validate with real URLs; monitor CI 
 # policy from a base that has a team.toml file.
 # [workflow_lint]
 # required = true
+
+# Optional execution evidence policy (read only from the base of the PR).
+# Missing or stale records are advisory by default; require them here.
+# [execution_evidence]
+# required = true

@@ -790,7 +790,8 @@ class WorkflowLintTest(unittest.TestCase):
 
     def test_main_uses_lint_blocking_flag_and_separate_status(self):
         with patch.object(mg, "fetch", return_value=(pr(repository=self.repo), [])), \
-             patch.object(mg.workflow_lint, "check") as check:
+             patch.object(mg.workflow_lint, "check") as check, \
+             patch.object(mg.execution_evidence, "check", return_value={"state": "MISSING", "blocking": False}):
             for blocking in [False, True]:
                 check.return_value = {"state": "UNAVAILABLE", "blocking": blocking,
                                       "message": "workflow lint was not run"}
@@ -798,6 +799,81 @@ class WorkflowLintTest(unittest.TestCase):
                     rc = mg.main(["--pr", "497", "--json"])
                 self.assertEqual(rc, int(blocking))
                 self.assertEqual(json.loads(output.getvalue())["workflow_lint"]["state"], "UNAVAILABLE")
+
+
+class ExecutionEvidenceTest(unittest.TestCase):
+    def marker(self, sha=HEAD, kind="repro", association="MEMBER", suffix=None):
+        if suffix is None:
+            suffix = "command: python3 test.py\nbefore: FAIL exit 1\nafter: PASS exit 0"
+        return {"authorAssociation": association, "url": "https://example.test/comment",
+                "body": f"## marc:evidence\nsha: {sha}\nkind: {kind}\n{suffix}\n"}
+
+    def record(self, comments):
+        return mg.execution_evidence.record(comments, HEAD, mg.TRUSTED)
+
+    def test_present_stale_missing_na_and_untrusted(self):
+        for comments, state in [
+            ([], "MISSING"), ([self.marker()], "PRESENT"),
+            ([self.marker(OLD)], "STALE"),
+            ([self.marker(kind="n/a", suffix="reason: documentation only")], "N/A"),
+            ([self.marker(association="NONE")], "MISSING"),
+            ([self.marker(), self.marker(OLD, association="NONE")], "PRESENT"),
+            ([self.marker(), self.marker(OLD)], "STALE"),
+            ([self.marker(OLD), self.marker()], "PRESENT"),
+        ]:
+            with self.subTest(state=state, comments=comments):
+                self.assertEqual(self.record(comments)["state"], state)
+
+    def test_malformed_latest_does_not_pass(self):
+        for suffix in ["reason: ", "command: x\nbefore: PASS x\nafter: PASS y",
+                       "command: x\nbefore: FAIL x\nafter: FAIL y",
+                       "command: x\nbefore: FAIL x\nafter: PASS y\nextra: y"]:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.record([self.marker(), self.marker(suffix=suffix)])["state"], "MISSING")
+        self.assertEqual(self.record([self.marker(kind="n/a", suffix="reason: ")])["state"], "MISSING")
+        self.assertEqual(self.record([self.marker(kind="acceptance", suffix=
+                         "command: test\nbefore: ABSENT check\nafter: PASS exit 0")])["state"], "PRESENT")
+        self.assertEqual(self.record([self.marker(HEAD[:7])])["state"], "MISSING")
+
+    def test_policy_is_base_pinned_and_required_blocks_missing_or_stale(self):
+        class Base:
+            def __init__(self, required):
+                self.required = required
+
+            def read(self, path):
+                self_path = ".agents/team.toml"
+                assert path == self_path
+                return f"[execution_evidence]\nrequired = {self.required}\n".encode()
+
+        metadata = {"head": {"sha": HEAD}, "base": {"sha": OLD}, "changed_files": 1}
+        def run(args):
+            self.assertEqual(args, ["gh", "api", "repos/o/r/pulls/1"])
+            return json.dumps(metadata)
+
+        for value in ("true", "false"):
+            with patch.object(mg.execution_evidence, "Snapshot", return_value=Base(value)) as snapshot:
+                for comments, state in [([], "MISSING"), ([self.marker(OLD)], "STALE"),
+                                        ([self.marker()], "PRESENT"),
+                                        ([self.marker(kind="n/a", suffix="reason: docs")], "N/A")]:
+                    result = mg.execution_evidence.check(run, "o/r", 1, HEAD, comments, mg.TRUSTED)
+                    self.assertEqual(result["state"], state)
+                    self.assertEqual(result["blocking"], value == "true" and state in ("MISSING", "STALE"))
+                    snapshot.assert_called_with(run, "o/r", OLD)
+
+    def test_head_change_and_policy_read_error_block(self):
+        a = {"head": {"sha": HEAD}, "base": {"sha": OLD}, "changed_files": 1}
+        b = {"head": {"sha": OLD}, "base": {"sha": OLD}, "changed_files": 1}
+        with patch.object(mg.execution_evidence, "required_policy", return_value=False):
+            sequence = iter([json.dumps(a), json.dumps(b)])
+            result = mg.execution_evidence.check(lambda args: next(sequence), "o/r", 1, HEAD,
+                                                [self.marker()], mg.TRUSTED)
+            self.assertTrue(result["blocking"])
+            self.assertIn("changed", result["policy_error"])
+
+    def test_render_names_evidence_state_even_if_advisory(self):
+        res = mg.adjudicate(PR_374, [])
+        res["execution_evidence"] = self.record([])
+        self.assertIn("EVIDENCE: MISSING", mg.render(res))
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
