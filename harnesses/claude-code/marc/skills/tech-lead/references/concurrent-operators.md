@@ -79,6 +79,5 @@ and `origin/main` drift; degrades gracefully if unconfigured. Never skip the
 pre-merge `@sec` gate even for pre-session work (recover with a retroactive
 review).
 
-**Branch from freshly-fetched `origin/main`, always** (`gh pr merge` doesn't
-advance local `main`): `git fetch origin && git checkout -b <branch>
-origin/main`. Stale PR → `gh pr update-branch <N>`, never re-cut the branch.
+**Branch freshness.** Follow the fetch/base and stale-PR guidance returned by
+`board.py worktrees`. (origin: #381 · 2026-12-18)

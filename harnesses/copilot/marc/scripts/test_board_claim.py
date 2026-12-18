@@ -432,7 +432,9 @@ class Worktrees(unittest.TestCase):
                 return "[]"
             return ""
 
-        bc.worktrees(run, exists=lambda p: True)
+        out = bc.worktrees(run, exists=lambda p: True)
+        self.assertIn("freshly fetched base", out["freshness_advice"])
+        self.assertIn("gh pr update-branch", out["freshness_advice"])
         status_calls = [c for c in calls if "status" in c]
         self.assertTrue(status_calls)
         self.assertTrue(all("--no-optional-locks" in c for c in status_calls))
