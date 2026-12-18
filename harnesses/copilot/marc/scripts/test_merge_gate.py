@@ -892,12 +892,14 @@ class ReviewChecksTests(unittest.TestCase):
             git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
                 "commit", "--allow-empty", "-qm", "old")
             old = git("rev-parse", "HEAD")
+            git("update-index", "--add", "--cacheinfo", f"160000,{old},dependency")
             git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
-                "commit", "--allow-empty", "-qm", "base")
+                "commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
             git("update-ref", "refs/remotes/origin/main", base)
             (repo / "proof.txt").write_text("review fixture\n")
             git("add", "proof.txt")
+            git("update-index", "--cacheinfo", f"160000,{base},dependency")
             git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
                 "commit", "-qm", "candidate")
             head = git("rev-parse", "HEAD")
@@ -918,9 +920,16 @@ class ReviewChecksTests(unittest.TestCase):
             for setting in command[:2]:
                 key, value = setting.split("=", 1)
                 env[key] = value
-            diff = subprocess.run(command[2:], cwd=repo, env=env, text=True,
+            git("config", "diff.relative", "true")
+            git("config", "diff.ignoreSubmodules", "all")
+            git("config", "diff.submodule", "log")
+            nested = repo / "nested"
+            nested.mkdir()
+            diff = subprocess.run(command[2:], cwd=nested, env=env, text=True,
                                   capture_output=True, check=True)
             self.assertIn("+review fixture", diff.stdout)
+            self.assertIn("-Subproject commit " + old, diff.stdout)
+            self.assertIn("+Subproject commit " + base, diff.stdout)
             self.assertEqual(base_cli(old, head)[0], 1)
             self.assertEqual(base_cli(base, None)[0], 2)
             git("checkout", "--detach", old)

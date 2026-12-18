@@ -57,7 +57,8 @@ def base_check(base_ref: str, base_sha: str, head_sha: str) -> dict:
                     diff_command=(
                         f"GIT_NO_LAZY_FETCH=1 GIT_GRAFT_FILE={shlex.quote(os.devnull)} "
                         "git --no-pager --no-optional-locks --no-replace-objects "
-                        f"diff --no-ext-diff --no-textconv {actual_base}...{actual_head}"
+                        "diff --no-ext-diff --no-textconv --no-relative --ignore-submodules=none "
+                        f"--submodule=short --no-color {actual_base}...{actual_head}"
                     ))
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(result, reason="could not verify checkout")
