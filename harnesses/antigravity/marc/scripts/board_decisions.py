@@ -69,18 +69,38 @@ def fields(body, marker, names):
 
 
 def pending(comments, owner, number):
-    open_requests = {}
-    for comment in sorted(normalize_comments(comments), key=lambda c:(c.created_at,c.index)):
+    requests, answers = {}, {}
+    for comment in normalize_comments(comments):
         if comment.association not in merge_gate.TRUSTED:
             continue
+        # The REST body is the current revision, not the original body.
+        # An edited answer has no provable editor identity here, so reject it.
+        updated = comments[comment.index].get("updated_at")
+        created = ts(comment.created_at)
+        changed = ts(updated) if updated else created
+        known = bool(updated)
         request = fields(comment.body, NEEDED, ("id","question","options","recommendation","parked"))
         if request:
-            open_requests[request["id"]] = {**request,"number":number,"since":comment.created_at,
-                                             "url":comment.url}
+            key = (max(created, changed), comment.index)
+            old = requests.get(request["id"])
+            if old is None or key > old[0]:
+                row = {**request,"number":number,"since":updated or comment.created_at,
+                       "url":comment.url,"revision_verified":known}
+                requests[request["id"]] = (key, changed != created, row)
         answer = fields(comment.body, ANSWER, ("id","answer"))
-        if answer and owner and comment.login.casefold()==owner.casefold():
-            open_requests.pop(answer["id"],None)
-    return list(open_requests.values())
+        if (answer and owner and comment.login.casefold()==owner.casefold()
+                and known and changed == created):
+            key = (created, comment.index)
+            answers[answer["id"]] = max(key, answers.get(answer["id"], key))
+    pending_rows = []
+    for identifier, (key, edited, row) in requests.items():
+        answer = answers.get(identifier)
+        # Same-second order is valid for original comments. An edit in the
+        # same second as an answer cannot establish which happened last.
+        if (not row["revision_verified"] or answer is None or answer <= key
+                or (edited and answer[0] == key[0])):
+            pending_rows.append(row)
+    return pending_rows
 
 
 def pages(run,path):

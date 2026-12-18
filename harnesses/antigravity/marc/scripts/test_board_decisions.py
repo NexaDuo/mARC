@@ -14,7 +14,7 @@ HEAD="a"*40
 
 def comment(body, login="operator", association="MEMBER", when="2026-12-17T12:00:00Z"):
     return {"author_association":association,"user":{"login":login},"body":body,
-            "created_at":when,"html_url":"https://example.test/comment"}
+            "created_at":when,"updated_at":when,"html_url":"https://example.test/comment"}
 
 
 REQUEST="## marc:decision-needed\nid: first\nquestion: Ship?\noptions: yes/no\nrecommendation: yes\nparked: PR"
@@ -37,6 +37,20 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(len(d.pending(rows,"owner",1)),1)
         rows.append(comment(REQUEST,association="NONE"))
         self.assertEqual(d.pending([rows[-1]],"owner",1),[])
+
+    def test_owner_answer_edit_is_rejected_and_request_revision_reopens(self):
+        request=comment(REQUEST)
+        answer=comment(ANSWER,login="owner",when="2026-12-17T13:00:00Z")
+        self.assertEqual(d.pending([request,answer],"owner",1),[])
+        answer["updated_at"]="2026-12-17T14:00:00Z"
+        self.assertEqual(len(d.pending([request,answer],"owner",1)),1)
+        answer["updated_at"]=answer["created_at"]
+        request["updated_at"]="2026-12-17T15:00:00Z"
+        self.assertEqual(d.pending([request,answer],"owner",1)[0]["since"],request["updated_at"])
+        later=comment(ANSWER,login="owner",when="2026-12-17T16:00:00Z")
+        self.assertEqual(d.pending([request,answer,later],"owner",1),[])
+        del later["updated_at"]
+        self.assertEqual(len(d.pending([request,answer,later],"owner",1)),1)
 
     def test_org_owner_policy_reads_default_branch_only(self):
         def run(argv):
