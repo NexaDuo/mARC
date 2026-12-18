@@ -32,3 +32,9 @@ and can overlap; do not add them. Missing mappings or usage show
 `unavailable` (JSON null). Aggregate sums identify the number of PRs with
 data. Only observed evidence is counted, without extrapolating missing
 telemetry or treating owner comments as a count of decisions.
+
+Historical review or claim times are unavailable when a trusted pre-merge
+comment was edited later (or lacked an edit timestamp), because GitHub's
+current comment body cannot establish the historical record. The JSON
+includes counts of affected comments. The revert proxy recognizes both
+canonical ordinary and merge-commit revert messages.

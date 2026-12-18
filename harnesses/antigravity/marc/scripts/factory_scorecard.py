@@ -14,13 +14,14 @@ from board_claim import normalize_comments, parse_marker
 from merge_gate import TRUSTED, classify, marker_kind
 
 SOURCE = {
-    "review": "trusted PR review comments; rounds grouped by reviewed SHA (proxy)",
+    "review": "trusted PR review comments; rounds grouped by reviewed SHA (proxy); unavailable if historical bodies cannot be recovered",
     "ci": "Actions PR-event runs of selected workflow at final head; individual attempts until merge",
     "owner_touches": "PR and linked issue comments by repository owner login or OWNER association (proxy)",
     "lead_hours": "first trusted, well-formed linked issue claim comment to merge, server timestamps",
     "tokens": "explicit local task/session ledger mapping; recorded coverage only",
     "reverts": "canonical This reverts commit messages on PR base branch (proxy)",
     "reopens": "linked issue timeline reopened events after merge",
+    "edited_comments": "trusted comments created before merge but edited later or missing edit timestamp; historical bodies unavailable",
 }
 
 
@@ -56,7 +57,16 @@ def array(run, path):
     return [row for page in pages(run, path) for row in page]
 
 
+def edited_after_merge(comments, merged):
+    # Historical bodies are unavailable via the current comments endpoint.
+    return sum(c.get("author_association") in TRUSTED and stamp(c["created_at"]) <= merged
+               and (not c.get("updated_at") or stamp(c["updated_at"]) > merged) for c in comments)
+
+
 def reviews(comments, head, merged):
+    if edited_after_merge(comments, merged):
+        return dict.fromkeys(("rounds", "blocked_rounds", "sec_blocked_rounds",
+                              "rev_blocked_rounds", "final_dual_pass"))
     history = []
     final = {}
     for comment in sorted(normalize_comments(comments), key=lambda c: c.created_at):
@@ -184,10 +194,11 @@ def metric(run, repo, number, days, workflow, mappings, now):
     until = min(now, merged + timedelta(days=days))
     comments = array(run, endpoint(f"{prefix}/issues/{number}/comments"))
     issues = linked_issues(run, repo, number)
-    claims, reopen = [], 0
+    claims, reopen, edited_claim_comments = [], 0, 0
     owner = count_owner(comments, repo.split("/")[0], merged)
     for issue in issues:
         records = array(run, endpoint(f"{prefix}/issues/{issue}/comments"))
+        edited_claim_comments += edited_after_merge(records, merged)
         claim = claim_time(issue, records, merged)
         if claim:
             claims.append(claim)
@@ -197,12 +208,15 @@ def metric(run, repo, number, days, workflow, mappings, now):
                       for row in timeline)
     commits = array(run, endpoint(f"{prefix}/commits", sha=pr["base"]["ref"],
                                   since=utc(merged), until=utc(until)))
-    canonical = re.compile(r"(?im)^This reverts commit " + re.escape(pr["merge_commit_sha"]) + r"\.?$")
+    canonical = re.compile(r"(?im)^This reverts commit " + re.escape(pr["merge_commit_sha"]) + r"(?:\.?$|, reversing\nchanges made to [0-9a-f]{40}\.?$)")
     reverts = sum(merged < stamp(row["commit"]["committer"]["date"]) <= until and
                   bool(canonical.search(row["commit"]["message"])) for row in commits)
     return {"pr": number, "head": head, "merged_at": utc(merged), "issues": issues,
             **reviews(comments, head, merged), **ci_runs(run, prefix, head, merged, workflow),
-            "owner_touches": owner, "lead_hours": round((merged-min(claims)).total_seconds()/3600, 2) if claims else None,
+            "owner_touches": owner, "lead_hours": round((merged-min(claims)).total_seconds()/3600, 2)
+            if claims and not edited_claim_comments else None,
+            "edited_pr_comments": edited_after_merge(comments, merged),
+            "edited_claim_comments": edited_claim_comments,
             "tokens": ledger_totals(mappings, number), "reverts": reverts, "reopens": reopen,
             "followup_complete": now >= merged + timedelta(days=days)}
 
@@ -221,11 +235,13 @@ def report(run, repo, start, end, days, workflow, mappings, now):
             for hit in sorted(hits, key=lambda r: r["number"])]
     aggregate = {}
     for key in ("rounds", "blocked_rounds", "sec_blocked_rounds", "rev_blocked_rounds",
-                "attempts_until_green", "owner_touches", "lead_hours", "reverts", "reopens"):
+                "attempts_until_green", "owner_touches", "lead_hours", "reverts", "reopens",
+                "edited_pr_comments", "edited_claim_comments"):
         values = [row[key] for row in rows if row[key] is not None]
         aggregate[key] = {"sum": sum(values) if values else None, "coverage": len(values)}
     for key in ("final_dual_pass", "green_before_merge", "followup_complete"):
-        aggregate[key] = {"sum": sum(row[key] for row in rows), "coverage": len(rows)}
+        values = [row[key] for row in rows if row[key] is not None]
+        aggregate[key] = {"sum": sum(values) if values else None, "coverage": len(values)}
     for source in mappings:
         values = [row["tokens"][source] for row in rows if row["tokens"][source] is not None]
         aggregate[source + "_tokens"] = {"sum": sum(values) if values else None, "coverage": len(values)}
