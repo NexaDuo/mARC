@@ -41,6 +41,17 @@ drop with a one-line reason. Don't fabricate work: discoveries are found,
 never sought. (origin: #403 · 2026-11-23) (origin: #408 · 2026-11-25)
 <!-- /rules:origin-required -->
 
+<!-- rules:origin-required -->
+- **Isolate temporary dispatch artifacts.** Tell each writer explicitly where
+  to keep temporary scripts, logs and test artifacts: only the configured ignored
+  scratch directory or a harness-native temporary directory outside the
+  working tree. Keep the repository root free of scratch files. If the
+  configured path is tracked or shared with another task, select isolated
+  scratch instead. Read-only reviewers return their reports via the allowed
+  channel; the operator stores them. This also applies to the operator's own
+  temporary files. (origin: #250 · 2026-12-18)
+<!-- /rules:origin-required -->
+
 #### Compact return and continuation
 Ask for a summary of at most 300 words: status/verdict, reviewed SHA for reviews,
 new findings, disposition of pending finding IDs, validation, and a report path
