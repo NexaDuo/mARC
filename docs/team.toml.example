@@ -349,3 +349,10 @@ release_notes = "deploy via GitHub Actions; validate with real URLs; monitor CI 
 # Missing or stale records are advisory by default; require them here.
 # [execution_evidence]
 # required = true
+
+# For organization repos, identify the human owner account on the trusted
+# default branch; without this, no answer marker closes a pending decision.
+# Personal repositories infer the owner login from GitHub. Agents never post
+# owner decision markers; use a separate bot account for distinct authorship.
+# [decision_queue]
+# owner_login = "owner-github-login"
