@@ -747,27 +747,55 @@ class Task:
 
     def read_review_ci(self, pr: str, sha: str) -> str:
         """Snapshot checked by the caller; headless reviewers have no gh access."""
-        raw = self.gh("pr", "view", pr, "--json", "headRefOid,statusCheckRollup")
+        query = """query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
+          repository(owner:$owner, name:$name) {
+            pullRequest(number:$number) {
+              headRefOid
+              commits(last:1) { nodes { commit {
+                oid
+                statusCheckRollup { contexts(first:100, after:$endCursor) {
+                  nodes {
+                    ... on CheckRun { id databaseId name status conclusion detailsUrl }
+                    ... on StatusContext { id context state }
+                  }
+                  pageInfo { hasNextPage endCursor }
+                } }
+              } } }
+            }
+          }
+        }"""
+        # gh's pr-view rollup omits IDs. The GraphQL connection gives both
+        # check-run and status-context IDs, and gh follows the cursor.
+        raw = self.gh("api", "graphql", "--paginate", "-F", "owner={owner}",
+                      "-F", "name={repo}", "-F", f"number={pr}", "-f", f"query={query}",
+                      "--jq", ".data.repository.pullRequest | "
+                      "{headRefOid, commit:.commits.nodes[0].commit.oid, "
+                      "checks:[.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?]}")
+        result = []
         try:
-            info = json.loads(raw)
-            if info["headRefOid"] != sha:
-                raise TaskError("PR HEAD changed before review; refresh the target")
-            checks = info["statusCheckRollup"]
-            if not isinstance(checks, list):
-                raise ValueError("invalid rollup")
-            result = []
-            for check in checks:
-                # Names and states are tracker data. Do not pass arbitrary URLs
-                # (which can contain credentials) into a posted review.
-                ids = re.search(r"/actions/runs/([0-9]+)(?:/job/([0-9]+))?(?:[/?#]|$)",
-                                check.get("detailsUrl") or "")
-                result.append({
-                    "name": check.get("name") or check.get("context"),
-                    "status": check.get("status") or check.get("state"),
-                    "conclusion": check.get("conclusion"),
-                    "run_id": ids.group(1) if ids else None,
-                    "job_id": ids.group(2) if ids else None,
-                })
+            if not raw:
+                raise ValueError("missing CI response")
+            for line in raw.splitlines():
+                info = json.loads(line)
+                if info["headRefOid"] != sha or info["commit"] != sha:
+                    raise TaskError("PR HEAD changed before review; refresh the target")
+                checks = info["checks"]
+                if not isinstance(checks, list):
+                    raise ValueError("invalid rollup")
+                for check in checks:
+                    # Names and states are tracker data. Do not pass arbitrary URLs
+                    # (which can contain credentials) into a posted review.
+                    ids = re.search(r"/actions/runs/([0-9]+)(?:/job/([0-9]+))?(?:[/?#]|$)",
+                                    check.get("detailsUrl") or "")
+                    result.append({
+                        "name": check.get("name") or check.get("context"),
+                        "status": check.get("status") or check.get("state"),
+                        "conclusion": check.get("conclusion"),
+                        "check_id": check["id"],
+                        "check_database_id": check.get("databaseId"),
+                        "run_id": ids.group(1) if ids else None,
+                        "job_id": ids.group(2) if ids else None,
+                    })
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise TaskError("could not read CI snapshot for review") from exc
         return json.dumps({"head": sha, "checked_at": time.strftime(

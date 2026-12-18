@@ -376,20 +376,27 @@ class TestReviewer(Base):
         t = _task(self.tmp)
         sha = "f" * 40
         def reply(*args, **kwargs):
-            self.assertEqual(args, ("pr", "view", "1", "--json",
-                                    "headRefOid,statusCheckRollup"))
-            return json.dumps({"headRefOid": sha, "statusCheckRollup": [
-                {"name": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
-                 "detailsUrl": "https://github.com/o/r/actions/runs/123/job/456?secret=value"},
-                {"context": "external", "state": "PENDING"}]})
+            self.assertEqual(args[:3], ("api", "graphql", "--paginate"))
+            self.assertIn("number=1", args)
+            self.assertTrue(any("CheckRun { id databaseId" in arg for arg in args))
+            return "\n".join(json.dumps({"headRefOid": sha, "commit": sha, "checks": checks})
+                             for checks in ([
+                {"id": "CR_1", "databaseId": 456, "name": "CI", "status": "COMPLETED",
+                 "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/123/job/456?secret=value"}
+            ], [{"id": "SC_2", "context": "external", "state": "PENDING"}]))
         t.gh = reply
         t.review_ci_snapshot = t.read_review_ci("1", sha)
         snapshot = json.loads(t.review_ci_snapshot)
         self.assertEqual(snapshot["head"], sha)
+        self.assertEqual(snapshot["checks"][0]["check_id"], "CR_1")
+        self.assertEqual(snapshot["checks"][0]["check_database_id"], 456)
         self.assertEqual(snapshot["checks"][0]["run_id"], "123")
         self.assertEqual(snapshot["checks"][0]["job_id"], "456")
         self.assertEqual(snapshot["checks"][0]["conclusion"], "FAILURE")
         self.assertEqual(snapshot["checks"][1]["status"], "PENDING")
+        self.assertEqual(snapshot["checks"][1]["check_id"], "SC_2")
+        self.assertIsNone(snapshot["checks"][1]["run_id"])
         self.assertNotIn("secret=value", t.review_ci_snapshot)
         self.assertIn(t.review_ci_snapshot, t.review_prompt("sec", sha))
         with self.assertRaisesRegex(tp.TaskError, "HEAD changed"):
