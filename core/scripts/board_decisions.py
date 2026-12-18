@@ -68,7 +68,7 @@ def fields(body, marker, names):
     return out if ID.fullmatch(out["id"]) else None
 
 
-def pending(comments, owner, number):
+def pending(comments, owner, number, verified_answers=()):
     requests, answers = {}, {}
     for comment in normalize_comments(comments):
         if comment.association not in merge_gate.TRUSTED:
@@ -86,21 +86,46 @@ def pending(comments, owner, number):
             if old is None or key > old[0]:
                 row = {**request,"number":number,"since":updated or comment.created_at,
                        "url":comment.url,"revision_verified":known}
-                requests[request["id"]] = (key, changed != created, row)
+                requests[request["id"]] = (key, row)
         answer = fields(comment.body, ANSWER, ("id","answer"))
         if (answer and owner and comment.login.casefold()==owner.casefold()
-                and known and changed == created):
+                and known and updated == comment.created_at and comment.index in verified_answers):
             key = (created, comment.index)
             answers[answer["id"]] = max(key, answers.get(answer["id"], key))
     pending_rows = []
-    for identifier, (key, edited, row) in requests.items():
+    for identifier, (key, row) in requests.items():
         answer = answers.get(identifier)
-        # Same-second order is valid for original comments. An edit in the
-        # same second as an answer cannot establish which happened last.
-        if (not row["revision_verified"] or answer is None or answer <= key
-                or (edited and answer[0] == key[0])):
+        # API timestamps have second resolution. An answer must be strictly
+        # later even if the request looks unedited.
+        if not row["revision_verified"] or answer is None or answer[0] <= key[0]:
             pending_rows.append(row)
     return pending_rows
+
+
+def verify_answers(run, comments, owner):
+    """REST timestamps cannot detect edits within a second; check GraphQL edit provenance."""
+    verified = set()
+    if not owner:
+        return verified
+    query = ("query($id:ID!){node(id:$id){... on IssueComment"
+             "{body createdAt updatedAt lastEditedAt includesCreatedEdit editor{login} author{login} authorAssociation}}}")
+    for comment in normalize_comments(comments):
+        raw = comments[comment.index]
+        if (comment.association not in merge_gate.TRUSTED or comment.login.casefold()!=owner.casefold()
+                or raw.get("updated_at")!=comment.created_at or not raw.get("node_id")
+                or not fields(comment.body, ANSWER, ("id","answer"))):
+            continue
+        node = json.loads(run(["gh","api","graphql","-f",f"query={query}","-f",f"id={raw['node_id']}"]))
+        node = (node.get("data") or {}).get("node") or {}
+        if (node.get("authorAssociation") in merge_gate.TRUSTED
+                and (node.get("author") or {}).get("login","").casefold()==owner.casefold()
+                and node.get("body")==comment.body and node.get("createdAt")==comment.created_at
+                and node.get("updatedAt")==comment.created_at
+                and node.get("includesCreatedEdit") is False
+                and "lastEditedAt" in node and node["lastEditedAt"] is None
+                and "editor" in node and node["editor"] is None):
+            verified.add(comment.index)
+    return verified
 
 
 def pages(run,path):
@@ -160,7 +185,12 @@ def collect(run, config, now):
         number=row["number"]
         if row["comments"]:
             records=list(pages(run,f"repos/{repo}/issues/{number}/comments?per_page=100"))
-            requests.extend(pending(records,owner,number))
+            try:
+                verified = verify_answers(run,records,owner)
+            except READ_ERRORS as error:
+                warnings.append(f"#{number}: owner answer edit provenance unverified: {error}")
+                verified = set()
+            requests.extend(pending(records,owner,number,verified))
         if "pull_request" in row:
             try:
                 candidate=ready_pr(run,repo,number)

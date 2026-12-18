@@ -27,7 +27,7 @@ class DecisionTests(unittest.TestCase):
               comment(ANSWER,login="owner",association="NONE")]
         self.assertEqual(len(d.pending(rows,"owner",1)),1)
         rows.append(comment(ANSWER,login="OWNER",when="2026-12-17T13:00:00Z"))
-        self.assertEqual(d.pending(rows,"owner",1),[])
+        self.assertEqual(d.pending(rows,"owner",1,{3}),[])
         self.assertEqual(len(d.pending(rows,None,1)),1)
 
     def test_order_and_exact_markers(self):
@@ -41,16 +41,38 @@ class DecisionTests(unittest.TestCase):
     def test_owner_answer_edit_is_rejected_and_request_revision_reopens(self):
         request=comment(REQUEST)
         answer=comment(ANSWER,login="owner",when="2026-12-17T13:00:00Z")
-        self.assertEqual(d.pending([request,answer],"owner",1),[])
+        self.assertEqual(d.pending([request,answer],"owner",1,{1}),[])
         answer["updated_at"]="2026-12-17T14:00:00Z"
-        self.assertEqual(len(d.pending([request,answer],"owner",1)),1)
+        self.assertEqual(len(d.pending([request,answer],"owner",1,{1})),1)
         answer["updated_at"]=answer["created_at"]
         request["updated_at"]="2026-12-17T15:00:00Z"
-        self.assertEqual(d.pending([request,answer],"owner",1)[0]["since"],request["updated_at"])
+        self.assertEqual(d.pending([request,answer],"owner",1,{1})[0]["since"],request["updated_at"])
         later=comment(ANSWER,login="owner",when="2026-12-17T16:00:00Z")
-        self.assertEqual(d.pending([request,answer,later],"owner",1),[])
+        self.assertEqual(d.pending([request,answer,later],"owner",1,{1,2}),[])
         del later["updated_at"]
-        self.assertEqual(len(d.pending([request,answer,later],"owner",1)),1)
+        self.assertEqual(len(d.pending([request,answer,later],"owner",1,{1,2})),1)
+
+    def test_same_second_request_and_answer_never_resolve(self):
+        request=comment(REQUEST)
+        answer=comment(ANSWER,login="owner")
+        self.assertEqual(len(d.pending([request,answer],"owner",1,{1})),1)
+
+    def test_graphql_edit_provenance_needed_for_owner_answer(self):
+        answer=comment(ANSWER,login="owner",when="2026-12-17T13:00:00Z")
+        answer["node_id"]="IC_fixture"
+        node={"body":ANSWER,"createdAt":answer["created_at"],"updatedAt":answer["updated_at"],
+              "lastEditedAt":None,"includesCreatedEdit":False,"editor":None,
+              "author":{"login":"owner"},"authorAssociation":"MEMBER"}
+        def run(argv):
+            self.assertIn("graphql",argv)
+            return json.dumps({"data":{"node":node}})
+        verified=d.verify_answers(run,[comment(REQUEST),answer],"owner")
+        self.assertEqual(verified,{1})
+        self.assertEqual(d.pending([comment(REQUEST),answer],"owner",1,verified),[])
+        node["lastEditedAt"]=answer["created_at"]
+        node["editor"]={"login":"team-bot"}
+        self.assertEqual(d.verify_answers(run,[comment(REQUEST),answer],"owner"),set())
+        self.assertEqual(len(d.pending([comment(REQUEST),answer],"owner",1)),1)
 
     def test_org_owner_policy_reads_default_branch_only(self):
         def run(argv):
