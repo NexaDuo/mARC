@@ -14,7 +14,10 @@ from a fresh `origin/<base>`. Codex implements, then the repo's suite runs, and
 Codex fixes failures up to twice. Then it commits, pushes and opens the PR.
 `@rev` and `@sec` review headless and report-only, and their reports are posted
 on the PR with the `## marc:rev review` / `## marc:sec review` markers
-(origin: #419 · 2026-11-25). Any high or medium finding gets a Codex fix round, then the suite and both reviews run again, up to
+(origin: #419 · 2026-11-25). The caller captures a SHA-bound CI snapshot for
+each review round; reviewers identify it as supplied. The operator verifies
+the posted markers and re-queries CI before merge, including attempt history
+when investigating reruns. (origin: #235 · 2026-12-18) Any high or medium finding gets a Codex fix round, then the suite and both reviews run again, up to
 `--max-rounds` (default 3). It never merges. Read only its last line,
 `RESULT <name> exit=<n> pr=#<n> sha=<sha> rev=... sec=... run_dir=...`:
 `0` both reviews clean (the merge gate is still the user's); `1` findings left

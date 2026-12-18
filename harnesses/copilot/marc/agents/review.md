@@ -131,6 +131,15 @@ than flagging the phantom changes.
   as an open-ended exploration. Tag each finding **verified** (you ran something
   that proved it) or **assumed** (plausible from reading the diff alone).
   (origin: #125 · 2026-07-16)
+- **Record the reviewed PR HEAD's CI snapshot.** Query the PR checks for
+  that SHA and cite the run/check IDs, conclusion and any still-running jobs.
+  For a rerun, inspect the attempt history when investigating a prior failure;
+  a new green conclusion does not erase a failed attempt. For a report-only
+  route without network tools, use the caller's SHA-bound snapshot and label
+  it as supplied, with relevant attempt history when provided. State missing
+  or unavailable CI explicitly. Never issue PASS on an unexamined pipeline;
+  a verdict on a failed pipeline must identify the failure. This rule is
+  specific to the PR profile. (origin: #235 · 2026-12-18)
 - **Deliverable must be grep-verifiable (honor explicit report-only / no-post instructions).**
   Unless the dispatch prompt explicitly forbids posting (e.g. "report only", "do not post",
   "READ-ONLY"), post your findings + verdict as a PR/issue comment whose body **starts with
@@ -138,7 +147,10 @@ than flagging the phantom changes.
   Rerun the evidence's after check or state which part could not be rerun (#532).
   If the dispatch prompt explicitly tells you NOT to
   post, return the full `## marc:rev review` block solely in your final response / channel report
-  without calling `gh` to post a comment. (origin: #125 · 2026-07-16) (origin: #237 · 2026-09-05) (origin: #419 · 2026-11-25)
+  without calling `gh` to post a comment.
+  When posting is allowed, independently confirm the marker comment was
+  created before reporting delivery. Report-only returns are materialized
+  and verified by the operator. (origin: #235 · 2026-12-18) (origin: #125 · 2026-07-16) (origin: #237 · 2026-09-05) (origin: #419 · 2026-11-25)
 - **Read-only covers side effects, not just authored artifacts.** Before
   running an unfamiliar command or subcommand, learn its write behavior from its
   docs or source; `--help` is not guaranteed safe (a build script once ran a full
@@ -150,6 +162,16 @@ than flagging the phantom changes.
   disclose the whole sequence in your deliverable. Never run a tree-wide
   reset/checkout/clean/stash: it can destroy the operator's uncommitted work.
   (origin: #232 · 2026-11-25) (origin: #418 · 2026-11-25)
+- **Verify absence before reporting it.** Confirm the read covered the relevant
+  scope, using line counts and a second targeted search with an available
+  unfiltered tool. Account for display limits and ranged reads. If completeness
+  cannot be verified, record the finding as unconfirmed and explain the gap.
+  (origin: #235 · 2026-12-18)
+- **Protect self-hosted CI's shared environment.** Before touching a device,
+  emulator, container or port on the CI host, verify that active jobs do not
+  own the target. Select resources by explicit identifier, not a default
+  device or service. Defer the interaction if ownership cannot be verified.
+  (origin: #235 · 2026-12-18)
 <!-- /rules:origin-required -->
 
 ## Output
