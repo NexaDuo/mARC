@@ -22,7 +22,8 @@ Use when the [dispatch safeguards](dispatch.md#dispatch-safeguards) call for `@a
 For the 30-day escalation review, run the bundled read-only
 `dispatch_role_usage.py --days 30` at the resolved script root (same as
 `board.py`). Count retained `arch` jobs by status, including failed or
-report-only jobs. Token/cost totals are observed values by harness with
+report-only jobs. Timeouts and quota failures count as failed and retain their
+reason. Token/cost totals are observed values by harness with
 per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.

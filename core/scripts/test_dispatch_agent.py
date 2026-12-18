@@ -2705,12 +2705,45 @@ def test_dispatch_role_usage() -> None:
         check(bounded["statuses"] == {"unknown": 1}
               and bounded["by_harness"]["claude-code"]["usage_observed_jobs"] == 0,
               "oversized result is counted but usage/status remain unknown")
+        # Real terminal failure reasons share the failed category; preserve detail.
+        job("arch-timeout", "arch", result={"status": "timed_out", "success": False})
+        job("arch-limit", "arch", result={"status": "usage_limit", "success": False})
+        grouped = report.report(store, 30, now)["roles"]["arch"]
+        check(grouped["statuses"].get("failed") == 3 and
+              grouped.get("failure_reasons") == {"failed": 1, "timed_out": 1, "usage_limit": 1},
+              "terminal failure reasons aggregate into failed without losing detail")
+        external_lock = Path(tmp) / "external-lock"
+        external_lock.touch()
+        linked = job("arch-hardlock", "arch")
+        (linked / "lock").unlink()
+        os.link(external_lock, linked / "lock")
+        fd = os.open(linked, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock") as flock:
+                check(report.lock_status(fd) == "unknown" and not flock.called,
+                      "hardlinked lock is rejected without touching foreign inode")
+            with external_lock.open("rb") as held:
+                da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+                check(report.lock_status(fd) == "unknown", "held hardlinked lock stays unknown")
+        finally:
+            os.close(fd)
+        fd = os.open(running, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock", side_effect=PermissionError):
+                check(report.lock_status(fd) == "running", "permission-denied lock contention matches wait")
+        finally:
+            os.close(fd)
+        overflow = {}
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        metric = overflow["arch"]["by_harness"]["claude-code"]["metrics"]["total_cost_usd"]
+        check(metric == {"total": None, "observed_jobs": 2}, "overflow total is unknown with coverage")
         check(report.report(Path(tmp) / "missing", 30, now)["store_status"] == "missing",
               "missing job store is explicit, not zero observed usage")
         cli = subprocess.run([sys.executable, "-I", str(Path(report.__file__)),
                               "--store", str(store), "--days", "30"],
                              capture_output=True, text=True)
-        check(cli.returncode == 0 and json.loads(cli.stdout)["roles"]["arch"]["jobs"] == 4,
+        check(cli.returncode == 0 and json.loads(cli.stdout)["roles"]["arch"]["jobs"] == 7,
               "standalone read-only role report runs from normal CLI")
 
 def main() -> int:

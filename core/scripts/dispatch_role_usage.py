@@ -66,11 +66,12 @@ def lock_status(directory: int) -> str:
     except OSError:
         return "unknown"
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return "unknown"
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
+        except (BlockingIOError, PermissionError):
             return "running"
         except OSError:
             return "unknown"
@@ -103,6 +104,10 @@ def classify_result(directory: int) -> tuple[str, dict]:
 def add_job(roles: dict, role: str, harness: str, status: str, usage: dict) -> None:
     group = roles.setdefault(role, {"jobs": 0, "statuses": {}, "by_harness": {}})
     group["jobs"] += 1
+    if status in ("failed", "timed_out", "usage_limit"):
+        reasons = group.setdefault("failure_reasons", {})
+        reasons[status] = reasons.get(status, 0) + 1
+        status = "failed"
     group["statuses"][status] = group["statuses"].get(status, 0) + 1
     # Token fields have different meanings across harnesses; keep them separate.
     bucket = group["by_harness"].setdefault(harness, {
