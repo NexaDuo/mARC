@@ -67,15 +67,14 @@ injectable runner so tests drive it with recorded output.
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 import subprocess
 import sys
-import unicodedata
 from typing import Callable, Optional
 
 import execution_evidence
+from marker_detection import detection_lines
 import workflow_lint
 
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -108,26 +107,7 @@ def _default_runner(cmd: list) -> str:
     return r.stdout
 
 
-_ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\ufeff\u00ad]")
-_TAG_RE = re.compile(r"<!--|-->|<[^>]*>")
-_DECOR_RE = re.compile(r"[`*_~\\\u200e\u200f]")
-DETECT_LINES = 5  # a heading-like line within the first few non-blank lines is a marker
-
-
-def _detect_lines(body: str) -> list:
-    """First DETECT_LINES non-blank lines in a normalised, rendering-like form. Used
-    ONLY to decide whether a trusted comment could be read as a marker; never to count."""
-    t = html.unescape(unicodedata.normalize("NFKC", body))
-    t = _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", t))
-    t = _DECOR_RE.sub("", _TAG_RE.sub(" ", t))
-    out = []
-    for ln in re.split(r"[\r\n\u2028\u2029\x0b\x0c]", t):
-        ln = re.sub(r"\s+", " ", ln).strip().lower()
-        if ln:
-            out.append(ln.lstrip("#> -+=|").lstrip())
-            if len(out) == DETECT_LINES:
-                break
-    return out
+DETECT_LINES = 5  # first few substantive lines, excluding empty markup
 
 
 def headers_for(kind: str) -> tuple:
@@ -146,9 +126,11 @@ def marker_kind(body: str) -> Optional[str]:
     `marc` form is detected more loosely than it counts (any non-alphanumeric
     separators, optional `@`), so `marc sec review`, `marc-sec review` or
     `marc::sec review` are suspects; `marc security review` is not (#419)."""
-    for ln in _detect_lines(body):
+    for ln in detection_lines(body, DETECT_LINES):
         for k in KINDS:
-            if ln.startswith(f"@{k} review") or re.match(rf"marc[^a-z0-9]*@?{k}[^a-z0-9]*review", ln, re.ASCII):
+            if (ln.startswith(f"@{k} review")
+                    or re.match(rf"marc[^a-z0-9]*@?{k}[^a-z0-9]*review", ln, re.ASCII)
+                    or re.match(rf"@?\s*{k}[^a-z0-9]*review\b", ln, re.ASCII)):
                 return k
     return None
 
