@@ -11,6 +11,7 @@ import stat
 import sys
 import time
 
+sys.dont_write_bytecode = True  # Reading a job store must not change the installed bundle.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dispatch_agent import (  # noqa: E402
     CANONICAL_ROLES, LOCK_NAME, _num_only, _status_of_result, _valid_job_id,

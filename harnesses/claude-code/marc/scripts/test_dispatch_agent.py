@@ -2740,11 +2740,16 @@ def test_dispatch_role_usage() -> None:
         check(metric == {"total": None, "observed_jobs": 2}, "overflow total is unknown with coverage")
         check(report.report(Path(tmp) / "missing", 30, now)["store_status"] == "missing",
               "missing job store is explicit, not zero observed usage")
-        cli = subprocess.run([sys.executable, "-I", str(Path(report.__file__)),
+        bundle = Path(tmp) / "bundle"
+        bundle.mkdir()
+        shutil.copyfile(report.__file__, bundle / "dispatch_role_usage.py")
+        shutil.copyfile(da.__file__, bundle / "dispatch_agent.py")
+        cli = subprocess.run([sys.executable, "-I", str(bundle / "dispatch_role_usage.py"),
                               "--store", str(store), "--days", "30"],
                              capture_output=True, text=True)
         check(cli.returncode == 0 and json.loads(cli.stdout)["roles"]["arch"]["jobs"] == 7,
               "standalone read-only role report runs from normal CLI")
+        check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
