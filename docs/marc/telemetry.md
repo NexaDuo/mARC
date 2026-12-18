@@ -38,3 +38,18 @@ comment was edited later (or lacked an edit timestamp), because GitHub's
 current comment body cannot establish the historical record. The JSON
 includes counts of affected comments. The revert proxy recognizes both
 canonical ordinary and merge-commit revert messages.
+
+## Static factory snapshot
+
+Given the JSON produced by the scorecard and `board.py decisions --json`,
+combine them into a console report:
+
+```sh
+python3 core/scripts/factory_report.py --scorecard scorecard.json --decisions decisions.json
+```
+
+The renderer reads the two files and prints to standard output. The
+snapshots must identify the same repository. It does not contact GitHub,
+invoke agents, start a service, or modify either input. Ages and readings
+reflect the supplied snapshots; live agent activity, refresh and controls
+remain outside this read-only scope.
