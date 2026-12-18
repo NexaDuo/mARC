@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal, InvalidOperation
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -20,8 +23,8 @@ MAX_COPY_BYTES = 32 * 1024 * 1024
 def git(*args: str) -> subprocess.CompletedProcess:
     # No implicit fetch in a partial clone, and no replace objects.
     return subprocess.run(
-        ["git", "--no-optional-locks", "--no-replace-objects", *args],
-        env=dict(os.environ, GIT_NO_LAZY_FETCH="1"), capture_output=True,
+        ["git", "--no-pager", "--no-optional-locks", "--no-replace-objects", *args],
+        env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_GRAFT_FILE=os.devnull), capture_output=True,
         text=True, timeout=15, check=False,
     )
 
@@ -34,16 +37,16 @@ def commit_sha(ref: str) -> str:
     return value
 
 
-def base_check(base_ref: str, base_sha: str, head_sha: str | None = None) -> dict:
+def base_check(base_ref: str, base_sha: str, head_sha: str) -> dict:
     """Compare the checkout to the operator's freshly fetched base snapshot."""
     result = {"status": "unverified", "base_ref": base_ref, "expected_base": base_sha}
-    if not SHA.fullmatch(base_sha) or (head_sha is not None and not SHA.fullmatch(head_sha)):
+    if not SHA.fullmatch(base_sha) or not SHA.fullmatch(head_sha):
         return dict(result, reason="expected a complete commit SHA")
     try:
         actual_base = commit_sha(base_ref)
         actual_head = commit_sha("HEAD")
         result.update(base_sha=actual_base, head_sha=actual_head)
-        if head_sha is not None and actual_head != head_sha:
+        if actual_head != head_sha:
             return dict(result, reason="review checkout HEAD differs from target")
         if actual_base != base_sha:
             return dict(result, status="stale", reason="local base differs from operator's fetched SHA")
@@ -51,7 +54,11 @@ def base_check(base_ref: str, base_sha: str, head_sha: str | None = None) -> dic
         if ancestor.returncode not in (0, 1):
             return dict(result, reason="could not verify ancestry")
         return dict(result, status="fresh" if ancestor.returncode == 0 else "stale",
-                    diff=f"git diff {actual_base}...{actual_head}")
+                    diff_command=(
+                        f"GIT_NO_LAZY_FETCH=1 GIT_GRAFT_FILE={shlex.quote(os.devnull)} "
+                        "git --no-pager --no-optional-locks --no-replace-objects "
+                        f"diff --no-ext-diff --no-textconv {actual_base}...{actual_head}"
+                    ))
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(result, reason="could not verify checkout")
 
@@ -87,13 +94,33 @@ def line_metrics(path: Path) -> dict:
     return {"line_count": lines, "max_line_bytes": longest}
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON object key")
+        obj[key] = value
+    return obj
+
+
+def exact_float(text: str) -> float:
+    """Reject numbers whose value would change on JSON re-encoding."""
+    value = float(text)
+    try:
+        if not math.isfinite(value) or Decimal(text) != Decimal(str(value)):
+            raise ValueError("JSON number would lose precision")
+    except InvalidOperation as exc:
+        raise ValueError("invalid JSON number") from exc
+    return value
+
+
 def json_copy(source: Path, dest: Path) -> None:
     """Operator-only explicit copy: cap input/output and never overwrite."""
     with open_regular(source) as stream:
         data = stream.read(MAX_JSON_BYTES + 1)
     if len(data) > MAX_JSON_BYTES:
         raise ValueError("JSON input exceeds scratch-copy byte limit")
-    value = json.loads(data)
+    value = json.loads(data, object_pairs_hook=unique_object, parse_float=exact_float)
     encoder = json.JSONEncoder(indent=2, ensure_ascii=True, allow_nan=False)
     created = None
     try:
@@ -125,7 +152,7 @@ def main(argv=None) -> int:
     base = sub.add_parser("base", help="compare against a freshly fetched base SHA")
     base.add_argument("--base-ref", default="origin/main")
     base.add_argument("--base-sha", required=True)
-    base.add_argument("--head-sha")
+    base.add_argument("--head-sha", required=True)
     lines = sub.add_parser("lines", help="measure logical lines without displaying contents")
     lines.add_argument("file", type=Path)
     lines.add_argument("--json-out", type=Path, help="operator-only scratch copy; must not exist")

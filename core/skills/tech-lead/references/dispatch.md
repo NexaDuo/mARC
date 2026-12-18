@@ -162,10 +162,11 @@ A tool-call budget in the prompt is advisory;
 - **Verify complete review input.** Include the absolute trusted path to
   `review_checks.py` (the same bundled root as board.py), freshly fetched
   base ref/SHA and expected HEAD in PR review briefs. Use its read-only
-  `base` and `lines` checks. For long-line mangling or incomplete reads,
+  `base` and `lines` checks and run the protected diff command on fresh status. For long-line mangling or incomplete reads,
   compare logical line counts to displayed ranges, account for display
   limits, and re-fetch or prepare a bounded JSON scratch copy as operator
-  (`lines <file> --json-out <scratch>`). Re-read in small unfiltered ranges.
+  (`lines <file> --json-out <scratch>` rejects lossy copies). Measure the copy
+  and re-read in small unfiltered ranges.
   After two failed recoveries, escalate unreviewable without a verdict.
   (origin: #210 · 2026-08-25) (origin: #381 · 2026-12-18)
 - **Targeted writer briefs and ranged reads — refines, never overrides, the

@@ -877,6 +877,7 @@ class ExecutionEvidenceTest(unittest.TestCase):
 
 class ReviewChecksTests(unittest.TestCase):
     def test_base_checkout_fresh_stale_and_unverified(self):
+        import shlex
         import subprocess
         import tempfile
         from pathlib import Path
@@ -895,18 +896,58 @@ class ReviewChecksTests(unittest.TestCase):
                 "commit", "--allow-empty", "-qm", "base")
             base = git("rev-parse", "HEAD")
             git("update-ref", "refs/remotes/origin/main", base)
-            def actual_git(*args):
-                return subprocess.run(["git", "-C", str(repo), *args],
-                                      text=True, capture_output=True)
-            with patch.object(rc, "git", side_effect=actual_git):
-                fresh = rc.base_check("origin/main", base, base)
-                self.assertEqual(fresh["status"], "fresh")
-                self.assertEqual(fresh["diff"], f"git diff {base}...{base}")
-                self.assertEqual(rc.base_check("origin/main", old)["status"], "stale")
-                git("checkout", "--detach", old)
-                self.assertEqual(rc.base_check("origin/main", base, old)["status"], "stale")
-                self.assertEqual(rc.base_check("origin/main", base, base)["status"], "unverified")
-                self.assertEqual(rc.base_check("missing", base)["status"], "unverified")
+            (repo / "proof.txt").write_text("review fixture\n")
+            git("add", "proof.txt")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+
+            def base_cli(base_sha, expected_head, ref="origin/main"):
+                command = [sys.executable, "-I", rc.__file__, "base", "--base-ref", ref,
+                           "--base-sha", base_sha]
+                if expected_head is not None:
+                    command += ["--head-sha", expected_head]
+                run = subprocess.run(command, cwd=repo, text=True, capture_output=True)
+                return run.returncode, json.loads(run.stdout) if run.stdout else None
+
+            code, fresh = base_cli(base, head)
+            self.assertEqual((code, fresh["status"]), (0, "fresh"))
+            command = shlex.split(fresh["diff_command"])
+            self.assertEqual(command[-1], f"{base}...{head}")
+            env = dict(os.environ, GIT_EXTERNAL_DIFF="false")
+            for setting in command[:2]:
+                key, value = setting.split("=", 1)
+                env[key] = value
+            diff = subprocess.run(command[2:], cwd=repo, env=env, text=True,
+                                  capture_output=True, check=True)
+            self.assertIn("+review fixture", diff.stdout)
+            self.assertEqual(base_cli(old, head)[0], 1)
+            self.assertEqual(base_cli(base, None)[0], 2)
+            git("checkout", "--detach", old)
+            self.assertEqual(base_cli(base, old)[0], 1)
+            self.assertEqual(base_cli(base, head)[0], 2)
+            self.assertEqual(base_cli(base, old, "missing")[0], 2)
+
+    def test_review_json_copy_rejects_ambiguous_or_lossy_values(self):
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "input.json"
+            dest = Path(td) / "copy.json"
+            for data in (b'{"body":"old","body":"new"}',
+                         b'{"amount":0.12345678901234567890123456789}'):
+                with self.subTest(data=data):
+                    source.write_bytes(data)
+                    try:
+                        rc.json_copy(source, dest)
+                    except ValueError:
+                        pass
+                    else:
+                        dest.unlink()
+                        self.fail("ambiguous or lossy JSON copy was accepted")
+                    self.assertFalse(dest.exists())
 
     def test_long_lines_and_json_scratch_copy(self):
         import tempfile

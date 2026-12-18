@@ -55,10 +55,10 @@ assumed); drop false positives with a reason instead of adding noise.
 **Verify the base before reviewing.** Use the operator's freshly fetched base
 ref/SHA, expected HEAD and trusted path to `review_checks.py`:
 `python3 -I <helper> base --base-ref <ref> --base-sha <sha> --head-sha <head>`.
-Review the printed three-dot diff only on fresh status. If the helper is
-unavailable, verify base ref/SHA and `git merge-base --is-ancestor <sha> HEAD`
-yourself, then use `git diff <sha>...HEAD`. Ask the operator to refresh a stale
-or unverified base; do not issue findings on phantom changes. (origin: #381 · 2026-12-18)
+On fresh status, run the printed protected three-dot diff command. If the
+helper is unavailable, ask the operator to verify the expected HEAD and base
+ancestry and supply the protected, pinned three-dot diff. Ask for refresh
+when stale or unverified; review only the verified target. (origin: #381 · 2026-12-18)
 
 ## Checklist (ordered by what most commonly bites a stack like this)
 <!-- rules:origin-required -->
@@ -88,7 +88,7 @@ or unverified base; do not issue findings on phantom changes. (origin: #381 · 2
   <file>` for line count and maximum bytes; compare to the displayed ranges,
   accounting for display limits. Broken tokens indicate mangling. Ask the
   operator for a re-fetched or JSON-reformatted scratch copy (`--json-out`),
-  then re-read in bounded ranges with an unfiltered tool. If the helper is
+  then check its metrics and re-read in bounded ranges with an unfiltered tool. If the helper is
   unavailable, check line counts and ranges directly. After two failed
   recoveries, report unreviewable and escalate without a verdict.
   (origin: #210 · 2026-08-25) (origin: #381 · 2026-12-18)
