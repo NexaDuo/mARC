@@ -56,10 +56,12 @@ edge cases, test coverage gaps, perf, and maintainability. Verify claims
 **Verify the base before reviewing.** Use the operator's freshly fetched base
 ref/SHA, expected HEAD and trusted path to `review_checks.py`:
 `python3 -I <helper> base --base-ref <ref> --base-sha <sha> --head-sha <head>`.
-On fresh status, run the printed protected three-dot diff command. If the
-helper is unavailable, ask the operator to verify the expected HEAD and base
-ancestry and supply the protected, pinned three-dot diff. Ask for refresh
-when stale or unverified; review only the verified target. (origin: #381 · 2026-12-18)
+On fresh status, run the inventory command, then the protected text diff.
+Classify all changed paths independently of Git attributes. The text command
+forces source hunks; for actual binaries restrict it to all source paths
+(append `--` and literal paths) and audit the binaries separately. If unsure, ask the operator for complete
+evidence. If the helper is unavailable, ask the operator to verify HEAD/base
+ancestry and supply the pinned diff. Escalate stale or unverified input. (origin: #381 · 2026-12-18)
 
 ## Method
 <!-- rules:origin-required -->

@@ -177,7 +177,8 @@ A tool-call budget in the prompt is advisory;
 - **Verify complete review input.** Include the absolute trusted path to
   `review_checks.py` (the same bundled root as board.py), freshly fetched
   base ref/SHA and expected HEAD in PR review briefs. Use its read-only
-  `base` and `lines` checks and run the protected diff command on fresh status. For long-line mangling or incomplete reads,
+  `base` and `lines` checks. On fresh status, inventory every changed path
+  before the protected text diff; audit actual binaries separately. For long-line mangling or incomplete reads,
   compare logical line counts to displayed ranges, account for display
   limits, and re-fetch or prepare a bounded JSON scratch copy as operator
   (`lines <file> --json-out <scratch>` rejects lossy copies). Measure the copy

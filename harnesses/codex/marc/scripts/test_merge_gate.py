@@ -898,7 +898,9 @@ class ReviewChecksTests(unittest.TestCase):
             base = git("rev-parse", "HEAD")
             git("update-ref", "refs/remotes/origin/main", base)
             (repo / "proof.txt").write_text("review fixture\n")
-            git("add", "proof.txt")
+            (repo / "driver.txt").write_text("driver fixture\n")
+            (repo / ".gitattributes").write_text("proof.txt -diff\ndriver.txt diff=hide\n")
+            git("add", "proof.txt", "driver.txt", ".gitattributes")
             git("update-index", "--cacheinfo", f"160000,{base},dependency")
             git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
                 "commit", "-qm", "candidate")
@@ -923,11 +925,19 @@ class ReviewChecksTests(unittest.TestCase):
             git("config", "diff.relative", "true")
             git("config", "diff.ignoreSubmodules", "all")
             git("config", "diff.submodule", "log")
+            git("config", "diff.hide.binary", "true")
             nested = repo / "nested"
             nested.mkdir()
+            inventory = shlex.split(fresh["inventory_command"])
+            self.assertEqual(inventory[:2], command[:2])
+            listed = subprocess.run(inventory[2:], cwd=nested, env=env, text=True,
+                                    capture_output=True, check=True)
+            self.assertIn("-\t-\tproof.txt", listed.stdout)
+            self.assertIn("-\t-\tdriver.txt", listed.stdout)
             diff = subprocess.run(command[2:], cwd=nested, env=env, text=True,
                                   capture_output=True, check=True)
             self.assertIn("+review fixture", diff.stdout)
+            self.assertIn("+driver fixture", diff.stdout)
             self.assertIn("-Subproject commit " + old, diff.stdout)
             self.assertIn("+Subproject commit " + base, diff.stdout)
             self.assertEqual(base_cli(old, head)[0], 1)

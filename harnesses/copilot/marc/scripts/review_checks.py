@@ -53,13 +53,16 @@ def base_check(base_ref: str, base_sha: str, head_sha: str) -> dict:
         ancestor = git("merge-base", "--is-ancestor", actual_base, actual_head)
         if ancestor.returncode not in (0, 1):
             return dict(result, reason="could not verify ancestry")
+        prefix = (
+            f"GIT_NO_LAZY_FETCH=1 GIT_GRAFT_FILE={shlex.quote(os.devnull)} "
+            "git --no-pager --no-optional-locks --no-replace-objects --literal-pathspecs "
+            "diff --no-ext-diff --no-textconv --no-relative --ignore-submodules=none "
+            "--submodule=short --no-color"
+        )
+        revision_range = f"{actual_base}...{actual_head}"
         return dict(result, status="fresh" if ancestor.returncode == 0 else "stale",
-                    diff_command=(
-                        f"GIT_NO_LAZY_FETCH=1 GIT_GRAFT_FILE={shlex.quote(os.devnull)} "
-                        "git --no-pager --no-optional-locks --no-replace-objects "
-                        "diff --no-ext-diff --no-textconv --no-relative --ignore-submodules=none "
-                        f"--submodule=short --no-color {actual_base}...{actual_head}"
-                    ))
+                    inventory_command=f"{prefix} --numstat --raw --no-abbrev {revision_range}",
+                    diff_command=f"{prefix} --text {revision_range}")
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(result, reason="could not verify checkout")
 
