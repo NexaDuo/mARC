@@ -11,8 +11,10 @@ pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
 spec file inside the tree can be committed by accident.
 
 Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out` or
-was `lost` (its runner died without a result); `2` usage error, unknown job id or
+was `lost` (its runner died without a result), or reported `usage_limit`; `2` usage error, unknown job id or
 an unusable job store; `75` the wait timed out and the job is still `running`.
+A `usage_limit` line includes `retry_at` (the Codex-reported reset text or null).
+Report it and resume only under the approved budget. (origin: #350 · 2026-12-18)
 Exit `1` is not always terminal for the batch: other ids can still be `running`,
 so check the status lines and keep waiting on those. With `--any`, `wait` exits
 `0` as soon as one job has succeeded, even while others run, and re-issuing the

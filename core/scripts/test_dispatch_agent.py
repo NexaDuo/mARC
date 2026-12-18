@@ -145,7 +145,9 @@ def test_command_generation() -> None:
         cmd = build_harness_command("codex", r, prompt)
         expected = ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write",
                     "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"',
-                    f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. {prompt}"]
+                    f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. "
+                    "Read targeted symbols and short line ranges with available unfiltered tools. "
+                    f"Keep command output short and summarize test failures. {prompt}"]
         check(cmd == expected, f"codex writer command for '{r}': {cmd}")
 
     # 5. Unknown harness throws ValueError
@@ -1533,7 +1535,9 @@ def test_model_matrix_385() -> None:
             '[orchestration.antigravity_models]\nsre = "claude-sonnet-5-5-high"\n', encoding="utf-8")
         cmd = build_harness_command("codex", "engineer", prompt, cwd=d)
         check(cmd == ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write", "-p", "local",
-                      f"Act as the mARC engineer specialist. {prompt}"],
+                      f"Act as the mARC engineer specialist. "
+                      "Read targeted symbols and short line ranges with available unfiltered tools. "
+                      f"Keep command output short and summarize test failures. {prompt}"],
               f"a codex profile replaces both persona pins (profile wins): {cmd}")
         cmd = build_harness_command("codex", "sre", prompt, cwd=d)
         check("-m" in cmd and "-p" not in cmd, f"a role without a profile keeps the persona pins: {cmd[:9]}")
@@ -1771,7 +1775,9 @@ def _test_codex_writer_401() -> None:
                                     "--add-dir", f"{home}/toolchain",
                                     "-c", "sandbox_workspace_write.network_access=true", "-m"],
                   f"user-level dirs (realpath, de-duplicated) and network reach codex exec: {cmd[:14]}")
-            check(cmd[-1] == f"Act as the mARC engineer specialist. {prompt}", "prompt stays the last argv element")
+            check(cmd[-1] == f"Act as the mARC engineer specialist. "
+                      "Read targeted symbols and short line ranges with available unfiltered tools. "
+                      f"Keep command output short and summarize test failures. {prompt}", "prompt stays the last argv element")
             rcmd = build_harness_command("codex", "rev", prompt, codex_opt_in=True, cwd=str(repo))
             check("--add-dir" not in rcmd and not any("network_access" in c for c in rcmd),
                   "codex read-only reviewer argv never gets the writer widening")
@@ -2635,6 +2641,101 @@ def test_json_output_508() -> None:
             _kill_group(out[0]["pid"])
 
 
+def test_codex_usage_limit_status() -> None:
+    import dispatch_agent as da
+    base = {"role": "rev", "harness": "codex", "codex_readonly_opt_in": True,
+            "command": ["codex"], "default_timeout": 5}
+    def run(stdout="", stderr="", rc=1, harness="codex"):
+        return da.execute_prepared(dict(base, harness=harness),
+            runner_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, stderr))
+
+    error = json.dumps({"type": "turn.failed", "error": {
+        "message": "You've hit your usage limit. Try again at 12:17 PM."}})
+    result = run(stdout=error)
+    check(result.get("usage_limit") is True and result.get("retry_at") == "12:17 PM"
+          and result["exit_code"] == 1 and not result["success"],
+          "Codex structured limit exposes reset time, preserving the real exit code")
+    result = run(stderr="ERROR: You've hit your usage limit. try again at 3 PM.")
+    check(result.get("usage_limit") is True and result.get("retry_at") == "3 PM",
+          "Codex stderr limit exposes reset time")
+    early = json.dumps({"type": "error", "message": "You've hit your usage limit."})
+    partial = run(stdout=early)
+    check(partial.get("usage_limit") is True and partial.get("retry_at") is None,
+          "quota exhaustion without reset time stays distinct and unknown")
+    late = run(stdout=early + "\n" + error)
+    check(late.get("retry_at") == "12:17 PM", "later reset time wins over incomplete error")
+    late = run(stdout=early, stderr="ERROR: You've hit your usage limit. try again at 3 PM.")
+    check(late.get("retry_at") == "3 PM", "stderr reset enriches incomplete stdout error")
+    dated = run(stderr="ERROR: usage limit. Try again at Dec 22nd, 2026 3:15 PM or upgrade.")
+    check(dated.get("retry_at") == "Dec 22nd, 2026 3:15 PM",
+          "date and clock are retained without arbitrary error text")
+    invalid = run(stderr="ERROR: usage limit. Try again at unknown.")
+    check(invalid.get("usage_limit") is True and invalid.get("retry_at") is None,
+          "invalid reset time stays unknown")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        job_id = "job-quota"
+        (root / job_id).mkdir()
+        (root / job_id / "result.json").write_text(json.dumps(result))
+        summary = da.job_summary(job_id, root)
+        check(summary["status"] == "usage_limit" and summary.get("retry_at") == "3 PM",
+              "detached wait summary exposes distinct limit status and reset time")
+
+    item = json.dumps({"type": "item.completed", "item": {
+        "type": "command_execution", "aggregated_output": error}})
+    for value in (run(stdout=item), run(stdout="try again at 3 PM."),
+                  run(stderr="command echoed ERROR: usage limit, try again at 3 PM."),
+                  run(stdout=error, rc=0), run(stdout=error, harness="claude-code")):
+        check("usage_limit" not in value, "nonterminal or unrelated output is not a Codex limit")
+
+    if da.fcntl is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            bin_dir = root / "bin"
+            _make_stub_bin(bin_dir, [])
+            stub = bin_dir / "codex"
+            stub.write_text(f"#!{sys.executable}\nimport sys\n"
+                            f"print({error!r})\nsys.exit(1)\n")
+            stub.chmod(0o755)
+            env = _job_env(bin_dir)
+            codex_home = root / "codex-home"
+            sessions = codex_home / "sessions"
+            sessions.mkdir(parents=True)
+            import time
+            reset = time.time() + 3600
+            (sessions / "rollout-fixture.jsonl").write_text(json.dumps({
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "payload": {"rate_limits": {"primary": {"used_percent": 20,
+                    "window_minutes": 300, "resets_at": reset},
+                    "secondary": {"used_percent": 90, "window_minutes": 10080,
+                                  "resets_at": reset}}}}) + "\n")
+            env["CODEX_HOME"] = str(codex_home)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+            r = _cli(["start", "--role", "dev", "--harness", "codex", "--prompt", "fixture"],
+                     repo, env)
+            out = _lines(r.stdout)
+            if not out:
+                check(False, f"Codex limit stub start failed: {r.stderr!r}")
+                return
+            try:
+                quota = out[0].get("codex_quota", [])
+                check({v["window"]: v["used_percent"] for v in quota} == {300: 20.0, 10080: 90.0}
+                      and "Weekly Codex budget is elevated" in r.stderr
+                      and all("source" not in value for value in quota),
+                      "Codex start surfaces both quota windows, advisory only, no transcript paths")
+                wait = _cli(["wait", out[0]["job_id"], "--timeout", "30"], repo, env)
+                summary = _lines(wait.stdout)[0]
+                full = json.loads(Path(out[0]["result_path"]).read_text())
+                check(wait.returncode == 1 and summary["status"] == "usage_limit"
+                      and summary.get("retry_at") == "12:17 PM"
+                      and full["usage_limit"] is True and full["exit_code"] == 1,
+                      "real detached start/wait fixture retains quota status on disk and in wait")
+            finally:
+                _kill_group(out[0]["pid"])
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
         return _run_all()
@@ -2659,6 +2760,7 @@ def _run_all() -> int:
     test_harness_detect_409()
     test_harness_detect_409_fixes()
     test_json_output_508()
+    test_codex_usage_limit_status()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

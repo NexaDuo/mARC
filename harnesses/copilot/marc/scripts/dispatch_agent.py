@@ -18,12 +18,14 @@ CLI Options:
 Detached jobs (#352): start a dispatch without blocking, then wait with one call:
     python3 dispatch_agent.py start --role dev (--prompt <s> | --prompt-file <p>) \\
         [--harness ...] [--timeout ...] [--team-toml ...]
-      -> prints one JSON line: job_id, pid, role, harness, result_path. Routing and the
+      -> prints one JSON line: job_id, pid, role, harness, result_path (and codex_quota
+         for Codex). Routing and the
          #323 read-only guard run before anything is spawned (refusal exits 2, no job).
     python3 dispatch_agent.py wait <job_id>... [--timeout S] [--any] [--store DIR]
       -> silent while blocking; then one JSON line per job: job_id, status
-         (succeeded|failed|timed_out|running|lost), exit_code, duration_sec, result_path.
-         Exit 0 all succeeded; 1 any failed/timed_out/lost (others may still be
+         (succeeded|failed|timed_out|usage_limit|running|lost), exit_code, duration_sec, result_path.
+         usage_limit includes retry_at when Codex supplies it.
+         Exit 0 all succeeded; 1 any failed/timed_out/usage_limit/lost (others may still be
          running); 2 usage error, unknown job id or unusable job store; 75 timeout
          reached with job(s) still running (call wait again).
     The full dispatch() result JSON is written atomically to result_path, under
@@ -1102,6 +1104,12 @@ def resolve_default_timeout(harness: Optional[str], role: str, cwd: Optional[str
     return DEFAULT_TIMEOUT
 
 
+CODEX_OUTPUT_DISCIPLINE = (
+    "Read targeted symbols and short line ranges with available unfiltered tools. "
+    "Keep command output short and summarize test failures."
+)
+
+
 def build_codex_readonly_prompt(role: str, mapped_agent: str, body: str, prompt: str) -> str:
     """Persona-first prompt for a Codex read-only reviewer (#351)."""
     canonical = CANONICAL_ROLES[normalize_role(role)]
@@ -1117,6 +1125,7 @@ def build_codex_readonly_prompt(role: str, mapped_agent: str, body: str, prompt:
             "final response the verdict line, exactly one of `verdict: BLOCK`, "
             "`verdict: ADVISE`, `verdict: PASS`."
         )
+    parts.append(CODEX_OUTPUT_DISCIPLINE)
     parts.append(f"Task:\n{prompt}")
     return "\n\n".join(parts)
 
@@ -1207,7 +1216,7 @@ def build_harness_command(
         if widen["network_access"]:
             widen_args += ["-c", "sandbox_workspace_write.network_access=true"]
         return [codex_bin, "exec", "--json", "--worktree", "--sandbox", "workspace-write", *widen_args,
-                *pin_args, f"Act as the mARC {mapped_agent} specialist. {prompt}"]
+                *pin_args, f"Act as the mARC {mapped_agent} specialist. {CODEX_OUTPUT_DISCIPLINE} {prompt}"]
     else:
         raise ValueError(f"Unsupported harness: {harness!r}")
 
@@ -1544,6 +1553,33 @@ def dispatch(
     return execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
 
 
+def codex_quota_preflight(env: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """Advisory local snapshot; unreadable data must never block a dispatch."""
+    from harness_quota import codex_rows, unknown
+
+    environ = os.environ if env is None else env
+    home = environ.get("CODEX_HOME") or os.path.join(
+        environ.get("HOME") or os.path.expanduser("~"), ".codex")
+    try:
+        rows = codex_rows(os.path.expanduser(home), time.time(), 6.0)
+    except (OSError, ValueError, RecursionError):
+        rows = [unknown("codex", "unreadable local quota")]
+    # Do not expose transcript paths or contents in the dispatch result.
+    snapshot = [{k: v for k, v in row.items() if k not in ("source", "harness")}
+                for row in rows]
+    for row in snapshot:
+        if row["status"] == "ok":
+            sys.stderr.write(
+                f"[mARC dispatch] Codex quota: {row['window']} min, "
+                f"{row['used_percent']}% used, reset {row['resets_at'] or 'unknown'}.\n")
+            if row["window"] == 10080 and row["used_percent"] >= 70:
+                sys.stderr.write("[mARC dispatch] Weekly Codex budget is elevated; "
+                                 "follow the operator's approved budget and priorities.\n")
+        else:
+            sys.stderr.write("[mARC dispatch] Codex quota: unknown.\n")
+    return snapshot
+
+
 def prepare_dispatch(
     role: str,
     prompt: str,
@@ -1684,6 +1720,9 @@ def prepare_dispatch(
                     f"[mARC dispatch] Warning: --team-toml {toml_path}: its codex_* keys are "
                     f"ignored; Codex timeout comes from the checkout's team.toml and sandbox "
                     f"widening only from {codex_user_config_path()} (#401)\n")
+
+    if resolved_harness == "codex" and not dry_run:
+        result["codex_quota"] = codex_quota_preflight(env)
 
     if dry_run:
         result.update({
@@ -1995,6 +2034,46 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
     return out
 
 
+# Codex quota errors are transport errors, never tool-result or agent-message
+# text. A local date/time is returned verbatim (no invented time zone).
+_CODEX_RETRY_RE = re.compile(
+    r"\btry again at ("
+    r"(?:(?:[A-Za-z]{3,9} \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?|"
+    r"\d{4}-\d{2}-\d{2}),? (?:at )?)?"
+    r"(?:(?:[01]?\d|2[0-3]):[0-5]\d(?: ?[AP]M)?|(?:1[0-2]|[1-9]) ?[AP]M)"
+    r"(?: (?:UTC|GMT)(?:[+-]\d{1,2}(?::\d{2})?)?)?"
+    r")(?=[\s.,\"']|$)", re.IGNORECASE,
+)
+
+
+def codex_limit_message(text: str) -> Optional[str]:
+    """Recognize Codex CLI errors, preserving the reset text when provided."""
+    saw_limit = False
+    for line in (text or "").splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            # Early CLI failures can be plain stderr, before JSON events start.
+            if not re.search(r"^\s*ERROR:\s", line, re.IGNORECASE):
+                continue
+            candidate = line
+            if "usage limit" not in candidate.lower():
+                continue
+        else:
+            if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
+                continue
+            err = event.get("error")
+            candidate = event.get("message") or (err.get("message") if isinstance(err, dict) else err)
+            if not isinstance(candidate, str):
+                continue
+        match = _CODEX_RETRY_RE.search(candidate)
+        if match and match.group(1).strip():
+            return f"try again at {match.group(1).strip()}"
+        if "usage limit" in candidate.lower():
+            saw_limit = True
+    return "Codex usage limit (reset time unavailable)" if saw_limit else None
+
+
 def execute_prepared(
     result: Dict[str, Any],
     timeout: Optional[float] = None,
@@ -2037,6 +2116,16 @@ def execute_prepared(
             "duration_sec": round(duration, 3),
         })
         result.update(_parse_harness_output(result.get("harness"), proc.stdout))
+        if result.get("harness") == "codex" and proc.returncode != 0:
+            limit = codex_limit_message(proc.stdout)
+            stderr_limit = codex_limit_message(proc.stderr)
+            if stderr_limit and not _CODEX_RETRY_RE.search(limit or ""):
+                limit = stderr_limit
+            if limit:
+                reset = _CODEX_RETRY_RE.search(limit)
+                result.update({"usage_limit": True,
+                               "retry_at": reset.group(1).strip() if reset else None,
+                               "error": limit})
     except subprocess.TimeoutExpired as e:
         duration = time.time() - start_time
         stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -2203,6 +2292,8 @@ def _status_of_result(result: Dict[str, Any]) -> str:
         return "succeeded"
     if result.get("timed_out") is True:
         return "timed_out"
+    if result.get("usage_limit") is True:
+        return "usage_limit"
     return "failed"
 
 
@@ -2313,6 +2404,8 @@ def start_job(
         "harness": prepared["harness"],
         "result_path": str(result_path),
     }
+    if "codex_quota" in prepared:
+        summary["codex_quota"] = prepared["codex_quota"]
     return EXIT_OK, summary
 
 
@@ -2518,13 +2611,16 @@ def job_summary(job_id: str, root: Path) -> Dict[str, Any]:
         if result is None:
             return {"job_id": job_id, "status": "lost", "exit_code": None,
                     "duration_sec": None, "result_path": str(result_path)}
-    return {
+    summary = {
         "job_id": job_id,
         "status": result.get("status") or _status_of_result(result),
         "exit_code": result.get("exit_code"),
         "duration_sec": result.get("duration_sec"),
         "result_path": str(result_path),
     }
+    if summary["status"] == "usage_limit":
+        summary["retry_at"] = result.get("retry_at")
+    return summary
 
 
 def wait_jobs(
@@ -2536,7 +2632,7 @@ def wait_jobs(
     """Block (silently) until the jobs finish or `timeout` elapses (#352).
 
     Exit code: 0 all waited jobs succeeded (with --any: at least one finished,
-    and every finished one succeeded); 1 any finished job failed, timed out or
+    and every finished one succeeded); 1 any finished job failed, timed out, hit a usage limit or
     was lost (other jobs may still be running: check the status lines); 75
     timeout reached with job(s) still running and none failed.
     """
@@ -2604,7 +2700,7 @@ def _main_wait(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="dispatch_agent.py wait",
         description=("Block until dispatch job(s) finish. Exit 0 all succeeded, 1 any failed/"
-                     "timed_out/lost, 2 usage error or unknown job, 75 still running: call wait again."),
+                     "timed_out/usage_limit/lost, 2 usage error or unknown job, 75 still running: call wait again."),
     )
     parser.add_argument("job_ids", nargs="+")
     parser.add_argument("--timeout", type=float, default=DEFAULT_WAIT_TIMEOUT,
@@ -2719,6 +2815,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sys.stdout.write(out_text)
             if result.get("stderr"):
                 sys.stderr.write(result["stderr"])
+            if result.get("usage_limit"):
+                sys.stderr.write(f"\n[mARC dispatch] Codex usage limit: {result['error']}\n")
 
     return result["exit_code"]
 
