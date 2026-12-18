@@ -901,6 +901,9 @@ jobs:
       - name: board_reconcile digest contract self-test
         run: python3 core/scripts/test_board_reconcile.py
 
+      - name: board decision queue offline self-test
+        run: python3 core/scripts/test_board_decisions.py
+
       # 8c-claim. Claim protocol + merge gate self-tests (issue #378): the
       #     concurrent-operators and pre-merge gate procedures as scripts,
       #     driven by recorded `gh --json` / GraphQL / worktree payloads.
