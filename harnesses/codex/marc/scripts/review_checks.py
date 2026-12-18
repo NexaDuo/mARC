@@ -53,9 +53,14 @@ def base_check(base_ref: str, base_sha: str, head_sha: str) -> dict:
         ancestor = git("merge-base", "--is-ancestor", actual_base, actual_head)
         if ancestor.returncode not in (0, 1):
             return dict(result, reason="could not verify ancestry")
+        top = git("rev-parse", "--path-format=absolute", "--show-toplevel")
+        root = top.stdout.removesuffix("\n")
+        if top.returncode or not os.path.isabs(root) or not os.path.isdir(root):
+            return dict(result, reason="could not resolve repository root")
         prefix = (
             f"GIT_NO_LAZY_FETCH=1 GIT_GRAFT_FILE={shlex.quote(os.devnull)} "
-            "git --no-pager --no-optional-locks --no-replace-objects --literal-pathspecs "
+            f"git -C {shlex.quote(root)} --no-pager --no-optional-locks "
+            "--no-replace-objects --literal-pathspecs "
             "diff --no-ext-diff --no-textconv --no-relative --ignore-submodules=none "
             "--submodule=short --no-color"
         )

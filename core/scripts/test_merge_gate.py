@@ -884,7 +884,8 @@ class ReviewChecksTests(unittest.TestCase):
         import review_checks as rc
 
         with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
+            repo = Path(td) / "repo space"
+            repo.mkdir()
             def git(*args):
                 return subprocess.check_output(["git", "-C", str(repo), *args],
                                                text=True, stderr=subprocess.DEVNULL).strip()
@@ -900,7 +901,8 @@ class ReviewChecksTests(unittest.TestCase):
             (repo / "proof.txt").write_text("review fixture\n")
             (repo / "driver.txt").write_text("driver fixture\n")
             (repo / ".gitattributes").write_text("proof.txt -diff\ndriver.txt diff=hide\n")
-            git("add", "proof.txt", "driver.txt", ".gitattributes")
+            (repo / "binary.dat").write_bytes(b"\x00\x01\x02")
+            git("add", "proof.txt", "driver.txt", ".gitattributes", "binary.dat")
             git("update-index", "--cacheinfo", f"160000,{base},dependency")
             git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
                 "commit", "-qm", "candidate")
@@ -934,12 +936,21 @@ class ReviewChecksTests(unittest.TestCase):
                                     capture_output=True, check=True)
             self.assertIn("-\t-\tproof.txt", listed.stdout)
             self.assertIn("-\t-\tdriver.txt", listed.stdout)
+            self.assertIn("-\t-\tbinary.dat", listed.stdout)
             diff = subprocess.run(command[2:], cwd=nested, env=env, text=True,
                                   capture_output=True, check=True)
             self.assertIn("+review fixture", diff.stdout)
             self.assertIn("+driver fixture", diff.stdout)
             self.assertIn("-Subproject commit " + old, diff.stdout)
             self.assertIn("+Subproject commit " + base, diff.stdout)
+            filtered = subprocess.run(command[2:] + ["--", "proof.txt", "driver.txt",
+                                                       ".gitattributes", "dependency"],
+                                      cwd=nested, env=env, text=True,
+                                      capture_output=True, check=True)
+            self.assertIn("+review fixture", filtered.stdout)
+            self.assertIn("+driver fixture", filtered.stdout)
+            self.assertIn("+Subproject commit " + base, filtered.stdout)
+            self.assertNotIn("binary.dat", filtered.stdout)
             self.assertEqual(base_cli(old, head)[0], 1)
             self.assertEqual(base_cli(base, None)[0], 2)
             git("checkout", "--detach", old)
