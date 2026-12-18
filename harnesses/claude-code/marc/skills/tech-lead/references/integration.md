@@ -31,3 +31,15 @@ Tracker work, worktree ownership, independent reviewers, the no-write
 boundary and read-only inspection still apply under either profile. Record
 the result in the motivating issue and follow the consuming repository’s
 actual release phases.
+
+<!-- rules:origin-required -->
+- **The operator follows the same integration procedure as specialists.**
+  Even when fixing a deadlock or pipeline yourself, use a claimed isolated
+  worktree and candidate branch. Never commit directly to a protected target
+  branch. Integrate through the PR procedure by default, or the reviewed FF
+  procedure only under the existing explicit opt-in. (origin: #250 · 2026-12-18)
+- **Verify review artifacts independently.** A conversational verdict does
+  not pass an integration gate. For PRs, run the merge gate against the actual
+  posted markers at HEAD. For FF, verify the original detached review records
+  with the FF gate and trusted dispatch IDs. (origin: #250 · 2026-12-18)
+<!-- /rules:origin-required -->
