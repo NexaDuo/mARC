@@ -875,5 +875,64 @@ class ExecutionEvidenceTest(unittest.TestCase):
         res["execution_evidence"] = self.record([])
         self.assertIn("EVIDENCE: MISSING", mg.render(res))
 
+class ReviewChecksTests(unittest.TestCase):
+    def test_base_checkout_fresh_stale_and_unverified(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args],
+                                               text=True, stderr=subprocess.DEVNULL).strip()
+            git("init", "-q", "-b", "main")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "old")
+            old = git("rev-parse", "HEAD")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", base)
+            def actual_git(*args):
+                return subprocess.run(["git", "-C", str(repo), *args],
+                                      text=True, capture_output=True)
+            with patch.object(rc, "git", side_effect=actual_git):
+                fresh = rc.base_check("origin/main", base, base)
+                self.assertEqual(fresh["status"], "fresh")
+                self.assertEqual(fresh["diff"], f"git diff {base}...{base}")
+                self.assertEqual(rc.base_check("origin/main", old)["status"], "stale")
+                git("checkout", "--detach", old)
+                self.assertEqual(rc.base_check("origin/main", base, old)["status"], "stale")
+                self.assertEqual(rc.base_check("origin/main", base, base)["status"], "unverified")
+                self.assertEqual(rc.base_check("missing", base)["status"], "unverified")
+
+    def test_long_lines_and_json_scratch_copy(self):
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "long.txt"
+            source.write_bytes(b"a\n" + b"x" * (rc.CHUNK_BYTES * 2 + 3) + b"\nlast")
+            self.assertEqual(rc.line_metrics(source), {
+                "line_count": 3, "max_line_bytes": rc.CHUNK_BYTES * 2 + 3})
+            source.write_bytes(b'{"a":[1,2]}')
+            self.assertEqual(rc.line_metrics(source)["line_count"], 1)
+            dest = Path(td) / "pretty.json"
+            rc.json_copy(source, dest)
+            self.assertEqual(json.loads(dest.read_text()), {"a": [1, 2]})
+            self.assertGreater(rc.line_metrics(dest)["line_count"], 1)
+            with self.assertRaises(FileExistsError):
+                rc.json_copy(source, dest)
+            self.assertEqual(json.loads(dest.read_text()), {"a": [1, 2]})
+            over = Path(td) / "over.json"
+            with patch.object(rc, "MAX_COPY_BYTES", 4):
+                with self.assertRaises(ValueError):
+                    rc.json_copy(source, over)
+            self.assertFalse(over.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

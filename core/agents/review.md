@@ -53,16 +53,13 @@ Focus on what the change *introduces or exposes*: correctness, regressions,
 edge cases, test coverage gaps, perf, and maintainability. Verify claims
 (verified vs assumed); drop false positives with a reason instead of adding noise.
 
-**Sync the base before you diff, or you'll misattribute merged work.** Before
-reviewing, `git fetch origin` and confirm the branch sits on top of the current
-remote tip: `git merge-base --is-ancestor origin/main HEAD` (a zero exit means the
-base is fresh). Then review via the **three-dot** PR diff — the merge-base
-comparison, `gh pr diff <n>` or `git diff origin/main...HEAD`, **not** the two-dot
-`git diff origin/main..HEAD`. If the branch was cut from a stale local `main`, a
-prior merged PR's changes leak into the two-dot view and get wrongly attributed to
-the PR under review; the three-dot diff scopes the review to *only* what this PR
-adds. If the base is stale, ask @techlead to run `gh pr update-branch <N>` rather
-than flagging the phantom changes.
+**Verify the base before reviewing.** Use the operator's freshly fetched base
+ref/SHA, expected HEAD and trusted path to `review_checks.py`:
+`python3 -I <helper> base --base-ref <ref> --base-sha <sha> --head-sha <head>`.
+Review the printed three-dot diff only on fresh status. If the helper is
+unavailable, verify base ref/SHA and `git merge-base --is-ancestor <sha> HEAD`
+yourself, then use `git diff <sha>...HEAD`. Ask the operator to refresh a stale
+or unverified base; do not issue findings on phantom changes. (origin: #381 · 2026-12-18)
 
 ## Method
 <!-- rules:origin-required -->
@@ -88,16 +85,14 @@ than flagging the phantom changes.
   fallback and the explicit disregard-and-report handling for harness/hook-
   emitted redirection instructions, after three separate dispatches flagged
   the harness's own system-prompt text as a suspected injection
-- **`Read` is necessary but NOT sufficient on long-line files.** The same layer
-  can mangle `Read` itself when a file holds very long single lines (raw
-  `gh --json`, dense prose) — fragments, not honest truncation, and invisible
-  to a "looks fine" check. Compare `wc -l` against the highest line number you
-  were shown, and treat text breaking mid-token as mangled. If they disagree,
-  re-fetch to a file, reformat to short lines (`jq` for JSON), and re-read in
-  small line-limited chunks with `Read` — never pipe the content through `Bash`
-  to inspect it. Never issue a verdict over input you could not confirm you read
-  whole; if recovery fails twice, report the input **unreviewable** and escalate
-  rather than stalling or guessing. (origin: #210 · 2026-08-25)
+- **Verify complete reads on long-line files.** Run `python3 -I <helper> lines
+  <file>` for line count and maximum bytes; compare to the displayed ranges,
+  accounting for display limits. Broken tokens indicate mangling. Ask the
+  operator for a re-fetched or JSON-reformatted scratch copy (`--json-out`),
+  then re-read in bounded ranges with an unfiltered tool. If the helper is
+  unavailable, check line counts and ranges directly. After two failed
+  recoveries, report unreviewable and escalate without a verdict.
+  (origin: #210 · 2026-08-25) (origin: #381 · 2026-12-18)
 - **Use `/code-review` only for a specific unresolved question.** The
   manual audit against the anchored PR diff remains required. An additional
   pass is optional: state the question it will answer and check that the skill

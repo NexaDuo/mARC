@@ -172,19 +172,15 @@ A tool-call budget in the prompt is advisory;
   handling for harness/hook-emitted redirection instructions, after three
   separate `@techlead`-dispatched specialists flagged the harness's own
   system-prompt text as a suspected injection
-- **`Read` is necessary but NOT sufficient on long-line files.** The same
-  compression layer can mangle `Read` itself when a file has very long single
-  lines (raw `gh --json` output, dense prose) — fragments, not honest
-  truncation, and invisible to a "looks fine" check. Detect it by comparing
-  `wc -l` against the highest line number `Read` displayed, and by treating
-  text that breaks mid-token as mangled rather than as odd formatting. Recover
-  by re-fetching to a file, reformatting to short lines (`jq` for JSON), and
-  re-reading in small line-limited chunks with `Read` — **never** by piping the
-  content through `Bash` to inspect it, which is the hole the rule above
-  closes. If recovery fails twice, stop: report the input **unreviewable** and
-  escalate, and issue no verdict in either direction. A mangled diff makes a
-  `@sec`/`@rev` PASS worthless, so say this in the dispatch prompt whenever the
-  target may hold long lines. (origin: #210 · 2026-08-25)
+- **Verify complete review input.** Include the absolute trusted path to
+  `review_checks.py` (the same bundled root as board.py), freshly fetched
+  base ref/SHA and expected HEAD in PR review briefs. Use its read-only
+  `base` and `lines` checks. For long-line mangling or incomplete reads,
+  compare logical line counts to displayed ranges, account for display
+  limits, and re-fetch or prepare a bounded JSON scratch copy as operator
+  (`lines <file> --json-out <scratch>`). Re-read in small unfiltered ranges.
+  After two failed recoveries, escalate unreviewable without a verdict.
+  (origin: #210 · 2026-08-25) (origin: #381 · 2026-12-18)
 - **Targeted writer briefs and ranged reads — refines, never overrides, the
   content-ingestion rule above.** Inline a short digest of the `AGENTS.md`
   rules relevant to the task (include every AVOID, secret-handling and
