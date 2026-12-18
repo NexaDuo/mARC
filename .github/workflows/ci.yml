@@ -932,6 +932,9 @@ jobs:
       - name: task pipeline self-test
         run: python3 core/scripts/test_task_pipeline.py
 
+      - name: repeated finding miner offline self-test
+        run: python3 core/scripts/test_finding_miner.py
+
       # 8c-contact. Director contact probe self-test (issue #433): real script,
       #     fake harness CLIs on a controlled PATH, read-only/no-write property.
       - name: director contact probe self-test
