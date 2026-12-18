@@ -2666,12 +2666,18 @@ def test_codex_usage_limit_status() -> None:
     check(late.get("retry_at") == "12:17 PM", "later reset time wins over incomplete error")
     late = run(stdout=early, stderr="ERROR: You've hit your usage limit. try again at 3 PM.")
     check(late.get("retry_at") == "3 PM", "stderr reset enriches incomplete stdout error")
-    dated = run(stderr="ERROR: usage limit. Try again at Dec 22nd, 2026 3:15 PM or upgrade.")
+    dated = run(stderr="ERROR: usage limit. Try again at Dec 22nd, 2026 3:15 PM. Upgrade.")
     check(dated.get("retry_at") == "Dec 22nd, 2026 3:15 PM",
           "date and clock are retained without arbitrary error text")
     invalid = run(stderr="ERROR: usage limit. Try again at unknown.")
     check(invalid.get("usage_limit") is True and invalid.get("retry_at") is None,
           "invalid reset time stays unknown")
+    timezone = run(stderr="ERROR: usage limit. Try again at 3 PM PST.")
+    check(timezone.get("retry_at") == "3 PM PST", "reported timezone is preserved")
+    partial_time = run(stderr="ERROR: usage limit. Try again at 3 PM UnknownZone.")
+    check(partial_time.get("retry_at") is None, "unsupported reset suffix is not silently discarded")
+    outage = json.dumps({"type": "error", "message": "Service temporarily unavailable; try again at 3 PM."})
+    check("usage_limit" not in run(stdout=outage), "retry time alone does not signal quota exhaustion")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         job_id = "job-quota"

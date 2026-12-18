@@ -2041,8 +2041,9 @@ _CODEX_RETRY_RE = re.compile(
     r"(?:(?:[A-Za-z]{3,9} \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?|"
     r"\d{4}-\d{2}-\d{2}),? (?:at )?)?"
     r"(?:(?:[01]?\d|2[0-3]):[0-5]\d(?: ?[AP]M)?|(?:1[0-2]|[1-9]) ?[AP]M)"
-    r"(?: (?:UTC|GMT)(?:[+-]\d{1,2}(?::\d{2})?)?)?"
-    r")(?=[\s.,\"']|$)", re.IGNORECASE,
+    r"(?: (?:UTC|GMT)(?:[+-]\d{1,2}(?::\d{2})?)?"
+    r"| (?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|BRT|BRST|CET|CEST))?"
+    r")(?=\s*(?:[.,\"']|$))", re.IGNORECASE,
 )
 
 
@@ -2057,8 +2058,6 @@ def codex_limit_message(text: str) -> Optional[str]:
             if not re.search(r"^\s*ERROR:\s", line, re.IGNORECASE):
                 continue
             candidate = line
-            if "usage limit" not in candidate.lower():
-                continue
         else:
             if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
                 continue
@@ -2066,11 +2065,12 @@ def codex_limit_message(text: str) -> Optional[str]:
             candidate = event.get("message") or (err.get("message") if isinstance(err, dict) else err)
             if not isinstance(candidate, str):
                 continue
+        if "usage limit" not in candidate.lower():
+            continue
+        saw_limit = True
         match = _CODEX_RETRY_RE.search(candidate)
-        if match and match.group(1).strip():
-            return f"try again at {match.group(1).strip()}"
-        if "usage limit" in candidate.lower():
-            saw_limit = True
+        if match:
+            return f"try again at {match.group(1)}"
     return "Codex usage limit (reset time unavailable)" if saw_limit else None
 
 
