@@ -2043,7 +2043,7 @@ _CODEX_RETRY_RE = re.compile(
     r"(?:(?:[01]?\d|2[0-3]):[0-5]\d(?: ?[AP]M)?|(?:1[0-2]|[1-9]) ?[AP]M)"
     r"(?: (?:UTC|GMT)(?:[+-]\d{1,2}(?::\d{2})?)?"
     r"| (?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|BRT|BRST|CET|CEST))?"
-    r")(?=\s*(?:[.,\"']|$))", re.IGNORECASE,
+    r")(?=\s*(?:[.,](?=\s|[\"']|$)|[\"']|$))", re.IGNORECASE,
 )
 
 

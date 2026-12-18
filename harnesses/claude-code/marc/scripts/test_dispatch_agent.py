@@ -2676,6 +2676,10 @@ def test_codex_usage_limit_status() -> None:
     check(timezone.get("retry_at") == "3 PM PST", "reported timezone is preserved")
     partial_time = run(stderr="ERROR: usage limit. Try again at 3 PM UnknownZone.")
     check(partial_time.get("retry_at") is None, "unsupported reset suffix is not silently discarded")
+    fractional = run(stderr="ERROR: usage limit. Try again at 3 PM UTC+5.5.")
+    check(fractional.get("retry_at") is None, "fractional timezone is not truncated to an integer")
+    offset = run(stderr="ERROR: usage limit. Try again at 3 PM UTC+5:30.")
+    check(offset.get("retry_at") == "3 PM UTC+5:30", "explicit offset is retained")
     outage = json.dumps({"type": "error", "message": "Service temporarily unavailable; try again at 3 PM."})
     check("usage_limit" not in run(stdout=outage), "retry time alone does not signal quota exhaustion")
     with tempfile.TemporaryDirectory() as tmp:
