@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("read-guard.sh").resolve()
@@ -349,6 +350,24 @@ class ReadGuardTest(unittest.TestCase):
         self.assertFalse(finished.exists(), "worker output was drained to completion")
         self.assertIn("Bulk-reader summary (truncated)", file["content"])
         self.assertEqual(len(file["content"].split("\n", 1)[1]), 16 * 1024)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group cleanup")
+    def test_byte_cap_kills_descendant_after_worker_leader_exits(self):
+        survived = self.scratch / "descendant-survived"
+        child = (
+            "import sys, time\n"
+            "time.sleep(0.15)\n"  # leader exits before the child emits the cap
+            "sys.stdout.write('x' * (16 * 1024 + 1))\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(0.5)\n"
+            f"open({str(survived)!r}, 'w').close()\n"
+        )
+        self.use_worker("import subprocess\n"
+                        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n")
+        file = self.replacement(self.post())
+        self.assertIn("Bulk-reader summary (truncated)", file["content"])
+        time.sleep(0.8)
+        self.assertFalse(survived.exists(), "worker descendant survived the byte cap")
 
     def test_worker_streams_while_stdin_is_pending_and_discards_stderr(self):
         content = CONTENT * 40

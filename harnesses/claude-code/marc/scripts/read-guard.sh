@@ -272,13 +272,19 @@ def bounded_worker(args, content, timeout, env):
                 return None
             truncated = len(data) > MAX_SUMMARY_BYTES
             if truncated:
-                # A cap-triggered stop is intentional. Preserve a known
-                # nonzero exit as failure, otherwise label the prefix partial.
-                status = proc.poll()
-                if status not in (0, None):
-                    return None
-                if status is None:
+                # On POSIX signal the group before reaping its leader. The
+                # leader can already have exited while a descendant writes to
+                # its pipe. Keeping its PID reserved also avoids group-ID reuse.
+                if os.name == 'posix':
                     stop_worker()
+                    if proc.returncode not in (0, -signal.SIGKILL):
+                        return None
+                else:
+                    status = proc.poll()
+                    if status not in (0, None):
+                        return None
+                    if status is None:
+                        stop_worker()
             elif proc.wait(timeout=max(0, deadline - time.monotonic())):
                 return None
             summary = data[:MAX_SUMMARY_BYTES].decode('utf-8', errors='replace').strip()
