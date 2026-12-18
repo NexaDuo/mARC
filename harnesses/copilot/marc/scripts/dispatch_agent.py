@@ -2036,6 +2036,12 @@ def _parse_harness_output_unsafe(harness: Any, stdout: Any) -> Dict[str, Any]:
 
 # Codex quota errors are transport errors, never tool-result or agent-message
 # text. A local date/time is returned verbatim (no invented time zone).
+_CODEX_LIMIT_RE = re.compile(
+    r"\byou(?:['’]ve| have)? (?:hit|reached|exceeded|exhausted) (?:your|the) usage limit\b"
+    r"|\busage limit (?:is |was |has been )?(?:reached|exceeded|exhausted)\b"
+    r"|^\s*(?:ERROR:\s*)?usage limit(?:[.!]?\s*$|[.,;:]\s*try again at\b)",
+    re.IGNORECASE,
+)
 _CODEX_RETRY_RE = re.compile(
     r"\btry again at ("
     r"(?:(?:[A-Za-z]{3,9} \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?|"
@@ -2065,7 +2071,7 @@ def codex_limit_message(text: str) -> Optional[str]:
             candidate = event.get("message") or (err.get("message") if isinstance(err, dict) else err)
             if not isinstance(candidate, str):
                 continue
-        if "usage limit" not in candidate.lower():
+        if not _CODEX_LIMIT_RE.search(candidate):
             continue
         saw_limit = True
         match = _CODEX_RETRY_RE.search(candidate)

@@ -2682,6 +2682,11 @@ def test_codex_usage_limit_status() -> None:
     check(offset.get("retry_at") == "3 PM UTC+5:30", "explicit offset is retained")
     outage = json.dumps({"type": "error", "message": "Service temporarily unavailable; try again at 3 PM."})
     check("usage_limit" not in run(stdout=outage), "retry time alone does not signal quota exhaustion")
+    lookup_error = run(stderr="ERROR: Failed to fetch usage limits: service unavailable")
+    check("usage_limit" not in lookup_error, "quota lookup failure is not confirmed exhaustion")
+    reached = run(stderr="ERROR: Your usage limit has been reached.")
+    check(reached.get("usage_limit") is True and reached.get("retry_at") is None,
+          "explicit exhaustion without reset remains distinct")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         job_id = "job-quota"
