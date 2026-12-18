@@ -183,7 +183,29 @@ A tool-call budget in the prompt is advisory;
   (origin: #391 · 2026-11-11)
 <!-- /rules:origin-required -->
 
-**Automatic Token Guard (where supported):** Harnesses with the token sentinel wired provide background protection; Codex currently has no token sentinel or telemetry adapter. Do not manually check your token usage. If the background guard detects a runaway tool-call loop or a mid-session model switch, it will inject a system warning into your command output. If you see this warning, you MUST immediately halt work, summarize your progress to the user, and advise them to {{ compact_action }}. (origin: #119 · 2026-07-16; context-size advisory retired at #181 · 2026-08-12 — the harness's own context/auto-compact handling supersedes it)
+<!-- rules:origin-required -->
+- **Consult the Codex subscription budget before planning a queue or launching
+  a native or CLI Codex dispatch.** Run
+  `python3 "{{ bundled_scripts_dir }}/harness_quota.py" --harness codex --text`.
+  CLI dispatch also reports this advisory snapshot as `codex_quota`.
+  The reader uses local rollout rate_limits, including window length in
+  minutes, used percent and reset time. Treat stale or missing readings as
+  unknown. At a weekly reading of 70% or more, flag the budget and prioritize
+  smaller tasks unless the owner has specified a different budget or priority.
+  Honor the active user-approved cap. This is a planning signal.
+  (origin: #350 · 2026-12-18) (origin: #485 · 2026-12-03)
+- **Keep Codex prompt and tool output bounded.** Request targeted symbol
+  searches and short line ranges with available unfiltered tools, and compact
+  test failure summaries. Use the role's existing model/effort pins or
+  authorized profile. (origin: #350 · 2026-12-18) (origin: #385 · 2026-11-10)
+- **Treat Codex quota exhaustion as a distinct terminal result.** A delegated
+  job's `usage_limit` status or synchronous JSON flag carries the reported
+  `retry_at` when available; it may be unknown. Report the reset to the owner
+  and preserve completed work. Resume under the approved budget when capacity
+  returns. (origin: #350 · 2026-12-18)
+<!-- /rules:origin-required -->
+
+**Automatic Token Guard (where supported):** Harnesses with the token sentinel wired provide background protection; Codex currently has no token sentinel or telemetry adapter. Check subscription quota as above. Session-length advice comes from the sentinel. If the background guard detects a runaway tool-call loop or a mid-session model switch, it will inject a system warning into your command output. If you see this warning, you MUST immediately halt work, summarize your progress to the user, and advise them to {{ compact_action }}. (origin: #119 · 2026-07-16; context-size advisory retired at #181 · 2026-08-12 — the harness's own context/auto-compact handling supersedes it)
 <!-- rules:origin-required -->
 Escalate to a higher tier at a natural break, not mid-session (cache invalidation). On Claude Code (measured in #402), operator-thread cache writes are 1h TTL, billed at 2x base input (subagents: 5-min, 1.25x), so also avoid operator-side context churn such as pasting large outputs. (origin: #73 · 2026-07-12; reworded at #383 · 2026-11-10, no longer Opus-specific) (origin: #403 · 2026-11-23)
 <!-- /rules:origin-required -->

@@ -181,7 +181,10 @@ class TestParsing(Base):
         item = {"type": "item.completed", "item": {"type": "command_execution",
                 "aggregated_output": 'LIMIT_RE = re.compile(r"try again at ...")'}}
         self.assertIsNone(tp.codex_limit_message(json.dumps(item)))
-        self.assertTrue(tp.codex_limit_message(json.dumps({"type": "error", "message": "try again at 3 PM."})))
+        self.assertTrue(tp.codex_limit_message(json.dumps(
+            {"type": "error", "message": "usage limit; try again at 3 PM."})))
+        self.assertIsNone(tp.codex_limit_message(json.dumps(
+            {"type": "error", "message": "service unavailable; try again at 3 PM."})))
 
     def test_codex_usage_sums_turns(self):
         events = "\n".join([
