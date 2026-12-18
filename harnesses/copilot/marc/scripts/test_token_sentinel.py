@@ -44,6 +44,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SENTINEL = os.path.join(HERE, "token_sentinel.py")
@@ -463,8 +464,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         mp = os.path.join(td, "s.jsonl")
         os.makedirs(os.path.join(td, "s", "subagents"))
-        def rec(mid, cw, tool=False):
-            m = {"model": SONNET, "usage": {"cache_creation_input_tokens": cw},
+        def rec(mid, cw, tool=False, output=0):
+            m = {"model": SONNET, "usage": {"cache_creation_input_tokens": cw, "output_tokens": output},
                  "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}] if tool else []}
             if mid:
                 m["id"] = mid
@@ -472,14 +473,90 @@ def main() -> int:
         with open(mp, "w", encoding="utf-8") as fh:
             for r in [{"type": "user", "timestamp": "2026-01-01T00:00:00Z",
                        "message": {"content": "go"}},
-                      rec("a", 100, True), rec("a", 100, True), rec(None, 10), rec(None, 10)]:
+                      rec("a", 100, True, 4), rec("a", 90, True, 10), rec(None, 10, output=2), rec(None, 10, output=3)]:
                 fh.write(json.dumps(r) + "\n")
         with open(os.path.join(td, "s", "subagents", "agent-1.jsonl"), "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec("a", 100)) + "\n" + json.dumps(rec("b", 50)) + "\n")
+            fh.write(json.dumps(rec("a", 100, output=15)) + "\n" + json.dumps(rec("b", 50, output=6)) + "\n")
         t = ts.analyze(mp, include_subagents=True)[0]
         check(t["cache_write_tokens"] == 100 + 10 + 10 + 50,
               f"duplicate message.id usage summed once, id-less counted each ({t['cache_write_tokens']})")
         check(t["calls"] == 2, "tool_use calls still counted per record")
+        check(t["output_tokens"] == 26, "streamed duplicates use per-field maxima across files")
+        # Malformed main records must not drop telemetry for the rest of the transcript.
+        with open(mp, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": "bad"}) + "\n")
+            fh.write(json.dumps(rec("c", 1, output=7)) + "\n")
+        try:
+            repaired = ts.analyze(mp, include_subagents=True)[0]
+            check(repaired["output_tokens"] == 33, "malformed main message skipped")
+        except (AttributeError, TypeError):
+            check(False, "malformed main message skipped")
+
+    # #406: file cap uses on-disk bytes and rejects already oversized files,
+    # even when their first record would otherwise fit.
+    with tempfile.TemporaryDirectory() as td:
+        mp = os.path.join(td, "safe.jsonl")
+        subdir = os.path.join(td, "safe", "subagents")
+        os.makedirs(subdir)
+        with open(mp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+        sample = json.dumps({"type": "assistant", "message": {
+            "usage": {"output_tokens": 5}, "content": "é" * 80}},
+            ensure_ascii=False).encode("utf-8") + b"\n"
+        sub = os.path.join(subdir, "agent-a.jsonl")
+        with open(sub, "wb") as fh:
+            fh.write(sample + b" " * 100)
+        with patch.object(ts, "MAX_SUBAGENT_FILE_BYTES", len(sample)):
+            check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
+                  "oversized subagent file skipped before reading")
+        with open(sub, "wb") as fh:
+            fh.write(sample)
+        with patch.object(ts, "MAX_SUBAGENT_FILE_BYTES", len(sample) - 1):
+            check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
+                  "subagent cap counts UTF-8 bytes")
+        with patch.object(ts, "MAX_SUBAGENT_FILE_BYTES", len(sample)):
+            check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 5,
+                  "subagent at byte cap is read")
+        # Simulate a producer growing the file immediately after fstat:
+        # the read cap must still apply, including to a single very long line.
+        real_fstat = os.fstat
+        with open(sub, "wb") as fh:
+            fh.write(b"")
+        def grow_after_fstat(fd):
+            st = real_fstat(fd)
+            with open(sub, "ab") as fh:
+                fh.write(sample + sample)
+            return st
+        with patch.object(ts.os, "fstat", side_effect=grow_after_fstat):
+            with patch.object(ts, "MAX_SUBAGENT_FILE_BYTES", len(sample)):
+                check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 5,
+                      "growing subagent file read remains byte bounded")
+        if hasattr(os, "O_NOFOLLOW") and hasattr(os, "mkfifo"):
+            real_open = os.open
+            target = os.path.join(td, "target")
+            with open(target, "wb") as fh:
+                fh.write(sample)
+            def swap_at_open(path, flags, *args, **kwargs):
+                if path == sub:
+                    os.unlink(sub)
+                    os.symlink(target, sub)
+                    check(bool(flags & os.O_NOFOLLOW) and bool(flags & os.O_NONBLOCK),
+                          "open uses NOFOLLOW and NONBLOCK")
+                return real_open(path, flags, *args, **kwargs)
+            with patch.object(ts.os, "open", side_effect=swap_at_open):
+                check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
+                      "symlink swap between lstat and open rejected")
+            os.unlink(sub)
+            with open(sub, "wb") as fh:
+                fh.write(sample)
+            def fifo_at_open(path, flags, *args, **kwargs):
+                if path == sub:
+                    os.unlink(sub)
+                    os.mkfifo(sub)
+                return real_open(path, flags, *args, **kwargs)
+            with patch.object(ts.os, "open", side_effect=fifo_at_open):
+                check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
+                      "FIFO swap between lstat and open rejected without blocking")
 
     # --- #386 REV-2: an unsupported harness is a silent no-op hook / CLI exit 2
     for label, argv, want_rc in (
