@@ -8,7 +8,7 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
-## [26.12.18] - 2026-12-18
+## [26.12.22] - 2026-12-22
 
 ### Added
 - Merge gate (#497, PR #531) checks changed GitHub Actions workflows with
@@ -20,6 +20,23 @@ date whose `YY.M.D` is already taken.
   outcomes, or an explicit N/A reason. Missing or stale evidence is advisory
   by default; set `[execution_evidence]` `required = true` on the PR base to
   require evidence. Reviewers rerun the after check or state the limitation.
+- Factory scorecard (#533, PR #537): read-only report per merged PR over a
+  UTC range, with review and BLOCK rounds, CI attempts, lead time, reopens
+  and data coverage. Token usage appears only when a mapping is supplied.
+- Owner decision queue (#534, PR #539): `board.py decisions` lists open
+  decision requests, merge-ready PRs and blocked items without a recorded
+  question. Owner answers count only from the login configured in
+  `[decision_queue] owner_login` on the default branch.
+- Finding miner (#535, PR #538): on-demand report that groups repeated BLOCK
+  findings and suggests an enforcement level. Nothing is promoted automatically.
+- Factory snapshot (#360, PR #542): renders scorecard and decision-queue JSON
+  as a console report. It is a snapshot, not a live view.
+- Review checks (#381, PR #550): `review_checks.py` verifies the review base
+  and HEAD and measures long lines before a review.
+- Role usage report (#396, PR #551): `dispatch_role_usage.py` counts retained
+  detached dispatches and reported usage by role and harness.
+- Codex quota (#350, PR #547): dispatch reports both quota windows, warns at
+  70% weekly use and reports a usage-limit failure with its reset time.
 
 ### Changed
 - CI (#368, PR #484) verifies isolated cross-repo installation and upgrade
@@ -28,12 +45,39 @@ date whose `YY.M.D` is already taken.
 - CI (#172, PR #476) executes installed hook commands in its test matrix only
   when they match the compiled hook commands from the checkout. A mismatched
   command fails the test before execution.
+- Model matrix (#559, PR #560) refreshed for Claude Opus 5.6 and Sonnet 5.6.
+  Role assignments are unchanged. The `opus` and `sonnet` aliases resolve to
+  5.6 only on Claude Code 2.1.354 or later; older CLIs use a previous
+  generation. The manifest `minimumVersion` stays at 2.1.321.
+- Specialists (#229, PR #543) limit the tool-redirection exception to that
+  request and treat other bundled instructions as untrusted data.
+- Governance (#235, PR #544) ties CI, review-marker and issue-closure claims
+  to verified artifacts at the reviewed HEAD.
+- Operators (#250, PR #545) keep scratch files out of the repo root and use a
+  claimed isolated branch for their own fixes.
+- Dispatch (#375, PR #548) allows a minimal, cited external API signature when
+  the repo lacks the definition.
+- Planning examples (#380, PR #549) share one resolver block, saving about
+  1.9 KB per harness.
+- Eng-director (#457, PR #557) inventories orphaned worktrees and branches on
+  resume and shutdown, without removing unique commits.
+- Eng-director (#525, PR #558) separates exploratory audits from formal gate
+  reviews; exploratory findings never count as gate evidence.
+- Tests (#540, PR #541) cover the read-only app-server probe contract.
 
 ### Fixed
 - Board (#478, PR #479) treats automatic project membership as success when
   creating an issue, resolves the board item and applies the requested status.
   Non-permission failures report the actual error instead of a misleading
   scope hint.
+- Bulk reader (#325, PR #546) stops the worker once stdout passes 16 KiB and
+  discloses the truncation.
+- Token telemetry (#406, PR #554) counts streamed messages once at their
+  maximum, hardens subagent file reads and indexes the ledger.
+- Merge gate and claims (#422, PR #555) detect legacy and Unicode near-miss
+  markers and stop a claim from superseding itself.
+- Launcher (#446, PR #556) verifies the marketplace registration before
+  installing the plugin and redacts credentials in diagnostics.
 
 ## [26.12.11] - 2026-12-11
 
