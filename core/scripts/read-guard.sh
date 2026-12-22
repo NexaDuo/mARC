@@ -7,11 +7,15 @@
 python3 -I - 3<&0 <<'PY'
 import json
 import os
+import queue
 import re
 import shlex
+import signal
 import stat
 import subprocess
 import sys
+import threading
+import time
 
 MAX_PROBE_BYTES = 256 * 1024
 MAX_WORKER_INPUT_BYTES = 256 * 1024
@@ -212,11 +216,91 @@ def pre_tool_use(paths, config):
         }}))
 
 
+def bounded_worker(args, content, timeout, env):
+    # Concurrent stdin and stdout are necessary: a worker can emit output
+    # before consuming all input. stderr is never used and must not accumulate.
+    # Unbuffered pipes and a one-byte lookahead bound the capture itself.
+    with subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        bufsize=0, env=env, start_new_session=(os.name == 'posix'),
+    ) as proc:
+        deadline = time.monotonic() + timeout
+        captured = queue.Queue(maxsize=1)
+
+        def send_input():
+            try:
+                data = memoryview(content.encode('utf-8'))
+                while data:
+                    written = proc.stdin.write(data)
+                    if not written:
+                        break
+                    data = data[written:]
+            except (OSError, ValueError):
+                pass  # The worker may stop reading before it exits.
+            finally:
+                proc.stdin.close()
+
+        def read_output():
+            data = bytearray()
+            try:
+                while len(data) <= MAX_SUMMARY_BYTES:
+                    chunk = proc.stdout.read(MAX_SUMMARY_BYTES + 1 - len(data))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                captured.put(data)
+            except (OSError, ValueError):
+                captured.put(None)
+
+        def stop_worker():
+            # Terminate the worker's POSIX process group on cap/timeout.
+            # A Windows worker is terminated directly, as with run(timeout=...).
+            if os.name == 'posix':
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
+            proc.wait()
+
+        try:
+            threading.Thread(target=send_input, daemon=True).start()
+            threading.Thread(target=read_output, daemon=True).start()
+            data = captured.get(timeout=max(0, deadline - time.monotonic()))
+            if data is None:
+                return None
+            truncated = len(data) > MAX_SUMMARY_BYTES
+            if truncated:
+                # On POSIX signal the group before reaping its leader. The
+                # leader can already have exited while a descendant writes to
+                # its pipe. Keeping its PID reserved also avoids group-ID reuse.
+                if os.name == 'posix':
+                    stop_worker()
+                    if proc.returncode not in (0, -signal.SIGKILL):
+                        return None
+                else:
+                    status = proc.poll()
+                    if status not in (0, None):
+                        return None
+                    if status is None:
+                        stop_worker()
+            elif proc.wait(timeout=max(0, deadline - time.monotonic())):
+                return None
+            summary = data[:MAX_SUMMARY_BYTES].decode('utf-8', errors='replace').strip()
+            return (summary, truncated) if summary else None
+        except (queue.Empty, subprocess.TimeoutExpired):
+            return None
+        finally:
+            if proc.returncode is None:
+                stop_worker()
+
+
 def bulk_summary(content, timeout):
     # Pass only the authorized text via stdin. The worker gets no filename or
     # file tools, MCP, skills, project instructions, or custom hooks.
     env = dict(os.environ, MARC_BULK_READER_ACTIVE='1')
-    # This fresh, tool-free CLI can run inside the caller's hook.
+    # This fresh, tool-free claude CLI can run inside the caller's hook.
     env.pop('CLAUDECODE', None)
     system_prompt = (
         'Summarize the supplied file text concisely and factually. '
@@ -224,19 +308,17 @@ def bulk_summary(content, timeout):
         'Output only the summary.'
     )
     try:
-        proc = subprocess.run(
+        return bounded_worker(
             ['claude', '--safe-mode', '--restricted', '--strict-mcp-config',
              '--mcp-config', '{"mcpServers":{}}', '--tools', '',
              '--disallowedTools', 'mcp__*',
              '--disable-slash-commands', '--permission-mode', 'dontAsk',
              '--no-session-persistence', '--model', 'haiku', '--output-format', 'text',
              '--system-prompt', system_prompt, '--print'],
-            input=content, text=True, encoding='utf-8', errors='replace',
-            capture_output=True, timeout=min(timeout, MAX_WORKER_SECONDS), env=env, check=True,
+            content, min(timeout, MAX_WORKER_SECONDS), env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return proc.stdout.strip() or None
 
 
 def post_tool_use(payload, inputs, config):
@@ -263,11 +345,13 @@ def post_tool_use(payload, inputs, config):
     matches_read = (isinstance(returned_path, str) and in_project(returned_path)
                     and os.path.realpath(returned_path) == os.path.realpath(path))
     if complete and matches_read and len(content.encode('utf-8')) <= MAX_WORKER_INPUT_BYTES:
-        summary = bulk_summary(content, config['bulk_reader_timeout'])
-        if summary:
+        result = bulk_summary(content, config['bulk_reader_timeout'])
+        if result:
+            summary, worker_truncated = result
             output = summary.encode('utf-8')
             clipped = output[:MAX_SUMMARY_BYTES].decode('utf-8', errors='ignore').splitlines()
-            truncated = len(output) > MAX_SUMMARY_BYTES or len(clipped) >= max_lines
+            truncated = (worker_truncated or len(output) > MAX_SUMMARY_BYTES
+                         or len(clipped) >= max_lines)
             note = 'Bulk-reader summary'
             if truncated:
                 note += ' (truncated)'

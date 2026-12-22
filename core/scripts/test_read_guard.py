@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("read-guard.sh").resolve()
@@ -308,22 +309,25 @@ class ReadGuardTest(unittest.TestCase):
     def test_worker_timeout_is_capped(self):
         self.set_config("[token_guard]\nbulk_reader_timeout = 99999\n")
         probe = self.scratch / "probe.py"
+        timeout_log = self.scratch / "timeout.log"
         probe.write_text(
-            "import subprocess\n"
-            "run = subprocess.run\n"
-            "def probe(cmd, **kwargs):\n"
-            "    if cmd[0] == 'claude':\n"
-            "        return subprocess.CompletedProcess(cmd, 0, str(kwargs['timeout']), '')\n"
-            "    return run(cmd, **kwargs)\n"
-            "subprocess.run = probe\n", encoding="utf-8",
+            "import queue\n"
+            "get = queue.Queue.get\n"
+            "def probe(self, *args, **kwargs):\n"
+            f"    with open({str(timeout_log)!r}, 'w') as out:\n"
+            "        out.write(str(kwargs['timeout']))\n"
+            "    return get(self, *args, **kwargs)\n"
+            "queue.Queue.get = probe\n", encoding="utf-8",
         )
         self.write_executable(
             "python3",
             "#!/bin/sh\n(cat " + shlex.quote(str(probe)) + "; cat) | "
             + shlex.quote(sys.executable) + ' "$@"\n',
         )
-        body = self.replacement(self.post())["content"].split("\n", 1)[1]
-        self.assertEqual(body, "45")
+        self.assertIn(SUMMARY, self.replacement(self.post())["content"])
+        timeout = float(timeout_log.read_text())
+        self.assertGreater(timeout, 44)
+        self.assertLessEqual(timeout, 45)
 
     def test_worker_failure_empty_response_or_timeout_returns_advice(self):
         self.set_config("[token_guard]\nbulk_reader_timeout = 1\n")
@@ -331,6 +335,63 @@ class ReadGuardTest(unittest.TestCase):
             with self.subTest(action=action):
                 self.use_worker(action)
                 self.assert_advice(self.replacement(self.post()))
+
+    def test_worker_output_is_stopped_at_byte_bound(self):
+        finished = self.scratch / "worker-finished"
+        # A single line much larger than a pipe buffer. If the caller drains
+        # the whole stream before truncating, the worker reaches this marker.
+        self.use_worker(
+            "for _ in range(8192):\n"
+            "    sys.stdout.write('x' * 1024)\n"
+            "    sys.stdout.flush()\n"
+            f"open({str(finished)!r}, 'w').close()\n"
+        )
+        file = self.replacement(self.post())
+        self.assertFalse(finished.exists(), "worker output was drained to completion")
+        self.assertIn("Bulk-reader summary (truncated)", file["content"])
+        self.assertEqual(len(file["content"].split("\n", 1)[1]), 16 * 1024)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group cleanup")
+    def test_byte_cap_kills_descendant_after_worker_leader_exits(self):
+        survived = self.scratch / "descendant-survived"
+        child = (
+            "import sys, time\n"
+            "time.sleep(0.15)\n"  # leader exits before the child emits the cap
+            "sys.stdout.write('x' * (16 * 1024 + 1))\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(0.5)\n"
+            f"open({str(survived)!r}, 'w').close()\n"
+        )
+        self.use_worker("import subprocess\n"
+                        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n")
+        file = self.replacement(self.post())
+        self.assertIn("Bulk-reader summary (truncated)", file["content"])
+        time.sleep(0.8)
+        self.assertFalse(survived.exists(), "worker descendant survived the byte cap")
+
+    def test_worker_streams_while_stdin_is_pending_and_discards_stderr(self):
+        content = CONTENT * 40
+        self.write_executable(
+            "claude",
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "sys.stderr.write('e' * 256 * 1024)\n"
+            "sys.stderr.flush()\n"
+            "sys.stdout.write('x' * 12_000)\n"
+            "sys.stdout.flush()\n"
+            "sys.stdout.write(str(len(sys.stdin.read())))\n",
+        )
+        file = self.replacement(self.post(content=content))
+        header, body = file["content"].split("\n", 1)
+        self.assertIn("Bulk-reader summary.", header)
+        self.assertEqual(body, "x" * 12_000 + str(len(content)))
+
+    def test_worker_output_exact_byte_cap_is_not_truncated(self):
+        self.use_worker("sys.stdout.write('x' * (16 * 1024))\n")
+        file = self.replacement(self.post())
+        header, body = file["content"].split("\n", 1)
+        self.assertIn("Bulk-reader summary.", header)
+        self.assertEqual(body, "x" * (16 * 1024))
 
     def test_configurable_line_cap_and_summary_bound(self):
         self.set_config("[token_guard]\nmax_read_lines = 3\n")
