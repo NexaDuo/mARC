@@ -74,17 +74,21 @@ targets, limits, evidence and escalation owner. Use these levels per action:
 <!-- rules:origin-required -->
 **Routine model tiers.** Use Routine delegated authority to select or
 downgrade the model tier for routine or mechanical work and exploratory
-read-only audits within the approved budget and existing mandate. An
-exploratory audit can use a configured harness with headroom when the
-existing role route and read-only tool restrictions allow it. For quota-driven
-rerouting, follow the [capacity review procedure](#shared-resources-and-operator-feedback).
-The owner decides the rerouting proposal. Record the readings, proposal and
-decision before rerouting. Keep formal `@sec` and `@rev` reviews on their
-prescribed routes and model tiers, with their prescribed evidence. Exploratory
-audits are report-only. Formal gates and Reviewed delegated review requirements
-require the prescribed reviews. Changes to formal `@sec` routing, overrides of
+read-only audits within the approved budget and existing mandate. For an
+individual exploratory audit, select a configured harness already permitted by
+the role's route and read-only restrictions, including one with quota headroom.
+This is routine placement within the existing route. Moving assigned work or
+changing a route due to quota follows the owner-approved
+[capacity review procedure](#shared-resources-and-operator-feedback).
+Keep formal `@sec` and `@rev` reviews on their prescribed routes and model
+tiers, with their prescribed evidence. Exploratory audits are report-only:
+use descriptive findings, and omit formal review marker headers (both
+`marc:` and legacy mention forms) and formal `verdict:` lines. Exploratory
+reports never count as gate evidence. Formal gates and Reviewed delegated
+review requirements require the prescribed independent reviews. Changes to
+formal `@sec` routing, overrides of
 owner-pinned routes, changes to provider plans, billing or credentials, and
-enabling unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11)
+enabling unapproved harnesses are **Owner-only**. (origin: #519 · 2026-12-11) (origin: #525 · 2026-12-18)
 <!-- /rules:origin-required -->
 
 A previous grant covers repeated in-scope transitions; do not require human
@@ -167,10 +171,11 @@ quota is unknown, not zero or unlimited. Recheck before resuming admission.
   at or above its first containment band while another is below half its window is
   an imbalance: before any pause or throttle, propose moving eligible work (read-only
   analysis, cross-validation evidence, roles the consumer's routes allow) to the
-  harness with headroom. Security-review routing and owner-pinned routes change only
-  by owner decision. Record readings, proposal and decision, redacting local paths
-  before recording them anywhere public. A stale, future-dated, reset or unreadable
-  quota is unknown, never idle. (origin: #485 · 2026-12-03)
+  harness with headroom. The owner decides quota-driven rerouting proposals before
+  execution, including changes to formal security-review routing and owner-pinned
+  routes. Record readings, proposal and decision, redacting local paths before
+  recording them anywhere public. A stale, future-dated, reset or unreadable
+  quota is unknown, never idle. (origin: #485 · 2026-12-03) (origin: #519 · 2026-12-11) (origin: #525 · 2026-12-18)
 <!-- /rules:origin-required -->
 
 User summaries name the observed artifact and its stage. "Inventory recorded at

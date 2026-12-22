@@ -258,10 +258,12 @@ recommendation.
 [delegated authority rules](operating-contract.md#delegated-authority)
 to size tiers for routine work and exploratory read-only audits. Use the
 [capacity review procedure](operating-contract.md#shared-resources-and-operator-feedback)
-for quota-driven rerouting proposals. Record the readings, proposal and the
-owner's decision before rerouting.
+for quota-driven rerouting proposals, including its decision-recording and
+public-redaction requirements.
 (origin: #519 · 2026-12-11)
+<!-- /rules:origin-required -->
 
+<!-- rules:origin-required -->
 Include a capacity recommendation (add or pause a team) from the compared metrics;
 the user decides, and ownership changes follow the concurrency protocol.
 (origin: #415 · 2026-11-24)
