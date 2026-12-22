@@ -72,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dispatch_agent import (  # noqa: E402
     ROLE_TO_AGENT,
     ModelPinError,
+    codex_limit_message,
     _reresolve_codex_opt_in,
     find_team_toml,
     load_codex_pins,
@@ -124,7 +125,6 @@ VERDICT_RE = re.compile(
     r"^[\s`*_]*@(rev|sec) verdict:\s*(PASS|ADVISE|BLOCK)\s*;\s*high=(\d+)\s+medium=(\d+)\s+low=(\d+)"
     r"[\s`*_.]*$",
     re.IGNORECASE | re.MULTILINE)
-LIMIT_RE = re.compile(r"try again at ([^.\"\n]*)", re.IGNORECASE)
 SAFE_FILE_RE = re.compile(r"[\w./+@()\[\]-]+")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 BRANCH_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
@@ -287,25 +287,6 @@ def parse_verdict(kind: str, text: str) -> Verdict:
         v.high, v.medium, v.low = (int(m.group(i)) for i in (3, 4, 5))
         v.ok = True
     return v
-
-
-def codex_limit_message(text: str) -> Optional[str]:
-    """Only Codex's own errors count: the log also holds file contents and
-    command output, which may contain the same words."""
-    for line in (text or "").splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            candidate = line  # Codex's own stderr
-        else:
-            if not isinstance(ev, dict) or ev.get("type") not in ("error", "turn.failed"):
-                continue
-            err = ev.get("error")
-            candidate = str(ev.get("message") or (err.get("message") if isinstance(err, dict) else err) or "")
-        m = LIMIT_RE.search(candidate)
-        if m:
-            return m.group(0)
-    return None
 
 
 def codex_usage(events_text: str) -> Dict[str, Any]:
@@ -547,7 +528,7 @@ class Task:
         self.record({"step": step, "harness": "codex", "effort": effort, "profile": self.profile,
                      "model": self.model, "seconds": round(time.monotonic() - started), "exit": code,
                      **codex_usage(text)})
-        limit = codex_limit_message(text)
+        limit = codex_limit_message(text) if code != 0 else None
         if limit:
             raise CodexLimit(limit)
         if code != 0:
@@ -890,7 +871,7 @@ class Task:
             self.record({"step": step, "harness": "codex", "effort": "medium",
                          "seconds": round(time.monotonic() - started), "exit": code,
                          **codex_usage(logtext)})
-            limit = codex_limit_message(logtext)
+            limit = codex_limit_message(logtext) if code != 0 else None
             if limit:
                 raise CodexLimit(limit)
             if code != 0 or not out.exists():
