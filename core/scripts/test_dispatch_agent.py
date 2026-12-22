@@ -2750,6 +2750,121 @@ def test_codex_usage_limit_status() -> None:
             finally:
                 _kill_group(out[0]["pid"])
 
+def test_dispatch_role_usage() -> None:
+    """Report-only counts derive from existing job metadata and parsed results."""
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    import time
+
+    if da.fcntl is None:
+        return
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp) / "jobs"
+        store.mkdir()
+        def job(name, role, harness="claude-code", started=now - 60, result=None):
+            path = store / name
+            path.mkdir()
+            (path / "lock").touch()
+            da._write_json_atomic(path / "job.json", {"role": role, "harness": harness,
+                                                      "started_at": started})
+            if result is not None:
+                da._write_json_atomic(path / "result.json", result)
+            return path
+
+        parsed = da._parse_harness_output("claude-code", json.dumps({
+            "result": "PRIVATE_SPEC_TEXT", "usage": {"input_tokens": 100,
+                "output_tokens": 20, "cache_read_input_tokens": 70, "untrusted": "secret"},
+            "total_cost_usd": 0.25,
+        }))
+        job("arch-ok", "architect", result=dict(parsed, status="succeeded", success=True))
+        job("arch-failed", "arch", result={"status": "failed", "success": False})
+        job("arch-lost", "arch")
+        running = job("arch-running", "arch")
+        job("arch-old", "arch", started=now - 31 * 86400)
+        job("dev-ok", "dev", "codex", result={"status": "succeeded", "success": True,
+                                             "usage": {"input_tokens": 40, "output_tokens": -1}})
+        job("bad-status", "review", result={"status": ["bad"], "usage": {}})
+        bad = job("bad-result", "review")
+        (bad / "result.json").write_text("{" + "x" * 128, encoding="utf-8")
+        job("large-result", "sre", result={"status": "succeeded", "success": True,
+                                           "stdout": "x" * 2048, "usage": {"input_tokens": 70}})
+        outside = Path(tmp) / "outside"
+        outside.mkdir()
+        (outside / "job.json").write_text(json.dumps({"role": "arch", "harness": "claude-code",
+                                                      "started_at": now - 10}))
+        (store / "outside-link").symlink_to(outside, target_is_directory=True)
+        hardlink = store / "outside-hardlink"
+        hardlink.mkdir()
+        os.link(outside / "job.json", hardlink / "job.json")
+        with (running / "lock").open("rb") as lock:
+            da.fcntl.flock(lock, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            result = report.report(store, 30, now)
+        arch = result["roles"]["arch"]
+        bucket = arch["by_harness"]["claude-code"]
+        check(arch["jobs"] == 4 and arch["statuses"] == {
+              "succeeded": 1, "failed": 1, "lost": 1, "running": 1},
+              "role usage counts aliases, failed/no-result/running and excludes old jobs")
+        check(bucket["jobs"] == 4 and bucket["usage_observed_jobs"] == 1
+              and bucket["metrics"]["input_tokens"] == {"total": 100, "observed_jobs": 1}
+              and bucket["metrics"]["total_cost_usd"] == {"total": 0.25, "observed_jobs": 1},
+              "role usage preserves actual numeric totals and per-metric coverage")
+        check("output_tokens" not in result["roles"]["dev"]["by_harness"]["codex"]["metrics"]
+              and result["roles"]["rev"]["statuses"] == {"unknown": 2},
+              "malformed/negative usage is unknown, not fabricated")
+        check(result["skipped_jobs"] == 2 and "PRIVATE_SPEC_TEXT" not in json.dumps(result)
+              and "secret" not in json.dumps(result), "role usage skips links and never exposes content")
+        from unittest.mock import patch
+        with patch.object(report, "MAX_RESULT_BYTES", 1024):
+            bounded = report.report(store, 30, now)["roles"]["sre"]
+        check(bounded["statuses"] == {"unknown": 1}
+              and bounded["by_harness"]["claude-code"]["usage_observed_jobs"] == 0,
+              "oversized result is counted but usage/status remain unknown")
+        # Real terminal failure reasons share the failed category; preserve detail.
+        job("arch-timeout", "arch", result={"status": "timed_out", "success": False})
+        job("arch-limit", "arch", result={"status": "usage_limit", "success": False})
+        grouped = report.report(store, 30, now)["roles"]["arch"]
+        check(grouped["statuses"].get("failed") == 3 and
+              grouped.get("failure_reasons") == {"failed": 1, "timed_out": 1, "usage_limit": 1},
+              "terminal failure reasons aggregate into failed without losing detail")
+        external_lock = Path(tmp) / "external-lock"
+        external_lock.touch()
+        linked = job("arch-hardlock", "arch")
+        (linked / "lock").unlink()
+        os.link(external_lock, linked / "lock")
+        fd = os.open(linked, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock") as flock:
+                check(report.lock_status(fd) == "unknown" and not flock.called,
+                      "hardlinked lock is rejected without touching foreign inode")
+            with external_lock.open("rb") as held:
+                da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+                check(report.lock_status(fd) == "unknown", "held hardlinked lock stays unknown")
+        finally:
+            os.close(fd)
+        fd = os.open(running, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock", side_effect=PermissionError):
+                check(report.lock_status(fd) == "running", "permission-denied lock contention matches wait")
+        finally:
+            os.close(fd)
+        overflow = {}
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        metric = overflow["arch"]["by_harness"]["claude-code"]["metrics"]["total_cost_usd"]
+        check(metric == {"total": None, "observed_jobs": 2}, "overflow total is unknown with coverage")
+        check(report.report(Path(tmp) / "missing", 30, now)["store_status"] == "missing",
+              "missing job store is explicit, not zero observed usage")
+        bundle = Path(tmp) / "bundle"
+        bundle.mkdir()
+        shutil.copyfile(report.__file__, bundle / "dispatch_role_usage.py")
+        shutil.copyfile(da.__file__, bundle / "dispatch_agent.py")
+        cli = subprocess.run([sys.executable, "-I", str(bundle / "dispatch_role_usage.py"),
+                              "--store", str(store), "--days", "30"],
+                             capture_output=True, text=True)
+        check(cli.returncode == 0 and json.loads(cli.stdout)["roles"]["arch"]["jobs"] == 7,
+              "standalone read-only role report runs from normal CLI")
+        check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
@@ -2776,6 +2891,7 @@ def _run_all() -> int:
     test_harness_detect_409_fixes()
     test_json_output_508()
     test_codex_usage_limit_status()
+    test_dispatch_role_usage()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")
