@@ -34,13 +34,20 @@ decisions). Never delegate a vague task — it produces a vague PR.
 
 ### 3. Record on the team board (source of truth = GitHub Project)
 For each ready item, run the bundled `create` command — one call replaces the
-`gh issue create` + `gh project item-add` + set-status sequence:
+`gh issue create` + `gh project item-add` + set-status sequence.
+Use the assignment and just the relevant command below in each shell call.
 ```bash
-python3 "{{ bundled_scripts_dir }}/board.py" create \
+S="{{ bundled_scripts_dir }}"
+# Create a ready item.
+python3 "$S/board.py" create \
   --title "<type>: <concise outcome>" \
   --body-file <path-to-the-detailed-body-from-the-template-below> \
   --labels "<discipline-and-severity labels, comma-separated>" \
   --status "Todo"
+
+# Later, update the item's status.
+python3 "$S/board.py" set-status \
+  --issue <N> --status "<Todo|In Progress|Blocked|Done>"
 ```
 Prefer existing labels. Degrades gracefully on the board-add/status steps
 (missing scope, unconfigured board): the issue is never lost, only a
@@ -53,13 +60,9 @@ it landed.
 - **Blocked** — needs user action; post decision-needed (#534), never owner answers.
   Read `board.py decisions --help` for markers and `board.py decisions` for the queue.
 
-Run the bundled `set-status` command — one call replaces the
-field-list/item-list/item-view/item-edit sequence:
-```bash
-python3 "{{ bundled_scripts_dir }}/board.py" set-status \
-  --issue <N> --status "<Todo|In Progress|Blocked|Done>"
-```
-Validates against the project's real Status options; FAILS LOUDLY (never
+Run the bundled `set-status` command above with the resolver assignment — one
+call replaces the field-list/item-list/item-view/item-edit sequence.
+It validates against the project's real Status options; FAILS LOUDLY (never
 no-ops) if unresolvable — a non-zero exit means fix the board, don't move on.
 
 #### Recording discipline (rule origin + sanitization)
