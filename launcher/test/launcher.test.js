@@ -448,12 +448,14 @@ for (const h of ['claude', 'copilot', 'codex']) {
   });
   test(`install ${h} adds absent registration, skips expected existing registration`, async () => {
     const calls = [], base = freshRunner(calls);
-    const run = async (name, args, options) => args[1] === 'marketplace' && args[2] === 'list' ?
+    const run = async (name, args, options) => args[1] === 'marketplace' && args[2] === 'list' &&
+      !calls.some(([, a]) => a[1] === 'marketplace' && a[2] === 'add') ?
       (calls.push([name, args, options]), '[]') : base(name, args, options);
     assert.equal(await invoke(['install', '--harness', h, '--yes'], [], { run }), 0);
     // Pre-read, then the same two lists again right before the first write (#451).
     assert.deepEqual(calls.map(c => c[1]), [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json'], ['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json'],
-      ['plugin', 'marketplace', 'add', 'NexaDuo/mARC'], h === 'codex' ? ['plugin', 'add', 'marc@nexaduo'] :
+      ['plugin', 'marketplace', 'add', 'NexaDuo/mARC'], ['plugin', 'marketplace', 'list', '--json'], ['plugin', 'list', '--json'],
+      h === 'codex' ? ['plugin', 'add', 'marc@nexaduo'] :
         h === 'claude' ? ['plugin', 'install', 'marc@nexaduo', '--scope', 'user'] : ['plugin', 'install', 'marc@nexaduo'], ['plugin', 'list', '--json']]);
     const existing = [], logs = [];
     assert.equal(await invoke(['install', '--harness', h, '--yes'], existing, { log: s => logs.push(s) }), 0);
@@ -1520,6 +1522,79 @@ test('SEC-3: an add that leaves nexaduo on a foreign source aborts before any in
   }
 });
 
+
+test('#446: plain install verifies exactly one trusted marketplace after add', async () => {
+  for (const h of ['claude', 'codex', 'copilot']) {
+    for (const rows of [[], [FOREIGN[h]], [GOOD[h], FOREIGN[h]]]) {
+      const r = await force(['install', '--yes', '--harness', h], { [h]: { markets: [], plugins: [] } },
+        { add: () => rows });
+      assert.equal(r.code, 1, r.logs.join('\n'));
+      assert.deepEqual(wargs(r.calls), [`${h} plugin marketplace add NexaDuo/mARC`]);
+      assert.ok(r.logs.includes(`${h}: FAILED`));
+      assert.ok(r.logs.some(s => s.includes('not a verified NexaDuo/mARC registration after add')));
+      assert.ok(r.logs.some(s => s.includes('Manual remedy')));
+    }
+  }
+  const row = { name: 'nexaduo', source: 'git', url: 'https://git@x:secret@host/fork?bare#ref?token=secret' };
+  const r = await force(['install', '--yes', '--harness', 'claude'], { claude: { markets: [], plugins: [] } },
+    { add: () => [row] });
+  assert.equal(r.code, 1);
+  assert.ok(r.logs.some(s => s.includes('https://***@host/fork?***#ref?token=***')));
+  assert.ok(r.logs.every(s => !s.includes('secret')));
+});
+
+test('#446: normal plain install keeps its output and verifies between add and install', async () => {
+  for (const h of ['claude', 'codex', 'copilot']) {
+    const r = await force(['install', '--yes', '--harness', h], { [h]: { markets: [], plugins: [] } });
+    assert.equal(r.code, 0);
+    const plugin = `${h} plugin ${h === 'codex' ? 'add' : 'install'} marc@nexaduo${h === 'claude' ? ' --scope user' : ''}`;
+    assert.deepEqual(r.logs, [
+      'mARC v26.11.25.2 (26.1125.2); install',
+      `${h} plugin list --json`, `${h} plugin marketplace list --json`,
+      `${h} plugin marketplace add NexaDuo/mARC`, plugin, `${h} plugin list --json`,
+      `${h}: already installed at 26.11.25.2`, `${h}: OK`,
+    ]);
+    const commands = r.calls.map(([, argv]) => argv.join(' '));
+    const add = commands.indexOf('plugin marketplace add NexaDuo/mARC');
+    assert.deepEqual(commands.slice(add + 1, add + 3), ['plugin marketplace list --json', 'plugin list --json']);
+    assert.equal(commands[add + 3], plugin.slice(h.length + 1));
+  }
+});
+
+test('#446: a failed plain post-add list refuses the install without raw native errors', async () => {
+  const r = await force(['install', '--yes', '--harness', 'claude'], { claude: { markets: [], plugins: [] } },
+    { list: (h, n, m) => { if (n >= 3) throw new Error('secret from native list'); return m; } });
+  assert.equal(r.code, 1);
+  assert.deepEqual(wargs(r.calls), ['claude plugin marketplace add NexaDuo/mARC']);
+  assert.ok(r.logs.some(s => s.includes('cannot verify NexaDuo/mARC registration after add')));
+  assert.ok(r.logs.every(s => !s.includes('secret')));
+});
+
+test('#446: failed force post-add proof prints update, not install, for surviving non-requested scope', async t => {
+  const dir = await temp(t);
+  const plugins = [...OLD, { id: 'marc@nexaduo', version: '26.11.14', scope: 'project', projectPath: dir, enabled: true }];
+  const r = await force(['install', '--force', '--yes', '--harness', 'claude'], { claude: { markets: [FOREIGN.claude], plugins } },
+    { survive: true, add: () => [EVIL] });
+  assert.equal(r.code, 1);
+  assert.deepEqual(wargs(r.calls), ['claude plugin marketplace remove nexaduo', 'claude plugin marketplace add NexaDuo/mARC']);
+  const retry = r.logs.slice(r.logs.findIndex(s => s.includes('retry (review first):')));
+  assert.ok(retry.includes('claude plugin update marc@nexaduo --scope project'), retry.join('\n'));
+  assert.ok(!retry.includes('claude plugin install marc@nexaduo --scope project'), retry.join('\n'));
+});
+
+test('#446: redaction masks malformed userinfo, scp passwords, fragments and bare query keys', () => {
+  for (const [source, expected] of [
+    ['https://git@x:tok@host/path', 'https://***@host/path'],
+    ['ssh://git@evil@host/path', 'ssh://***@host/path'],
+    ['x-access-token:tok@host:path', '***@host:path'],
+    ['git:tok@host:path', '***@host:path'],
+    ['https://host/x#ref?token=abc', 'https://host/x#ref?token=***'],
+    ['https://host/x#token=abc', 'https://host/x#token=***'],
+    ['https://host/x?tok#v1', 'https://host/x?***#v1'],
+    ['https://host/x?a=1&bare#ref?other', 'https://host/x?a=***&***#ref?***']
+  ]) assert.equal(redactSource(source), expected, source);
+});
+
 test('SEC-3: nexaduo flipping to a foreign source after the reinstall is FAILED, not OK', async () => {
   const r = await force(['install', '--force', '--yes', '--harness', 'claude'], { claude: { markets: [FOREIGN.claude], plugins: OLD } },
     { list: (h, n, m) => n >= 5 ? [EVIL] : m });
@@ -1528,11 +1603,11 @@ test('SEC-3: nexaduo flipping to a foreign source after the reinstall is FAILED,
   assert.ok(r.logs.some(s => /not a verified NexaDuo\/mARC registration after the reinstall/.test(s)), r.logs.join('\n'));
 });
 
-test('REV-6: redaction keeps #ref and query structure; only credentials and query values change', async () => {
+test('REV-6: redaction keeps #ref and named query structure; masks credentials, values and bare query tokens', async () => {
   assert.equal(redactSource('GitHub: NexaDuo/mARC#v1'), 'GitHub: NexaDuo/mARC#v1');
   assert.equal(redactSource('https://github.com/NexaDuo/mARC.git#v1'), 'https://github.com/NexaDuo/mARC.git#v1');
   assert.equal(redactSource('https://user:tok@github.com/x?token=abc#v1'), 'https://***@github.com/x?token=***#v1');
-  assert.equal(redactSource('https://github.com/x?a=1&b=2&flag#v1'), 'https://github.com/x?a=***&b=***&flag#v1');
+  assert.equal(redactSource('https://github.com/x?a=1&b=2&flag#v1'), 'https://github.com/x?a=***&b=***&***#v1');
   assert.equal(redactSource('/home/u/dir#1?x=y'), '/home/u/dir#1?x=y');
   const pinned = { name: 'nexaduo', source: 'GitHub: NexaDuo/mARC#v1' };
   assert.ok(describeSource(pinned).endsWith('source: GitHub: NexaDuo/mARC#v1'));
