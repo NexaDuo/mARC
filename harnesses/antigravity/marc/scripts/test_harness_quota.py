@@ -176,10 +176,17 @@ class QuotaTest(unittest.TestCase):
         self.assertTrue(r["source"].endswith("older.jsonl"))
 
     def test_two_windows(self):
+        limits = rl(20, 90, pwin=300)
+        limits["primary"]["resets_at"] = RESET - 2 * 86400
         self.raw({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                  "payload": {"rate_limits": rl(20, 90, pwin=300)}})
+                  "payload": {"rate_limits": limits}})
         d = self.run_q("--harness", "codex")
-        self.assertEqual({r["window"]: r["used_percent"] for r in d["harnesses"]}, {300: 20.0, 10080: 90.0})
+        rows = {r["window"]: r for r in d["harnesses"]}
+        self.assertEqual({w: r["used_percent"] for w, r in rows.items()}, {300: 20.0, 10080: 90.0})
+        for key, window in (("primary", 300), ("secondary", 10080)):
+            self.assertEqual(rows[window]["status"], "ok")
+            self.assertEqual(rows[window]["resets_at"], time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(limits[key]["resets_at"])))
 
     def test_malformed_but_valid_json_never_crashes(self):
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

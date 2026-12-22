@@ -6,11 +6,11 @@ Use the mandate and target mapping from the operating contract.
 
 ## Resume checklist
 
-On each coordination resumption, reconcile these three sources before declaring
+On each coordination resumption, reconcile these four sources before declaring
 operations restored. Missing evidence stays explicitly unknown; do not block
 independent checks because a source is unavailable.
 
-1. Recent owner decisions and comments, including replies during downtime, plus
+1. Owner decisions (`board.py decisions`) and comments during downtime, plus
    the checkpoint and unhandled escalations. Distinguish a question from approval.
 2. The local tracker's ready queue and in-progress items, their owners and blockers.
    Record the view/query and observation time; session silence is not an empty queue.
@@ -20,6 +20,9 @@ independent checks because a source is unavailable.
    Verify the final inventory. If listing/reconciliation cannot run, report it
    pending rather than blindly creating, deleting or claiming monitoring restored.
    Cadence and thresholds come from local policy, never this skill.
+4. The [orphaned work inventory](#orphaned-work-inventory) for each team's
+   repository. Record its count, evidence time and unresolved decisions in the
+   resume checkpoint.
 
 ## Prerequisite failures
 
@@ -255,10 +258,12 @@ recommendation.
 [delegated authority rules](operating-contract.md#delegated-authority)
 to size tiers for routine work and exploratory read-only audits. Use the
 [capacity review procedure](operating-contract.md#shared-resources-and-operator-feedback)
-for quota-driven rerouting proposals. Record the readings, proposal and the
-owner's decision before rerouting.
+for quota-driven rerouting proposals, including its decision-recording and
+public-redaction requirements.
 (origin: #519 · 2026-12-11)
+<!-- /rules:origin-required -->
 
+<!-- rules:origin-required -->
 Include a capacity recommendation (add or pause a team) from the compared metrics;
 the user decides, and ownership changes follow the concurrency protocol.
 (origin: #415 · 2026-11-24)
@@ -303,6 +308,38 @@ pending the human-resolution rules in
 the resolved concurrent-operator protocol. Never suggest force removal or
 pruning as a routine completion step. Report requested cleanup as requested
 until the owning team confirms the inspected target and result.
+
+### Orphaned work inventory
+
+On resume, before team shutdown, and at a cadence only if the consumer opts in,
+the director surfaces unfinished work outside the default branch. Inventory is
+read-only; neither discovery nor classification authorizes cleanup.
+
+List registered worktrees (including detached HEADs) and local topic branches
+without a worktree. For each, record in the private checkpoint (session-only
+when there is no configured workspace): worktree path (or none), branch/HEAD, count of commits ahead of the freshly fetched remote
+default branch, last commit date, linked PR state (open/merged/closed/none),
+tracked and untracked changes, lock/missing state, and verified live session,
+claim or job use. Use `git worktree list --porcelain`, exact commit ancestry and
+PR evidence, and `git status --porcelain --untracked-files=all` in available
+worktrees. Failed or unavailable reads are unknown, not clean or abandoned.
+
+Classify in order, with one next action:
+
+| Class | Action |
+| --- | --- |
+| Open PR or verified live claim/session/job | Keep untouched. |
+| Dirty, locked, shared, missing or uncertain identity/integration | Hold intact and route the uncertainty to the owning techlead and any required owner decision. |
+| Integrated and clean, including untracked files, with no live use | Owning techlead may remove only the inspected target under the cleanup procedure above, without force. |
+| Unique unmerged commits with closed/no PR and no live use | Owning techlead triages for PR (new or reopened), verifies a remote archive ref preserving the exact HEAD, or obtains and records an explicit owner abandon decision with reason. Preserve the checkout until that outcome is verified. |
+
+No removal of a checkout or branch with unique commits until a preserving PR,
+verified pushed archive ref or explicit recorded abandonment covers those
+commits. An open PR stays untouched. The director records the orphan count
+(unintegrated, no live owner), the uncertain count separately, and items
+needing decisions with their tracker references in both resume and team
+shutdown checkpoints. Report requested cleanup until the techlead confirms
+its result; do not remove targets as part of inventory. (origin: #457 · 2026-12-18)
 
 ## Pilot: prove reachability first
 

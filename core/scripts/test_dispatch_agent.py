@@ -145,7 +145,9 @@ def test_command_generation() -> None:
         cmd = build_harness_command("codex", r, prompt)
         expected = ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write",
                     "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"',
-                    f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. {prompt}"]
+                    f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. "
+                    "Read targeted symbols and short line ranges with available unfiltered tools. "
+                    f"Keep command output short and summarize test failures. {prompt}"]
         check(cmd == expected, f"codex writer command for '{r}': {cmd}")
 
     # 5. Unknown harness throws ValueError
@@ -1533,7 +1535,9 @@ def test_model_matrix_385() -> None:
             '[orchestration.antigravity_models]\nsre = "claude-sonnet-5-5-high"\n', encoding="utf-8")
         cmd = build_harness_command("codex", "engineer", prompt, cwd=d)
         check(cmd == ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write", "-p", "local",
-                      f"Act as the mARC engineer specialist. {prompt}"],
+                      f"Act as the mARC engineer specialist. "
+                      "Read targeted symbols and short line ranges with available unfiltered tools. "
+                      f"Keep command output short and summarize test failures. {prompt}"],
               f"a codex profile replaces both persona pins (profile wins): {cmd}")
         cmd = build_harness_command("codex", "sre", prompt, cwd=d)
         check("-m" in cmd and "-p" not in cmd, f"a role without a profile keeps the persona pins: {cmd[:9]}")
@@ -1771,7 +1775,9 @@ def _test_codex_writer_401() -> None:
                                     "--add-dir", f"{home}/toolchain",
                                     "-c", "sandbox_workspace_write.network_access=true", "-m"],
                   f"user-level dirs (realpath, de-duplicated) and network reach codex exec: {cmd[:14]}")
-            check(cmd[-1] == f"Act as the mARC engineer specialist. {prompt}", "prompt stays the last argv element")
+            check(cmd[-1] == f"Act as the mARC engineer specialist. "
+                      "Read targeted symbols and short line ranges with available unfiltered tools. "
+                      f"Keep command output short and summarize test failures. {prompt}", "prompt stays the last argv element")
             rcmd = build_harness_command("codex", "rev", prompt, codex_opt_in=True, cwd=str(repo))
             check("--add-dir" not in rcmd and not any("network_access" in c for c in rcmd),
                   "codex read-only reviewer argv never gets the writer widening")
@@ -2635,6 +2641,231 @@ def test_json_output_508() -> None:
             _kill_group(out[0]["pid"])
 
 
+def test_codex_usage_limit_status() -> None:
+    import dispatch_agent as da
+    base = {"role": "rev", "harness": "codex", "codex_readonly_opt_in": True,
+            "command": ["codex"], "default_timeout": 5}
+    def run(stdout="", stderr="", rc=1, harness="codex"):
+        return da.execute_prepared(dict(base, harness=harness),
+            runner_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, stderr))
+
+    error = json.dumps({"type": "turn.failed", "error": {
+        "message": "You've hit your usage limit. Try again at 12:17 PM."}})
+    result = run(stdout=error)
+    check(result.get("usage_limit") is True and result.get("retry_at") == "12:17 PM"
+          and result["exit_code"] == 1 and not result["success"],
+          "Codex structured limit exposes reset time, preserving the real exit code")
+    result = run(stderr="ERROR: You've hit your usage limit. try again at 3 PM.")
+    check(result.get("usage_limit") is True and result.get("retry_at") == "3 PM",
+          "Codex stderr limit exposes reset time")
+    early = json.dumps({"type": "error", "message": "You've hit your usage limit."})
+    partial = run(stdout=early)
+    check(partial.get("usage_limit") is True and partial.get("retry_at") is None,
+          "quota exhaustion without reset time stays distinct and unknown")
+    late = run(stdout=early + "\n" + error)
+    check(late.get("retry_at") == "12:17 PM", "later reset time wins over incomplete error")
+    late = run(stdout=early, stderr="ERROR: You've hit your usage limit. try again at 3 PM.")
+    check(late.get("retry_at") == "3 PM", "stderr reset enriches incomplete stdout error")
+    dated = run(stderr="ERROR: usage limit. Try again at Dec 22nd, 2026 3:15 PM. Upgrade.")
+    check(dated.get("retry_at") == "Dec 22nd, 2026 3:15 PM",
+          "date and clock are retained without arbitrary error text")
+    invalid = run(stderr="ERROR: usage limit. Try again at unknown.")
+    check(invalid.get("usage_limit") is True and invalid.get("retry_at") is None,
+          "invalid reset time stays unknown")
+    timezone = run(stderr="ERROR: usage limit. Try again at 3 PM PST.")
+    check(timezone.get("retry_at") == "3 PM PST", "reported timezone is preserved")
+    partial_time = run(stderr="ERROR: usage limit. Try again at 3 PM UnknownZone.")
+    check(partial_time.get("retry_at") is None, "unsupported reset suffix is not silently discarded")
+    fractional = run(stderr="ERROR: usage limit. Try again at 3 PM UTC+5.5.")
+    check(fractional.get("retry_at") is None, "fractional timezone is not truncated to an integer")
+    offset = run(stderr="ERROR: usage limit. Try again at 3 PM UTC+5:30.")
+    check(offset.get("retry_at") == "3 PM UTC+5:30", "explicit offset is retained")
+    outage = json.dumps({"type": "error", "message": "Service temporarily unavailable; try again at 3 PM."})
+    check("usage_limit" not in run(stdout=outage), "retry time alone does not signal quota exhaustion")
+    lookup_error = run(stderr="ERROR: Failed to fetch usage limits: service unavailable")
+    check("usage_limit" not in lookup_error, "quota lookup failure is not confirmed exhaustion")
+    reached = run(stderr="ERROR: Your usage limit has been reached.")
+    check(reached.get("usage_limit") is True and reached.get("retry_at") is None,
+          "explicit exhaustion without reset remains distinct")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        job_id = "job-quota"
+        (root / job_id).mkdir()
+        (root / job_id / "result.json").write_text(json.dumps(result))
+        summary = da.job_summary(job_id, root)
+        check(summary["status"] == "usage_limit" and summary.get("retry_at") == "3 PM",
+              "detached wait summary exposes distinct limit status and reset time")
+
+    item = json.dumps({"type": "item.completed", "item": {
+        "type": "command_execution", "aggregated_output": error}})
+    for value in (run(stdout=item), run(stdout="try again at 3 PM."),
+                  run(stderr="command echoed ERROR: usage limit, try again at 3 PM."),
+                  run(stdout=error, rc=0), run(stdout=error, harness="claude-code")):
+        check("usage_limit" not in value, "nonterminal or unrelated output is not a Codex limit")
+
+    if da.fcntl is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            bin_dir = root / "bin"
+            _make_stub_bin(bin_dir, [])
+            stub = bin_dir / "codex"
+            stub.write_text(f"#!{sys.executable}\nimport sys\n"
+                            f"print({error!r})\nsys.exit(1)\n")
+            stub.chmod(0o755)
+            env = _job_env(bin_dir)
+            codex_home = root / "codex-home"
+            sessions = codex_home / "sessions"
+            sessions.mkdir(parents=True)
+            import time
+            reset = time.time() + 3600
+            (sessions / "rollout-fixture.jsonl").write_text(json.dumps({
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "payload": {"rate_limits": {"primary": {"used_percent": 20,
+                    "window_minutes": 300, "resets_at": reset},
+                    "secondary": {"used_percent": 90, "window_minutes": 10080,
+                                  "resets_at": reset}}}}) + "\n")
+            env["CODEX_HOME"] = str(codex_home)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+            r = _cli(["start", "--role", "dev", "--harness", "codex", "--prompt", "fixture"],
+                     repo, env)
+            out = _lines(r.stdout)
+            if not out:
+                check(False, f"Codex limit stub start failed: {r.stderr!r}")
+                return
+            try:
+                quota = out[0].get("codex_quota", [])
+                check({v["window"]: v["used_percent"] for v in quota} == {300: 20.0, 10080: 90.0}
+                      and "Weekly Codex budget is elevated" in r.stderr
+                      and all("source" not in value for value in quota),
+                      "Codex start surfaces both quota windows, advisory only, no transcript paths")
+                wait = _cli(["wait", out[0]["job_id"], "--timeout", "30"], repo, env)
+                summary = _lines(wait.stdout)[0]
+                full = json.loads(Path(out[0]["result_path"]).read_text())
+                check(wait.returncode == 1 and summary["status"] == "usage_limit"
+                      and summary.get("retry_at") == "12:17 PM"
+                      and full["usage_limit"] is True and full["exit_code"] == 1,
+                      "real detached start/wait fixture retains quota status on disk and in wait")
+            finally:
+                _kill_group(out[0]["pid"])
+
+def test_dispatch_role_usage() -> None:
+    """Report-only counts derive from existing job metadata and parsed results."""
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    import time
+
+    if da.fcntl is None:
+        return
+    now = time.time()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp) / "jobs"
+        store.mkdir()
+        def job(name, role, harness="claude-code", started=now - 60, result=None):
+            path = store / name
+            path.mkdir()
+            (path / "lock").touch()
+            da._write_json_atomic(path / "job.json", {"role": role, "harness": harness,
+                                                      "started_at": started})
+            if result is not None:
+                da._write_json_atomic(path / "result.json", result)
+            return path
+
+        parsed = da._parse_harness_output("claude-code", json.dumps({
+            "result": "PRIVATE_SPEC_TEXT", "usage": {"input_tokens": 100,
+                "output_tokens": 20, "cache_read_input_tokens": 70, "untrusted": "secret"},
+            "total_cost_usd": 0.25,
+        }))
+        job("arch-ok", "architect", result=dict(parsed, status="succeeded", success=True))
+        job("arch-failed", "arch", result={"status": "failed", "success": False})
+        job("arch-lost", "arch")
+        running = job("arch-running", "arch")
+        job("arch-old", "arch", started=now - 31 * 86400)
+        job("dev-ok", "dev", "codex", result={"status": "succeeded", "success": True,
+                                             "usage": {"input_tokens": 40, "output_tokens": -1}})
+        job("bad-status", "review", result={"status": ["bad"], "usage": {}})
+        bad = job("bad-result", "review")
+        (bad / "result.json").write_text("{" + "x" * 128, encoding="utf-8")
+        job("large-result", "sre", result={"status": "succeeded", "success": True,
+                                           "stdout": "x" * 2048, "usage": {"input_tokens": 70}})
+        outside = Path(tmp) / "outside"
+        outside.mkdir()
+        (outside / "job.json").write_text(json.dumps({"role": "arch", "harness": "claude-code",
+                                                      "started_at": now - 10}))
+        (store / "outside-link").symlink_to(outside, target_is_directory=True)
+        hardlink = store / "outside-hardlink"
+        hardlink.mkdir()
+        os.link(outside / "job.json", hardlink / "job.json")
+        with (running / "lock").open("rb") as lock:
+            da.fcntl.flock(lock, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            result = report.report(store, 30, now)
+        arch = result["roles"]["arch"]
+        bucket = arch["by_harness"]["claude-code"]
+        check(arch["jobs"] == 4 and arch["statuses"] == {
+              "succeeded": 1, "failed": 1, "lost": 1, "running": 1},
+              "role usage counts aliases, failed/no-result/running and excludes old jobs")
+        check(bucket["jobs"] == 4 and bucket["usage_observed_jobs"] == 1
+              and bucket["metrics"]["input_tokens"] == {"total": 100, "observed_jobs": 1}
+              and bucket["metrics"]["total_cost_usd"] == {"total": 0.25, "observed_jobs": 1},
+              "role usage preserves actual numeric totals and per-metric coverage")
+        check("output_tokens" not in result["roles"]["dev"]["by_harness"]["codex"]["metrics"]
+              and result["roles"]["rev"]["statuses"] == {"unknown": 2},
+              "malformed/negative usage is unknown, not fabricated")
+        check(result["skipped_jobs"] == 2 and "PRIVATE_SPEC_TEXT" not in json.dumps(result)
+              and "secret" not in json.dumps(result), "role usage skips links and never exposes content")
+        from unittest.mock import patch
+        with patch.object(report, "MAX_RESULT_BYTES", 1024):
+            bounded = report.report(store, 30, now)["roles"]["sre"]
+        check(bounded["statuses"] == {"unknown": 1}
+              and bounded["by_harness"]["claude-code"]["usage_observed_jobs"] == 0,
+              "oversized result is counted but usage/status remain unknown")
+        # Real terminal failure reasons share the failed category; preserve detail.
+        job("arch-timeout", "arch", result={"status": "timed_out", "success": False})
+        job("arch-limit", "arch", result={"status": "usage_limit", "success": False})
+        grouped = report.report(store, 30, now)["roles"]["arch"]
+        check(grouped["statuses"].get("failed") == 3 and
+              grouped.get("failure_reasons") == {"failed": 1, "timed_out": 1, "usage_limit": 1},
+              "terminal failure reasons aggregate into failed without losing detail")
+        external_lock = Path(tmp) / "external-lock"
+        external_lock.touch()
+        linked = job("arch-hardlock", "arch")
+        (linked / "lock").unlink()
+        os.link(external_lock, linked / "lock")
+        fd = os.open(linked, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock") as flock:
+                check(report.lock_status(fd) == "unknown" and not flock.called,
+                      "hardlinked lock is rejected without touching foreign inode")
+            with external_lock.open("rb") as held:
+                da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+                check(report.lock_status(fd) == "unknown", "held hardlinked lock stays unknown")
+        finally:
+            os.close(fd)
+        fd = os.open(running, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(report.fcntl, "flock", side_effect=PermissionError):
+                check(report.lock_status(fd) == "running", "permission-denied lock contention matches wait")
+        finally:
+            os.close(fd)
+        overflow = {}
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        report.add_job(overflow, "arch", "claude-code", "succeeded", {"total_cost_usd": 1e308})
+        metric = overflow["arch"]["by_harness"]["claude-code"]["metrics"]["total_cost_usd"]
+        check(metric == {"total": None, "observed_jobs": 2}, "overflow total is unknown with coverage")
+        check(report.report(Path(tmp) / "missing", 30, now)["store_status"] == "missing",
+              "missing job store is explicit, not zero observed usage")
+        bundle = Path(tmp) / "bundle"
+        bundle.mkdir()
+        shutil.copyfile(report.__file__, bundle / "dispatch_role_usage.py")
+        shutil.copyfile(da.__file__, bundle / "dispatch_agent.py")
+        cli = subprocess.run([sys.executable, "-I", str(bundle / "dispatch_role_usage.py"),
+                              "--store", str(store), "--days", "30"],
+                             capture_output=True, text=True)
+        check(cli.returncode == 0 and json.loads(cli.stdout)["roles"]["arch"]["jobs"] == 7,
+              "standalone read-only role report runs from normal CLI")
+        check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
         return _run_all()
@@ -2659,6 +2890,8 @@ def _run_all() -> int:
     test_harness_detect_409()
     test_harness_detect_409_fixes()
     test_json_output_508()
+    test_codex_usage_limit_status()
+    test_dispatch_role_usage()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

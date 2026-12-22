@@ -48,17 +48,20 @@ outdated-check state file) — one line per turn, schema:
 
 Two entrypoints:
   * `--hook` (Stop event, Claude Code only): reads the hook stdin JSON,
-    ALWAYS exits 0, writes at most one line (the just-completed turn).
+    ALWAYS exits 0, writes the just-completed turn and corrections to
+    previously recorded turns when late usage changes their totals.
   * Library functions (`is_enabled`, `build_record`, `append_record`) are
     reused as-is by `token_telemetry_backfill.py` and
     `token_telemetry_report.py` so all three tools agree on one schema.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -179,6 +182,104 @@ def latest_records(path: str | None = None) -> dict[tuple[str, int], dict]:
     return out
 
 
+def latest_session_records(session_id: str, path: str | None = None) -> dict[tuple[str, int], dict]:
+    """Incremental per-session offset index for the append-only ledger (#406).
+
+    The JSONL remains authoritative. Cache only offsets (no copied telemetry
+    records), then scan additions since the previous Stop, including backfill
+    writes. Missing/stale indices rebuild from the ledger. A replaced or
+    truncated file invalidates the index; an incomplete last line is retried.
+    """
+    target = path or telemetry_path()
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    index_path = f"{target}.{digest}.idx"
+
+    def parse(line: bytes) -> dict | None:
+        try:
+            rec = json.loads(line)
+        except (ValueError, UnicodeError):
+            return None
+        if (isinstance(rec, dict) and rec.get("session_id") == session_id
+                and isinstance(rec.get("turn_index"), int)):
+            return rec
+        return None
+
+    def anchor(fh, position: int) -> str:
+        fh.seek(max(0, position - 256))
+        return hashlib.sha256(fh.read(min(position, 256))).hexdigest()
+
+    out: dict[tuple[str, int], dict] = {}
+    offsets: dict[str, int] = {}
+    position = 0
+    try:
+        with open(target, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            identity = [st.st_dev, st.st_ino]
+            end = st.st_size
+            try:
+                with open(index_path, encoding="utf-8") as cached:
+                    state = json.load(cached)
+                cursor = state["position"]
+                if (state["identity"] != identity or type(cursor) is not int
+                        or not 0 <= cursor <= end or state["anchor"] != anchor(fh, cursor)):
+                    raise ValueError("ledger changed")
+                for idx, offset in state["offsets"].items():
+                    if type(offset) is not int or not 0 <= offset < cursor:
+                        raise ValueError("invalid record offset")
+                    fh.seek(offset)
+                    rec = parse(fh.readline(cursor - offset))
+                    if rec is None or str(rec["turn_index"]) != idx:
+                        raise ValueError("stale record offset")
+                    out[(session_id, rec["turn_index"])] = rec
+                    offsets[idx] = offset
+                position = cursor
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
+                out.clear()
+                offsets.clear()
+
+            fh.seek(position)
+            while fh.tell() < end:
+                offset = fh.tell()
+                line = fh.readline(end - offset)
+                if not line:
+                    break
+                rec = parse(line)
+                if rec is not None:
+                    out[(session_id, rec["turn_index"])] = rec
+                if not line.endswith(b"\n"):
+                    # The producer may still be writing this line. Preserve
+                    # its valid record for this read, but don't advance past it.
+                    break
+                if rec is not None:
+                    offsets[str(rec["turn_index"])] = offset
+                position = fh.tell()
+            state = {"identity": identity, "position": position,
+                     "anchor": anchor(fh, position), "offsets": offsets}
+    except OSError:
+        return out
+
+    # Last writer wins for this disposable cache. A slower concurrent writer
+    # can only move the cursor back, causing a harmless rescan on the next Stop.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         dir=os.path.dirname(os.path.abspath(target)),
+                                         prefix=".telemetry-index-", delete=False) as cached:
+            temp = cached.name
+            json.dump(state, cached)
+        os.replace(temp, index_path)
+        temp = None
+    except OSError:
+        pass
+    finally:
+        if temp is not None:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+    return out
+
+
 def record_changed(old: dict | None, new: dict) -> bool:
     """True if `new` differs from `old` in anything but the timestamp or repo label (hook and backfill label repos differently)."""
     if old is None:
@@ -212,7 +313,8 @@ def run_hook(stdin_text: str) -> int:
     Cheap by construction: a single `analyze()` pass over the transcript
     (same parse the PostToolUse token-guard already pays for every tool
     call, #71) run ONCE per turn (Stop fires once per turn, not once per
-    tool call) and at most one JSONL line appended.
+    tool call). The session offset index avoids reparsing unrelated history;
+    only new or changed session turns append lines.
     """
     try:
         payload = json.loads(stdin_text) if stdin_text.strip() else {}
@@ -244,7 +346,7 @@ def run_hook(stdin_text: str) -> int:
     # totals changed, plus the current turn. Unchanged turns append nothing, so
     # the file grows only when something real changed (#402). Earlier turns
     # with no record yet are not back-filled here (that is the backfill tool).
-    existing = latest_records()
+    existing = latest_session_records(session_id)
     for idx, turn in enumerate(turns):
         old = existing.get((session_id, idx))
         if idx != last and old is None:

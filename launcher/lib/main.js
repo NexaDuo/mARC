@@ -411,7 +411,7 @@ export function describeForPlan(row, home, platform) {
   let v = stripControls(value ?? (typeof row.path === 'string' ? row.path : ''));
   if (looksLocal(v)) v = displayProject(v.replace(/^Local: /, ''), home, platform);
   else v = redactSource(v);
-  return [type != null && `sourceType: ${clip(stripControls(type))}`, `source: ${clip(v) || 'unknown'}`].filter(Boolean).join(', ');
+  return [type != null && `sourceType: ${clip(redactSource(type))}`, `source: ${clip(v) || 'unknown'}`].filter(Boolean).join(', ');
 }
 
 async function reinstallTargets(h, opts, rows, cwd, home, platform) {
@@ -570,6 +570,15 @@ function forceLines(h, f, opts, home, platform) {
   return L;
 }
 
+// Shared with plain install: the freshly listed marketplace must be the sole
+// verified NexaDuo/mARC source. Codex may expose its source on plugin list.
+function registrationCheck(h, markets, rows) {
+  const found = enrichMarketplaces(h, markets, rows);
+  const cls = found.length === 1 ? classifyMarketplace(h, found[0]) :
+    { kind: 'many', reason: `${found.length} registrations` };
+  return { found, cls };
+}
+
 // remove -> verify gone -> add -> bring installs onto the new source. Never
 // rolls back: restoring would re-add the old, possibly hostile, source. Once
 // the remove has succeeded, ANY later failure sets ctx.aborted (later
@@ -587,11 +596,10 @@ async function forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, plat
   const leftover = f.skipped.filter(s => s.scope).map(s => `${h} ${installArgs(h, s.scope).join(' ')}`);
   // Nothing installs or updates until nexaduo is proven to be the one NexaDuo/mARC row.
   const prove = (markets, rows, when) => {
-    const mk = enrichMarketplaces(h, markets, rows);
-    const cls = mk.length === 1 ? classifyMarketplace(h, mk[0]) : { kind: 'many', reason: `${mk.length} registrations` };
+    const { cls } = registrationCheck(h, markets, rows);
     if (cls.kind === 'match') return;
     title = `${h}: nexaduo is not registered from ${SLUG} ${when}; retry (review first):`;
-    retry = [`${h} ${REMOVE.join(' ')}`, `${h} ${ADD.join(' ')}`, ...installs(f.targets)];
+    retry = [`${h} ${REMOVE.join(' ')}`, `${h} ${ADD.join(' ')}`, ...bindCmds(h, bindModes(h, rows, f.targets, opts))];
     throw new Error(`nexaduo is not a verified ${SLUG} registration ${when} (${cls.reason})`);
   };
   try {
@@ -862,7 +870,28 @@ export async function main(argv, { release, run = createRunner(), log = console.
           if (f.mine.length) outcome = report(f.mine);
           else {
             await assertUnchanged(h, f, run);
-            if (!f.registered) await run(h, ['plugin', 'marketplace', 'add', SLUG]);
+            if (!f.registered) {
+              await run(h, ADD);
+              let check;
+              try {
+                const markets = parseMarketplaces(h, await run(h, MLIST));
+                const rows = parsePlugins(h, await run(h, listArgs(h)));
+                check = registrationCheck(h, markets, rows);
+              } catch {
+                out.remedy(h, `${h}: Manual remedy (review first):`, [
+                  `${h} ${MLIST.join(' ')}`, 'npx @nexaduo/marc install',
+                ]);
+                throw new Error(`cannot verify ${SLUG} registration after add; no plugin install attempted`);
+              }
+              if (check.cls.kind !== 'match') {
+                const found = check.found.map(row => describeForPlan(row, home, platform)).join('; ') || 'none';
+                if (check.found.length) manualRemedy(h, out, scope);
+                else out.remedy(h, `${h}: Manual remedy (review first):`, [
+                  `${h} ${ADD.join(' ')}`, 'npx @nexaduo/marc install',
+                ]);
+                throw new Error(`nexaduo is not a verified ${SLUG} registration after add (${check.cls.reason}; found ${found}); no plugin install attempted`);
+              }
+            }
             else out.line(h, 'dim', `${h}: nexaduo already registered from ${SLUG}; skipping add`);
             await run(h, installArgs(h, scope));
             const after = installedRows(h, parsePlugins(h, await run(h, listArgs(h))), scope, cwd);

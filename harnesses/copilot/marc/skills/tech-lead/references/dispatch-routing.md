@@ -72,14 +72,22 @@ cheapest lever on token budget:
   ($16.18 vs $24.77), and Fable 5.2 beats it (71.31%, #1/36; 65.15%) at a
   lower cost/test ($17.94), so implementers got the parity-cheaper one, and the gates went to Fable
   until the owner's cost decision moved them to Opus. Haiku 5.5 (58.73%, $3.18/test)
-  keeps the one-shot, tool-minimal summarization role. The aliases resolve
-  to these generations only on Claude Code >= 2.1.321; older CLIs fall back
-  to the previous generation. Escalating a specific bounded dispatch to
+  keeps the one-shot, tool-minimal summarization role. Refreshed for the
+  5.6 generation (2026-12-22, evidence and caveats in issue #559): on Vals Index
+  v2.3, Opus 5.6 scores 70.03% at $10.98/test (Opus 5.5: 68.60%, $24.93) and
+  Sonnet 5.6 68.28% at $6.10/test, so the split stands: Sonnet stays the
+  cheaper implementer within ~2 points, Opus keeps the gates. Effort was not
+  confirmed equal across generations, so the cost gap is not a like-for-like saving.
+  Sonnet 5.6 scores below Sonnet 5.5 there (69.67%, $16.17), a gap close to the
+  error margin. The aliases resolve to Opus 5.6 and Sonnet 5.6 only on Claude
+  Code 2.1.354 or later, and to Haiku 5.5 and Fable 5.2 only on 2.1.321 or later;
+  older CLIs fall back to a previous generation. Escalating a specific bounded dispatch to
   `opus`, or downgrading it to `sonnet`/`haiku`, remains the operator's
   lever, never a silent blanket default flip without new evidence; `fable`
   is not a default for any role.
   (origin: #383 · 2026-11-10)
   (origin: #401 · 2026-11-22)
+  (origin: #559 · 2026-12-22)
 - **Codex and Antigravity runs carry the shipped model matrix; don't
   hand-pick models per dispatch.** `dispatch_agent.py` passes the per-role
   pins from `agent-configs/codex/*.toml` (`-m` + effort, writers and opt-in

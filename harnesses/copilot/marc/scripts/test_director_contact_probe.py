@@ -230,6 +230,41 @@ class ProbeTest(unittest.TestCase):
         self.fake_codex('echo "no transports"', 'echo "--remote <ADDR>"')
         self.assertIs(self.data()["harnesses"]["codex"]["app_server"], False)
 
+    def test_app_server_probe_invokes_only_read_only_help_and_version(self):
+        # The probe advertises capabilities; it is not an RPC sender (#445).
+        fake(self.bin, "codex",
+             'printf "%s\\n" "$*" >> "$HOME/probe-argv"\n'
+             'case "$*" in "--version") echo "codex 9.9.9";; '
+             '"app-server --help") echo "--listen <URL>";; '
+             '"--help") echo "--remote <ADDR>";; *) exit 19;; esac')
+        data = self.data("--team", "a=codex")
+        self.assertTrue(data["harnesses"]["codex"]["app_server"])
+        calls = (self.cwd / "probe-argv").read_text().splitlines()
+        self.assertEqual(set(calls), {"--version", "app-server --help", "--help"})
+        self.assertFalse(data["persist"]["written"])
+
+    def test_app_server_message_only_permission_contract(self):
+        # The director is the enforcement boundary in #445; these assertions
+        # preserve the shipped contract rather than claiming server enforcement.
+        self.fake_codex('echo "--listen <URL>"', 'echo "--remote <ADDR>"')
+        help_text = self.data()["adapter_help"]["app-server-steer"]
+        self.assertIn("MESSAGE-ONLY", help_text)
+        self.assertIn("turn/steer {threadId, expectedTurnId (observed in-progress turn), input}", help_text)
+        self.assertIn("turn/start {threadId, input}", help_text)
+        self.assertIn("deny/decline or error, never a grant", help_text)
+        reference = PROBE.parent.parent / "skills/eng-director/references/operations.md"
+        text = " ".join(reference.read_text(encoding="utf-8").split())
+        clause = text.split("(d) Message-only: only ", 1)[1].split("(e)", 1)[0]
+        allowed, prohibited = clause.split("; no ", 1)
+        self.assertEqual(allowed, "`turn/steer` {`threadId`, `expectedTurnId`, `input`} or "
+                                  "`turn/start` {`threadId`, `input`}")
+        for fragment in ("permission, sandbox, approvals-reviewer, cwd, model or config field",
+                         "never `thread/inject_items`, `thread/resume`, `thread/start`",
+                         "never answer a server-to-client request with a grant, user input, tool result or credential",
+                         "deny/decline value, else an error",
+                         "Permissions or config changes are Owner-only"):
+            self.assertIn(fragment, prohibited)
+
     def test_codex_app_server_unknown_on_failure(self):
         self.fake_codex("exit 2", 'echo "--remote <ADDR>"')
         d = self.data()

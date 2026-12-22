@@ -35,13 +35,13 @@ from __future__ import annotations
 
 import os
 import re
-import html
 import shlex
 import sys
-import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
+
+from marker_detection import detection_lines
 
 # Emit mention-free headers; keep accepting legacy comments (#419).
 # Update every harness on a clone together: older parsers miss new claims.
@@ -56,6 +56,10 @@ OPERATOR_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]{2,}$
 # A heading that LOOKS like a claim/withdraw but is not the exact header (#419):
 # looser than counting, so a trusted near-miss is surfaced, never silently ignored.
 _NEAR_RE = re.compile(r"(?:marc[^a-z0-9]*@?\s*|@\s*)techlead[^a-z0-9]*(claim|withdraw)", re.ASCII)
+_BARE_NEAR_RE = re.compile(r"techlead[^a-z0-9]*(claim|withdraw)\b", re.ASCII)
+_NEAR_REMEDY = ("Remedy: the author edits or deletes the near-miss comment, "
+                "or posts a later well-formed claim/withdraw marker "
+                "(a trusted later marker supersedes it)")
 _FIELD_RE = re.compile(r"^\s*(operator|issue|claimed-at)\s*:\s*(.*?)\s*$", re.IGNORECASE)
 
 Runner = Callable[[list], str]
@@ -137,19 +141,6 @@ def normalize_comments(payload) -> list[Comment]:
     return out
 
 
-def _near_text(body: str) -> str:
-    """First non-blank line, normalised like merge_gate's detection (NFKC, entities,
-    tags, zero-width/LRM/RLM, emphasis), for near-miss detection only (never counting)."""
-    t = html.unescape(unicodedata.normalize("NFKC", body))
-    t = re.sub(r"[\u200b-\u200f\u2060\ufeff\u00ad]", "", unicodedata.normalize("NFKC", t))
-    t = re.sub(r"[`*_~\\]", "", re.sub(r"<!--|-->|<[^>]*>", " ", t))
-    for ln in re.split(r"[\r\n\u2028\u2029\x0b\x0c]", t):
-        ln = re.sub(r"\s+", " ", ln).strip().lower()
-        if ln:
-            return ln.lstrip("#> -+=|").lstrip()
-    return ""
-
-
 def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
     lines = comment.body.replace("\r\n", "\n").split("\n")
     first = lines[0].rstrip() if lines else ""
@@ -158,8 +149,11 @@ def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
     elif first in WITHDRAW_MARKERS:
         kind = "withdraw"
     else:
-        norm = _near_text(comment.body)
-        m = _NEAR_RE.match(norm)
+        m = None
+        for norm in detection_lines(comment.body, 1):
+            m = _NEAR_RE.match(norm) or _BARE_NEAR_RE.match(norm)
+            if m:
+                break
         if not m:
             return None
         near = Marker(kind=m.group(1), index=comment.index, operator="", issue="", claimed_at="",
@@ -196,7 +190,7 @@ def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
 def _brief(m: Marker) -> dict:
     return {"kind": m.kind, "operator": m.operator, "login": m.login,
             "association": m.association, "claimed_at": m.claimed_at,
-            "url": m.url, "reason": m.reason}
+            "url": m.url, "reason": m.reason, "near_miss": m.near_miss}
 
 
 def evaluate(payload, issue_number: int, operator: Optional[str] = None, *,
@@ -279,9 +273,9 @@ def evaluate(payload, issue_number: int, operator: Optional[str] = None, *,
             status.decision = "escalate"
             status.advice = ("you hold the lowest trusted claim, but a suspected forged marker "
                              "competes: do not withdraw, surface it and leave the item pending "
-                             "the user's decision. Remedy: the author edits or deletes the "
-                             "near-miss comment, or posts a later well-formed claim/withdraw "
-                             "marker (a trusted later marker supersedes it)")
+                             "the user's decision.")
+            if suspected_near:
+                status.advice += " " + _NEAR_REMEDY
         else:
             status.decision = "own"
             status.advice = "you hold the claim; proceed"
@@ -331,6 +325,10 @@ def do_claim(run: Runner, issue_number: int, operator: str, repo: Optional[str] 
     warnings_seen: set[str] = set()
     before = evaluate(fetch_comments(run, issue_number, repo), issue_number, operator,
                       warnings_seen=warnings_seen)
+    if any(m["near_miss"] for m in before.suspected_forgeries):
+        before.decision = "escalate"
+        before.advice = "Trusted near-miss precedes this claim attempt. " + _NEAR_REMEDY
+        return {"status": before.to_dict(), "actions": actions}
     if before.decision == "claimed-by-other":
         return {"status": before.to_dict(), "actions": actions}
     if before.decision not in ("own", "escalate", "withdraw"):
@@ -339,6 +337,10 @@ def do_claim(run: Runner, issue_number: int, operator: str, repo: Optional[str] 
         actions.append(f"posted claim {url}".strip())
     after = evaluate(fetch_comments(run, issue_number, repo), issue_number, operator,
                      warnings_seen=warnings_seen)
+    if any(m["near_miss"] for m in after.suspected_forgeries):
+        after.decision = "escalate"
+        after.advice = "Trusted near-miss appeared during claim attempt. " + _NEAR_REMEDY
+        return {"status": after.to_dict(), "actions": actions}
     if after.decision == "withdraw":
         url = post_comment(run, issue_number, repo,
                            claim_body(WITHDRAW_MARKER, operator, issue_number, "", now))
@@ -471,4 +473,8 @@ def worktrees(run: Runner, base: str = "origin/main", branch: Optional[str] = No
     out = assess_worktrees(parse_worktrees(porcelain), base_sha, linked_pr, exists, branch,
                            dirty, current)
     out["warnings"] = warnings
+    out["freshness_advice"] = (
+        "Fetch the remote before cutting a branch from the freshly fetched base. "
+        "For an existing stale PR, use gh pr update-branch <N> instead of re-cutting the branch."
+    )
     return out
