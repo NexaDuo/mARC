@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -322,6 +323,54 @@ def main() -> int:
         put(os.path.join(sub, "agent-nodict.jsonl"), [{"type": "assistant", "message": "x"}])
         run()
         check(nlines() == n_after, "late: symlink/bad-bytes/non-dict subagent files change nothing")
+
+    # #406: only this session's indexed rows and new additions are parsed on
+    # repeat Stop. Appends from backfill/other sessions are seen, including
+    # replacements and a producer's unfinished last line.
+    with tempfile.TemporaryDirectory() as base:
+        ledger = os.path.join(base, "ledger.jsonl")
+        def row(sid, turn, output):
+            return {"session_id": sid, "turn_index": turn, "output": output}
+        def append(*rows):
+            with open(ledger, "a", encoding="utf-8") as fh:
+                fh.writelines(json.dumps(r) + "\n" for r in rows)
+        first = row("active", 0, 1)
+        append(first, *(row("other", i, i) for i in range(1000)))
+        key = ("active", 0)
+        check(tt.latest_session_records("active", ledger) == {key: first},
+              "session index builds from old JSONL and ignores unrelated rows")
+        changed = row("active", 0, 12)
+        append(row("other", 1001, 8), changed)
+        with patch.object(tt.json, "loads", wraps=json.loads) as loads:
+            records = tt.latest_session_records("active", ledger)
+            check(records == {key: changed} and loads.call_count < 10,
+                  "repeat Stop reads indexed session and appended rows only")
+        tail = row("active", 1, 3)
+        tail_bytes = json.dumps(tail).encode()
+        with open(ledger, "ab") as fh:
+            fh.write(tail_bytes[:10])
+        check(tt.latest_session_records("active", ledger) == {key: changed},
+              "partial appended row does not advance index")
+        with open(ledger, "ab") as fh:
+            fh.write(tail_bytes[10:] + b"\n")
+        check(tt.latest_session_records("active", ledger) ==
+              {key: changed, ("active", 1): tail},
+              "next Stop recovers completed row")
+        index = next(name for name in os.listdir(base) if name.endswith(".idx"))
+        with open(os.path.join(base, index), "w", encoding="utf-8") as fh:
+            fh.write("{bad cache")
+        check(tt.latest_session_records("active", ledger) ==
+              {key: changed, ("active", 1): tail}, "invalid cache is rebuilt")
+        with open(ledger, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(first) + "\n")
+        check(tt.latest_session_records("active", ledger) == {key: first},
+              "truncated ledger invalidates session index")
+        replacement = os.path.join(base, "replacement")
+        with open(replacement, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(changed) + "\n")
+        os.replace(replacement, ledger)
+        check(tt.latest_session_records("active", ledger) == {key: changed},
+              "ledger replacement invalidates session index")
 
     if _failures:
         print(f"\n{len(_failures)} FAILURE(S):")
