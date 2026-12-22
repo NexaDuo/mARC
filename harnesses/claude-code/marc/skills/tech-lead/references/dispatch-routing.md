@@ -78,8 +78,10 @@ cheapest lever on token budget:
   Sonnet 5.6 68.28% at $6.10/test, so the split stands: Sonnet stays the
   cheaper implementer within ~2 points, Opus keeps the gates. Effort was not
   confirmed equal across generations, so the cost gap is not a like-for-like saving.
-  Opus 5.6 and Sonnet 5.6 need Claude Code >= 2.1.354, the other generations
-  >= 2.1.321; older CLIs fall back to the previous generation. Escalating a specific bounded dispatch to
+  Sonnet 5.6 scores below Sonnet 5.5 there (69.67%, $16.17), a gap close to the
+  error margin. The aliases resolve to Opus 5.6 and Sonnet 5.6 only on Claude
+  Code 2.1.354 or later, and to Haiku 5.5 and Fable 5.2 only on 2.1.321 or later;
+  older CLIs fall back to a previous generation. Escalating a specific bounded dispatch to
   `opus`, or downgrading it to `sonnet`/`haiku`, remains the operator's
   lever, never a silent blanket default flip without new evidence; `fable`
   is not a default for any role.
