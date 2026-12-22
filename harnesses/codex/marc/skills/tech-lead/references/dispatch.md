@@ -132,6 +132,8 @@ A tool-call budget in the prompt is advisory;
 - **Reference, don't embed — pass paths, not blobs.** Never paste file/image
   contents or base64; the specialist reads what it needs on its own tier.
   (origin: #69 · 2026-07-10)
+  For a required API definition unavailable in the repo, embed only its minimal
+  authoritative signature/excerpt, with a source citation. (origin: #375 · 2026-12-18)
 - **Stop at no-progress, not only at the tool-call budget.** If a step, or a
   small window of consecutive steps (e.g. 3), produces no meaningful file diff
   and no new test pass/fail transition, stop and report "stuck" with partial
