@@ -471,4 +471,8 @@ def worktrees(run: Runner, base: str = "origin/main", branch: Optional[str] = No
     out = assess_worktrees(parse_worktrees(porcelain), base_sha, linked_pr, exists, branch,
                            dirty, current)
     out["warnings"] = warnings
+    out["freshness_advice"] = (
+        "Fetch the remote before cutting a branch from the freshly fetched base. "
+        "For an existing stale PR, use gh pr update-branch <N> instead of re-cutting the branch."
+    )
     return out

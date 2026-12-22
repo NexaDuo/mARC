@@ -1133,6 +1133,7 @@ def _cmd_worktrees(args: argparse.Namespace) -> int:
             print(f"  dead worktree {d['path']} -> ask the user to run: {d['remedy']}")
         if out["advice"]:
             print(f"  {out['advice']}")
+        print(f"  {out['freshness_advice']}")
         for w in out["warnings"]:
             print(f"  ! {w}")
     if args.branch is not None and out.get("branch_taken"):

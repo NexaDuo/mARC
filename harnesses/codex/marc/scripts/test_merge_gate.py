@@ -875,5 +875,135 @@ class ExecutionEvidenceTest(unittest.TestCase):
         res["execution_evidence"] = self.record([])
         self.assertIn("EVIDENCE: MISSING", mg.render(res))
 
+class ReviewChecksTests(unittest.TestCase):
+    def test_base_checkout_fresh_stale_and_unverified(self):
+        import shlex
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo space"
+            repo.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(repo), *args],
+                                               text=True, stderr=subprocess.DEVNULL).strip()
+            git("init", "-q", "-b", "main")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "old")
+            old = git("rev-parse", "HEAD")
+            git("update-index", "--add", "--cacheinfo", f"160000,{old},dependency")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", base)
+            (repo / "proof.txt").write_text("review fixture\n")
+            (repo / "driver.txt").write_text("driver fixture\n")
+            (repo / ".gitattributes").write_text("proof.txt -diff\ndriver.txt diff=hide\n")
+            (repo / "binary.dat").write_bytes(b"\x00\x01\x02")
+            git("add", "proof.txt", "driver.txt", ".gitattributes", "binary.dat")
+            git("update-index", "--cacheinfo", f"160000,{base},dependency")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+
+            def base_cli(base_sha, expected_head, ref="origin/main"):
+                command = [sys.executable, "-I", rc.__file__, "base", "--base-ref", ref,
+                           "--base-sha", base_sha]
+                if expected_head is not None:
+                    command += ["--head-sha", expected_head]
+                run = subprocess.run(command, cwd=repo, text=True, capture_output=True)
+                return run.returncode, json.loads(run.stdout) if run.stdout else None
+
+            code, fresh = base_cli(base, head)
+            self.assertEqual((code, fresh["status"]), (0, "fresh"))
+            command = shlex.split(fresh["diff_command"])
+            self.assertEqual(command[-1], f"{base}...{head}")
+            env = dict(os.environ, GIT_EXTERNAL_DIFF="false")
+            for setting in command[:2]:
+                key, value = setting.split("=", 1)
+                env[key] = value
+            git("config", "diff.relative", "true")
+            git("config", "diff.ignoreSubmodules", "all")
+            git("config", "diff.submodule", "log")
+            git("config", "diff.hide.binary", "true")
+            nested = repo / "nested"
+            nested.mkdir()
+            inventory = shlex.split(fresh["inventory_command"])
+            self.assertEqual(inventory[:2], command[:2])
+            listed = subprocess.run(inventory[2:], cwd=nested, env=env, text=True,
+                                    capture_output=True, check=True)
+            self.assertIn("-\t-\tproof.txt", listed.stdout)
+            self.assertIn("-\t-\tdriver.txt", listed.stdout)
+            self.assertIn("-\t-\tbinary.dat", listed.stdout)
+            diff = subprocess.run(command[2:], cwd=nested, env=env, text=True,
+                                  capture_output=True, check=True)
+            self.assertIn("+review fixture", diff.stdout)
+            self.assertIn("+driver fixture", diff.stdout)
+            self.assertIn("-Subproject commit " + old, diff.stdout)
+            self.assertIn("+Subproject commit " + base, diff.stdout)
+            filtered = subprocess.run(command[2:] + ["--", "proof.txt", "driver.txt",
+                                                       ".gitattributes", "dependency"],
+                                      cwd=nested, env=env, text=True,
+                                      capture_output=True, check=True)
+            self.assertIn("+review fixture", filtered.stdout)
+            self.assertIn("+driver fixture", filtered.stdout)
+            self.assertIn("+Subproject commit " + base, filtered.stdout)
+            self.assertNotIn("binary.dat", filtered.stdout)
+            self.assertEqual(base_cli(old, head)[0], 1)
+            self.assertEqual(base_cli(base, None)[0], 2)
+            git("checkout", "--detach", old)
+            self.assertEqual(base_cli(base, old)[0], 1)
+            self.assertEqual(base_cli(base, head)[0], 2)
+            self.assertEqual(base_cli(base, old, "missing")[0], 2)
+
+    def test_review_json_copy_rejects_ambiguous_or_lossy_values(self):
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "input.json"
+            dest = Path(td) / "copy.json"
+            for data in (b'{"body":"old","body":"new"}',
+                         b'{"amount":0.12345678901234567890123456789}'):
+                with self.subTest(data=data):
+                    source.write_bytes(data)
+                    try:
+                        rc.json_copy(source, dest)
+                    except ValueError:
+                        pass
+                    else:
+                        dest.unlink()
+                        self.fail("ambiguous or lossy JSON copy was accepted")
+                    self.assertFalse(dest.exists())
+
+    def test_long_lines_and_json_scratch_copy(self):
+        import tempfile
+        from pathlib import Path
+        import review_checks as rc
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "long.txt"
+            source.write_bytes(b"a\n" + b"x" * (rc.CHUNK_BYTES * 2 + 3) + b"\nlast")
+            self.assertEqual(rc.line_metrics(source), {
+                "line_count": 3, "max_line_bytes": rc.CHUNK_BYTES * 2 + 3})
+            source.write_bytes(b'{"a":[1,2]}')
+            self.assertEqual(rc.line_metrics(source)["line_count"], 1)
+            dest = Path(td) / "pretty.json"
+            rc.json_copy(source, dest)
+            self.assertEqual(json.loads(dest.read_text()), {"a": [1, 2]})
+            self.assertGreater(rc.line_metrics(dest)["line_count"], 1)
+            with self.assertRaises(FileExistsError):
+                rc.json_copy(source, dest)
+            self.assertEqual(json.loads(dest.read_text()), {"a": [1, 2]})
+            over = Path(td) / "over.json"
+            with patch.object(rc, "MAX_COPY_BYTES", 4):
+                with self.assertRaises(ValueError):
+                    rc.json_copy(source, over)
+            self.assertFalse(over.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
