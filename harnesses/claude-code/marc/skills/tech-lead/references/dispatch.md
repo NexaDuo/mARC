@@ -33,6 +33,12 @@ Include in each prompt: issue number + URL when available, full acceptance
 criteria, affected paths, constraints, and the return contract below.
 
 <!-- rules:origin-required -->
+- **For PR review dispatch, the posted SHA-bound marker is the deliverable.**
+  Require the CI snapshot and run/check IDs for that HEAD, including pending
+  checks, and confirmation of posted delivery when posting is allowed.
+  For no-post or no-network routes, supply the CI snapshot and materialize
+  the report yourself. Independently verify both posted markers before
+  counting the gate. (origin: #235 · 2026-12-18)
 For a
 writer, add: smallest change that meets the acceptance criteria; no tests,
 abstractions or files beyond what the criteria require, especially when
@@ -189,6 +195,11 @@ A tool-call budget in the prompt is advisory;
   escalate, and issue no verdict in either direction. A mangled diff makes a
   `@sec`/`@rev` PASS worthless, so say this in the dispatch prompt whenever the
   target may hold long lines. (origin: #210 · 2026-08-25)
+- **Verify absence before escalating a missing artifact or behavior.** Include
+  the same requirement in specialist briefs: verify scope and completeness
+  with line counts and targeted searches using available unfiltered tools.
+  Account for display limits and ranged reads. When coverage cannot be
+  verified, report uncertainty. (origin: #235 · 2026-12-18)
 - **Targeted writer briefs and ranged reads — refines, never overrides, the
   content-ingestion rule above.** Inline a short digest of the `AGENTS.md`
   rules relevant to the task (include every AVOID, secret-handling and

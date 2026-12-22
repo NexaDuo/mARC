@@ -54,6 +54,28 @@ always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16
   justification), resolve; repeat at every push.
   (origin: #125 · 2026-07-16) (origin: #139 · 2026-07-20) (origin: #216 · 2026-10-03)
   (origin: #378 · 2026-11-14) (origin: #419 · 2026-11-25)
+- **Verify review delivery and CI against the candidate.** Check that each
+  marker is present on the PR and bound to HEAD using the merge gate.
+  A returned report alone is not delivery; materialize report-only verdicts
+  verbatim and verify their posted markers. Require reviewers to cite the
+  CI snapshot at that SHA, with run/check IDs, conclusion and pending jobs.
+  Supply the snapshot to reviewers with no network access. Examine relevant
+  attempt history when investigating reruns and re-query CI immediately before
+  merge, even for the same SHA. Missing, failed or unfinished required checks
+  block integration. (origin: #235 · 2026-12-18)
+- **Check issue closures against the squash contents.** Before merge, inspect
+  the PR body and the entire branch commit-body list
+  (`git log <base>..HEAD --format='%B'`). A closing-keyword search is a
+  heuristic; inspect colon-separated and cross-repository references too.
+  When repointing a PR, arrange to correct stale closing references in commit
+  bodies through the authorized branch workflow before merge. If rewriting
+  is not authorized, stop for the owner. Immediately after merge, verify the
+  intended issues' actual states. (origin: #235 · 2026-12-18)
+- **Protect resources shared with self-hosted CI.** Check active job ownership
+  before device, emulator, container or port interaction on the runner host.
+  Select the resource by explicit identifier and defer if ownership cannot
+  be verified. Include this constraint in affected specialist dispatches.
+  (origin: #235 · 2026-12-18)
 - **Batch review findings into one fix spec with adversarial self-review.**
   Send ALL findings of a review round in a single fix spec rather than
   piecemeal. The fix dispatch must return an adversarial self-review: whether

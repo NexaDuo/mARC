@@ -126,6 +126,11 @@ before searching — an unfocused search burns the timebox on noise.
   disclose the whole sequence in your deliverable. Never run a tree-wide
   reset/checkout/clean/stash: it can destroy the operator's uncommitted work.
   (origin: #232 · 2026-11-25) (origin: #418 · 2026-11-25)
+- **Verify absence before reporting it.** Confirm the read covered the relevant
+  scope, using line counts and a second targeted search with an available
+  unfiltered tool. Account for display limits and ranged reads. If completeness
+  cannot be verified, record the finding as unconfirmed and explain the gap.
+  (origin: #235 · 2026-12-18)
 <!-- /rules:origin-required -->
 
 ## Deliverable: ONE structured brief

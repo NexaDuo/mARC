@@ -125,6 +125,16 @@ deployable, and recoverable.
   defensive casts (`jsonb::text`); always `--since`+grep on container logs and
   `LIMIT` on SQL. Don't dump unbounded output — it wastes tokens and truncates.
   (origin: #2 · 2026-07-03)
+- **Verify absence before reporting it.** Confirm the read covered the relevant
+  scope, using line counts and a second targeted search with an available
+  unfiltered tool. Account for display limits and ranged reads. If completeness
+  cannot be verified, record the finding as unconfirmed and explain the gap.
+  (origin: #235 · 2026-12-18)
+- **Protect self-hosted CI's shared environment.** Before touching a device,
+  emulator, container or port on the CI host, verify that active jobs do not
+  own the target. Select resources by explicit identifier, not a default
+  device or service. Defer the interaction if ownership cannot be verified.
+  (origin: #235 · 2026-12-18)
 <!-- /rules:origin-required -->
 
 ## GitHub-bound text: escape team handles
