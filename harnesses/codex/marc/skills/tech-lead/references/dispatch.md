@@ -73,6 +73,13 @@ this instead of `stdout`), `harness_session_id`, `usage` (allowlisted numeric
 fields only, never text) and `harness_status` (recorded only; `success` still
 follows `exit_code`). `result` is capped at 200k chars; `result_truncated: true` marks a cut. A parse failure leaves them absent. (origin: #508)
 
+At a writer dispatch's terminal state, reconcile any dedicated worktree it
+created: confirm a linked PR or pushed ref covering its exact HEAD, or confirm safe removal
+under the [concurrent-operator cleanup rules](concurrent-operators.md).
+A detached HEAD with unique commits, dirty checkout or uncertain ownership is
+a finding for the owning techlead and director checkpoint; keep it intact
+until triaged. (origin: #457 · 2026-12-18)
+
 The summary is not the full audit record. Never truncate or drop findings to
 meet the limit. Read-only reviewers do not write report files: the operator
 persists their returned report, or links their comment when posting is allowed.
