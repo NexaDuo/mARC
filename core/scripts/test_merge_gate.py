@@ -449,6 +449,25 @@ class Detection(unittest.TestCase):
             with self.subTest(first=first):
                 self.assert_blocks_after_pass(self.block_in(first))
 
+    def test_legacy_and_unicode_near_misses(self):
+        for header in ["## @sec: review", "## @sec-review", "## @sec_review",
+                       "## @ sec review", "## sec review", "## @s\u2061ec review",
+                       "## @s\u2062ec review", "## @s\u2063ec review", "## @s\u2064ec review",
+                       "## @s\u034fec review", "## @sеc review", "## @s\u2028ec review",
+                       "## @sec\u2028review", "---\n>\n|\n---\n>\n## @sec review",
+                       "## marc:s\u2063ec review", "## marc:sec\u2028review",
+                       "preamble < 40 lines.\n## @sec review\n> detail",
+                       "## <b>@</b>sec review", "## @s<!---->ec review"]:
+            with self.subTest(header=header):
+                self.assert_blocks_after_pass(self.block_in(header))
+
+    def test_bare_legacy_prose_is_not_a_marker(self):
+        for body in ("security review", "## second review", "## sec reviewer note",
+                     "reply to sec review", "## rev recommendation"):
+            with self.subTest(body=body):
+                self.assertIsNone(mg.marker_kind(body))
+                self.assertTrue(run(B(), body)["ok"])
+
     def test_rev_kind_near_miss(self):
         res = run(B(), rev=REV_OK)
         self.assertTrue(res["ok"])
