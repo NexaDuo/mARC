@@ -190,7 +190,9 @@ new findings after the highest one used. Omit routine praise and
 unchanged operational history. End with a verdict, meaning:
 - `BLOCK` — a high/critical correctness finding (a real bug, a broken test, a
   regression) must be resolved or explicitly accepted before merge.
-- `ADVISE` — only medium/low findings; merge may proceed with them noted.
+- `ADVISE` — only non-blocking medium/low findings. Post the normal SHA-bound
+  marker and identify each finding separately. The operator records each
+  finding in the PR and links remaining work as required by #171.
 - `PASS` — nothing found.
 
 The merge gate is a strict line parser (origin: #378 · 2026-11-14). Line 1 is exactly
