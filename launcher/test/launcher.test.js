@@ -769,6 +769,18 @@ test('Copilot email diagnostics fail dry-run instead of looking like empty insta
   }
 });
 
+test('Copilot malformed mARC record blocks install even alongside a valid unrelated plugin', async () => {
+  const raw = 'Installed plugins:\n  other@market (v1.2.3)\n  marc@nexaduo (version unavailable)\n';
+  for (const mode of ['--dry-run', '--yes']) {
+    const calls = [], logs = [];
+    const code = await invoke(['install', mode, '--harness', 'copilot'], calls,
+      { run: runner(calls, { copilot: raw }), log: l => logs.push(l) });
+    assert.equal(code, 1);
+    assert.ok(logs.some(l => l.includes('Cannot read Copilot plugin version')));
+    assert.equal(mutating(calls).length, 0);
+  }
+});
+
 test('Copilot list with other plugins but not marc parses empty; fresh install runs', async () => {
   const text = 'Installed plugins:\n  other@market (v1.2.3)\n    Source: GitHub: a/b\n';
   assert.deepEqual(parsePlugins('copilot', text), []);
