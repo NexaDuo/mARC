@@ -12,8 +12,10 @@ spec file inside the tree can be committed by accident.
 
 **Codex executable checks.** New jobs pin the checked absolute executable and its file identity.
 When a legacy queued job names bare `codex`, the runner resolves it on PATH,
-checks it and launches the resulting absolute path. A missing, changed or
-untrusted executable fails the job. Group-writable paths use local
+checks it and launches the resulting absolute path. The runner rechecks the
+path and available file identity immediately before launch. This check assumes
+the trusted installation is stable while the OS opens the executable.
+Group-writable paths use local
 `SYS_GID_MAX` and `GID_MIN` limits in `/etc/login.defs` when available.
 Root and the current user's primary group are the fallback. (origin: #414 · 2026-12-28)
 
