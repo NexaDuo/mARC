@@ -2530,6 +2530,7 @@ def test_checked_codex_dispatch_414() -> None:
                   "runner refuses missing, checkout-local or relative stored executable")
         legacy = {"cwd": str(repo), "prompt": "probe",
                   "prepared": dict(prepared, command=["codex", *prepared["command"][1:]])}
+        legacy["prepared"].pop("codex_executable_identity")
         with patch.object(da.shutil, "which", return_value=fixture):
             upgraded = _validate_spec(legacy)
         check(upgraded["command"][0] == fixture and legacy["prepared"]["command"][0] == "codex",
@@ -2554,6 +2555,18 @@ def test_checked_codex_dispatch_414() -> None:
         result = da.execute_prepared(dict(prepared, command=["codex", *prepared["command"][1:]]),
                                      runner_fn=launcher)
         check(not result["success"] and not launcher.called, "launch boundary rejects a bare Codex argv")
+
+        replacement = Path(fixture).with_name("replacement")
+        replacement.write_text("#!/bin/sh\nexit 0\n")
+        replacement.chmod(0o700)
+        os.replace(replacement, fixture)
+        pinned = {"cwd": str(repo), "prompt": "probe", "prepared": prepared}
+        _, _, error = _capture_stderr(_validate_spec, pinned)
+        check(isinstance(error, ReadOnlyRoutingError) and "changed" in str(error),
+              "queued spec refuses a different inert executable at the pinned path")
+        result = da.execute_prepared(prepared, runner_fn=launcher)
+        check(not result["success"] and not launcher.called and "changed" in result["error"],
+              "launch boundary refuses a replaced pinned executable before calling the runner")
 
         defs = root / "login.defs"
         defs.write_text("SYS_GID_MAX 999\nGID_MIN 500 # local accounts\n")

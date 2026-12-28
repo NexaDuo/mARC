@@ -10,7 +10,7 @@ Write the spec to a session scratch dir outside the working tree, mode `0600`, a
 pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
 spec file inside the tree can be committed by accident.
 
-**Codex executable checks.** New jobs pin the checked absolute executable.
+**Codex executable checks.** New jobs pin the checked absolute executable and its file identity.
 When a legacy queued job names bare `codex`, the runner resolves it on PATH,
 checks it and launches the resulting absolute path. A missing, changed or
 untrusted executable fails the job. Group-writable paths use local

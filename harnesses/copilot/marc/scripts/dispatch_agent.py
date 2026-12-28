@@ -1517,6 +1517,17 @@ def _checked_codex_path(hit: Any, cwd: Optional[str]) -> Tuple[Optional[str], Op
     return (None, why) if why else (real, None)
 
 
+
+def _codex_identity(path: str) -> Optional[List[int]]:
+    """Metadata snapshot for the pinned executable across dispatch boundaries."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
 def _codex_hazard_fn(cwd: Optional[str]) -> Callable[[Any], Optional[str]]:
     """Same trust check the probe uses, applied to the codex PATH hit at dispatch time (#409 SEC-1)."""
     def check_hit(hit: Any) -> Optional[str]:
@@ -1676,6 +1687,7 @@ def prepare_dispatch(
                 f"codex read-only opt-in for '{role}' comes from {toml_path}, not from the team.toml "
                 f"discovered from the checkout; refusing (#351)")
         codex_bin = "codex"
+        identity = None
         if resolved_harness == "codex":
             # Exec the exact absolute path that was trust-checked (#409 SEC-1), never a
             # bare name a later PATH lookup (or the checkout cwd) could resolve elsewhere.
@@ -1683,6 +1695,9 @@ def prepare_dispatch(
             checked, why = _checked_codex_path(hit, str(cwd) if cwd else None)
             if checked is None:
                 raise ReadOnlyRoutingError(f"codex executable unavailable or untrusted at launch ({why}); refusing (#414)")
+            identity = _codex_identity(checked)
+            if identity is None:
+                raise ReadOnlyRoutingError("codex executable disappeared before preparation; refusing (#414)")
             codex_bin = checked
         cmd = build_harness_command(resolved_harness, role, prompt,
                                     codex_opt_in=opt_in, cwd=str(cwd) if cwd else None,
@@ -1725,6 +1740,8 @@ def prepare_dispatch(
         "default_timeout": default_timeout,
         "dry_run": dry_run,
     }
+    if identity is not None:
+        result["codex_executable_identity"] = identity
     if codex_writer:
         # Make any sandbox widening visible to the dispatcher (#401); never silent.
         result["codex_writable_dirs"] = widen["writable_dirs"]
@@ -2144,6 +2161,9 @@ def execute_prepared(
             checked, why = _checked_codex_path(first, None)
             if checked != first:
                 raise ReadOnlyRoutingError(f"Codex executable changed or became untrusted ({why or 'path changed'})")
+            identity = _codex_identity(first)
+            if identity is None or result.get("codex_executable_identity", identity) != identity:
+                raise ReadOnlyRoutingError("pinned Codex executable changed after preparation; refusing (#414)")
         proc = runner_fn(
             cmd,
             capture_output=True,
@@ -2590,6 +2610,9 @@ def _validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
             raise ReadOnlyRoutingError(
                 f"{source} Codex executable unavailable, untrusted or changed "
                 f"({why or 'path changed'}); refusing (#414)")
+        identity = _codex_identity(checked)
+        if identity is None or prepared.get("codex_executable_identity", identity) != identity:
+            raise ReadOnlyRoutingError("pinned Codex executable changed after preparation; refusing (#414)")
         # Compare the original argv for legacy jobs, then replace only its
         # executable. All other parameters still must match current routing.
         codex_bin = first
@@ -2597,9 +2620,13 @@ def _validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
                                      codex_bin=codex_bin)
     if argv != expected:
         raise RuntimeError("job spec command does not match the routed harness command")
-    if harness == "codex" and codex_bin == "codex":
-        command = [checked, *expected[1:]]
-        return dict(prepared, command=command, command_str=shlex.join(command))
+    if harness == "codex":
+        if codex_bin == "codex":
+            command = [checked, *expected[1:]]
+            return dict(prepared, command=command, command_str=shlex.join(command),
+                        codex_executable_identity=identity)
+        if "codex_executable_identity" not in prepared:
+            return dict(prepared, codex_executable_identity=identity)
     return prepared
 
 
