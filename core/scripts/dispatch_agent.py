@@ -2849,8 +2849,10 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
                 result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
                 if result is not None:
                     status = _status_of_result(result)
-                    return (EXIT_OK if not requested or status in ("succeeded", "cancelled") else EXIT_FAILED,
-                            dict(summary, status=status))
+                    if requested and status != "cancelled":
+                        return EXIT_FAILED, dict(summary, status=status,
+                                                message="job finished without confirming cancellation")
+                    return EXIT_OK, dict(summary, status=status)
                 if not held:
                     return EXIT_FAILED, dict(summary, status="lost",
                                              message="runner exited without a result. Ask the owner to inspect the job.")

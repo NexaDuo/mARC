@@ -1257,6 +1257,29 @@ for key in""", 1))
             missing = _cli(["cancel", legacy.name, "--timeout", "0"], repo, env)
             check(missing.returncode == 1 and json.loads(missing.stdout)["status"] == "lost",
                   "cancel reports a released lock without a terminal result as lost")
+            import threading
+
+            ignored = job_root / "20261228-010002-aabbccdd"
+            ignored.mkdir(mode=0o700)
+            da._write_json_atomic(ignored / "job.json", {"job_id": ignored.name})
+
+            def finish_without_cancelling():
+                stop = time.monotonic() + 3
+                while not (ignored / da.CANCEL_NAME).exists() and time.monotonic() < stop:
+                    time.sleep(0.025)
+                if (ignored / da.CANCEL_NAME).exists():
+                    da._write_json_atomic(ignored / "result.json", {"success": True, "status": "succeeded"})
+
+            with (ignored / da.LOCK_NAME).open("w") as owner:
+                da.fcntl.flock(owner, da.fcntl.LOCK_EX)
+                observer = threading.Thread(target=finish_without_cancelling)
+                observer.start()
+                try:
+                    outcome = _cli(["cancel", ignored.name, "--timeout", "3"], repo, env)
+                finally:
+                    observer.join()
+            check(outcome.returncode == 1 and json.loads(outcome.stdout)["status"] == "succeeded",
+                  "legacy success after a request reports the job result without confirming cancellation")
             outside = tmp / "outside"
             outside.mkdir()
             alias = job_root / "20261228-010001-aabbccdd"
