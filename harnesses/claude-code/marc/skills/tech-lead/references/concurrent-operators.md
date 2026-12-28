@@ -81,8 +81,10 @@ the full resolution (live/retired claims, suspected forgeries, reasons).
   probes and give the observation time. (origin: #225 · 2026-12-21)
 - **Recover only when the exact claimant is confirmed absent.** Preserve all
   existing work. Hold and escalate if the evidence is uncertain, a competitor
-  appears, scope excludes the item, or there is ownership ambiguity. Re-read claim status and reverify absence immediately before
-  posting. Retire only that claim via a trusted withdrawal naming its exact
+  appears, scope excludes the item, or there is ownership ambiguity. Immediately before posting, reverify absence and check the
+  latest comments and claim status. The active trusted claim must still
+  match both the original comment URL and the full operator token. Abort if
+  either changed or if a newer claim for that token appeared. Retire only that claim via a trusted withdrawal naming its exact
   operator token, with an explicit public-safe notice in the same comment.
   Cite the original comment, absence evidence, observation time and the
   recovering operator token. The notice makes clear who is acting and why.
