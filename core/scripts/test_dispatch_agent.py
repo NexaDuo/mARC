@@ -1280,6 +1280,24 @@ for key in""", 1))
                     observer.join()
             check(outcome.returncode == 1 and json.loads(outcome.stdout)["status"] == "succeeded",
                   "legacy success after a request reports the job result without confirming cancellation")
+            finishing = job_root / "20261228-010003-aabbccdd"
+            finishing.mkdir(mode=0o700)
+            da._write_json_atomic(finishing / "job.json", {"job_id": finishing.name})
+            with (finishing / da.LOCK_NAME).open("w") as owner, (finishing / da.CANCEL_CONTROL).open("w") as control:
+                da.fcntl.flock(owner, da.fcntl.LOCK_EX)
+                da.fcntl.flock(control, da.fcntl.LOCK_EX)
+                with subprocess.Popen([sys.executable, SCRIPT, "cancel", finishing.name, "--timeout", "3"],
+                                      cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) as caller:
+                    time.sleep(0.15)
+                    check(caller.poll() is None and not (finishing / da.CANCEL_NAME).exists(),
+                          "cancel cannot race past a runner publishing its result")
+                    da._write_json_atomic(finishing / "result.json", {"success": True, "status": "succeeded"})
+                    da.fcntl.flock(control, da.fcntl.LOCK_UN)
+                    out, _ = caller.communicate(timeout=5)
+            check(caller.returncode == 0 and json.loads(out)["status"] == "succeeded"
+                  and not (finishing / da.CANCEL_NAME).exists(),
+                  "terminal publication wins before marker creation and needs no cancellation")
             outside = tmp / "outside"
             outside.mkdir()
             alias = job_root / "20261228-010001-aabbccdd"

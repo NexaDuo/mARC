@@ -2215,6 +2215,7 @@ _JOB_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 DEFAULT_WAIT_TIMEOUT = 25.0
 LOCK_NAME = "lock"
 CANCEL_NAME = "cancel.request"
+CANCEL_CONTROL = "cancel.lock"
 DEFAULT_CANCEL_TIMEOUT = 5.0
 CANCEL_POLL = 0.25
 CANCEL_GRACE = 0.5
@@ -2267,19 +2268,19 @@ def _new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + os.urandom(4).hex()
 
 
-def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, data: Dict[str, Any], *, dir_fd: Optional[int] = None) -> None:
     """Write JSON via a fresh temp file + fsync + rename; readers never see a partial file."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(str(tmp), str(path))
+        os.replace(str(tmp), str(path), src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
         try:
-            os.unlink(str(tmp))
+            os.unlink(str(tmp), dir_fd=dir_fd)
         except OSError:
             pass
         raise
@@ -2401,6 +2402,19 @@ def _cancel_lock_held(lock_fd: int) -> bool:
         return True
     fcntl.flock(lock_fd, fcntl.LOCK_UN)
     return False
+
+
+def _lock_cancel_control(fd: int, deadline: float) -> bool:
+    """Synchronize request creation with terminal publication for current runners."""
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.025, remaining))
 
 def _status_of_result(result: Dict[str, Any]) -> str:
     if result.get("cancelled") is True:
@@ -2738,28 +2752,34 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
 
     spec = _read_json(job_dir / "spec.json") or {}
     prepared: Any = spec.get("prepared")
-    try:
-        prepared = _validate_spec(spec)
-        cancel_fd = None
-        with contextlib.ExitStack() as stack:
-            try:
-                fd = _cancel_directory(root, job_dir.name)
-                stack.callback(os.close, fd)
-                with _cancel_file(fd, LOCK_NAME) as verified:
-                    if os.path.samestat(os.fstat(verified), os.fstat(lock_fd)):
-                        cancel_fd = fd
-            except (OSError, JobStoreError):
-                pass  # only validated job directories support cancellation
+    cancel_fd = None
+    with contextlib.ExitStack() as stack:
+        try:
+            fd = _cancel_directory(root, job_dir.name)
+            stack.callback(os.close, fd)
+            with _cancel_file(fd, LOCK_NAME) as verified:
+                if os.path.samestat(os.fstat(verified), os.fstat(lock_fd)):
+                    control_fd = stack.enter_context(_cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT))
+                    cancel_fd = fd
+        except (OSError, JobStoreError):
+            pass  # only validated job directories support cancellation
+        try:
+            prepared = _validate_spec(spec)
             result = execute_prepared(prepared, timeout=float(spec.get("timeout", 300.0)),
                                       runner_fn=partial(_run_in_own_group, cancel_fd=cancel_fd))
-    except Exception as e:  # never leave a job without a result
-        base = prepared if isinstance(prepared, dict) else {}
-        result = dict(base, exit_code=2 if isinstance(e, (ReadOnlyRoutingError, ModelPinError)) else 1,
-                      stdout="", stderr=f"[mARC dispatch] Error: {e}",
-                      success=False, error=str(e), duration_sec=0.0)
-    result["job_id"] = spec.get("job_id", job_dir.name)
-    result["status"] = _status_of_result(result)
-    _write_json_atomic(job_dir / "result.json", result)
+        except Exception as e:  # never leave a job without a result
+            base = prepared if isinstance(prepared, dict) else {}
+            result = dict(base, exit_code=2 if isinstance(e, (ReadOnlyRoutingError, ModelPinError)) else 1,
+                          stdout="", stderr=f"[mARC dispatch] Error: {e}",
+                          success=False, error=str(e), duration_sec=0.0)
+        result["job_id"] = spec.get("job_id", job_dir.name)
+        result["status"] = _status_of_result(result)
+        if cancel_fd is None:
+            _write_json_atomic(job_dir / "result.json", result)
+        else:
+            if not _lock_cancel_control(control_fd, time.monotonic() + DEFAULT_CANCEL_TIMEOUT):
+                raise JobStoreError("could not synchronize terminal cancellation state")
+            _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
     return EXIT_OK
 
 
@@ -2841,24 +2861,34 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
         meta = _cancel_record(fd, "job.json", 65_536)
         if meta is None or meta.get("job_id") != job_id:
             raise JobStoreError("job metadata does not match the requested id")
+        deadline = time.monotonic() + timeout
         with _cancel_file(fd, LOCK_NAME) as lock_fd:
-            requested = False
-            deadline = time.monotonic() + timeout
+            result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
+            if result is not None:
+                return EXIT_OK, dict(summary, status=_status_of_result(result))
+            with _cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT) as control_fd:
+                if not _lock_cancel_control(control_fd, deadline):
+                    raise JobStoreError("could not register cancellation while the runner is publishing its result")
+                held = _cancel_lock_held(lock_fd)
+                result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
+                if result is not None:
+                    return EXIT_OK, dict(summary, status=_status_of_result(result))
+                if not held:
+                    return EXIT_FAILED, dict(summary, status="lost",
+                                             message="runner exited without a result. Ask the owner to inspect the job.")
+                _publish_cancel_request(fd)
             while True:
                 held = _cancel_lock_held(lock_fd)
                 result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
                 if result is not None:
                     status = _status_of_result(result)
-                    if requested and status != "cancelled":
+                    if status != "cancelled":
                         return EXIT_FAILED, dict(summary, status=status,
                                                 message="job finished without confirming cancellation")
                     return EXIT_OK, dict(summary, status=status)
                 if not held:
                     return EXIT_FAILED, dict(summary, status="lost",
                                              message="runner exited without a result. Ask the owner to inspect the job.")
-                if not requested:
-                    _publish_cancel_request(fd)
-                    requested = True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return EXIT_STILL_RUNNING, dict(
