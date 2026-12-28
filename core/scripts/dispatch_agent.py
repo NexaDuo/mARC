@@ -2216,6 +2216,8 @@ DEFAULT_WAIT_TIMEOUT = 25.0
 LOCK_NAME = "lock"
 CANCEL_NAME = "cancel.request"
 CANCEL_CONTROL = "cancel.lock"
+CANCEL_TERMINAL = "terminal.json"
+MAX_CANCEL_RESULT_BYTES = 32 * 1024 * 1024
 DEFAULT_CANCEL_TIMEOUT = 5.0
 CANCEL_POLL = 0.25
 CANCEL_GRACE = 0.5
@@ -2375,6 +2377,24 @@ def _cancel_record(job_fd: int, name: str, limit: int) -> Optional[dict]:
         raise JobStoreError(f"invalid job record {name}")
     return value
 
+
+
+def _cancel_result_status(job_fd: int, job_id: str) -> Optional[str]:
+    # Current runners stage the small status first, and then commit result.json.
+    # A status alone is never terminal. Legacy jobs may have only the full log.
+    try:
+        with _cancel_file(job_fd, "result.json") as result_fd:
+            size = os.fstat(result_fd).st_size
+    except FileNotFoundError:
+        return None
+    status = _cancel_record(job_fd, CANCEL_TERMINAL, 4096)
+    if status is not None and status.get("job_id") == job_id and status.get("status") in (
+            "cancelled", "succeeded", "timed_out", "usage_limit", "failed"):
+        return status["status"]
+    if size > MAX_CANCEL_RESULT_BYTES:
+        return "finished"  # a legacy result is present, but its status cannot be read within the bound
+    result = _cancel_record(job_fd, "result.json", MAX_CANCEL_RESULT_BYTES)
+    return _status_of_result(result) if result is not None else None
 
 def _has_cancel_request(job_fd: Optional[int]) -> bool:
     if job_fd is None:
@@ -2779,6 +2799,8 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
         else:
             if not _lock_cancel_control(control_fd, time.monotonic() + DEFAULT_CANCEL_TIMEOUT):
                 raise JobStoreError("could not synchronize terminal cancellation state")
+            _write_json_atomic(Path(CANCEL_TERMINAL),
+                               {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
             _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
     return EXIT_OK
 
@@ -2863,25 +2885,24 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
             raise JobStoreError("job metadata does not match the requested id")
         deadline = time.monotonic() + timeout
         with _cancel_file(fd, LOCK_NAME) as lock_fd:
-            result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
-            if result is not None:
-                return EXIT_OK, dict(summary, status=_status_of_result(result))
+            status = _cancel_result_status(fd, job_id)
+            if status is not None:
+                return EXIT_OK, dict(summary, status=status)
             with _cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT) as control_fd:
                 if not _lock_cancel_control(control_fd, deadline):
                     raise JobStoreError("could not register cancellation while the runner is publishing its result")
                 held = _cancel_lock_held(lock_fd)
-                result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
-                if result is not None:
-                    return EXIT_OK, dict(summary, status=_status_of_result(result))
+                status = _cancel_result_status(fd, job_id)
+                if status is not None:
+                    return EXIT_OK, dict(summary, status=status)
                 if not held:
                     return EXIT_FAILED, dict(summary, status="lost",
                                              message="runner exited without a result. Ask the owner to inspect the job.")
                 _publish_cancel_request(fd)
             while True:
                 held = _cancel_lock_held(lock_fd)
-                result = _cancel_record(fd, "result.json", 32 * 1024 * 1024)
-                if result is not None:
-                    status = _status_of_result(result)
+                status = _cancel_result_status(fd, job_id)
+                if status is not None:
                     if status != "cancelled":
                         return EXIT_FAILED, dict(summary, status=status,
                                                 message="job finished without confirming cancellation")

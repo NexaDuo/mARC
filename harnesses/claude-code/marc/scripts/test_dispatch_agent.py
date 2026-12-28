@@ -1298,6 +1298,22 @@ for key in""", 1))
             check(caller.returncode == 0 and json.loads(out)["status"] == "succeeded"
                   and not (finishing / da.CANCEL_NAME).exists(),
                   "terminal publication wins before marker creation and needs no cancellation")
+            large = job_root / "20261228-010004-aabbccdd"
+            large.mkdir(mode=0o700)
+            da._write_json_atomic(large / "job.json", {"job_id": large.name})
+            (large / da.LOCK_NAME).touch()
+            with (large / "result.json").open("wb") as full:
+                full.write(b'{"success":false,"cancelled":true}')
+                for _ in range(33):
+                    full.write(b" " * (1024 * 1024))
+            old_large = _cli(["cancel", large.name, "--timeout", "0"], repo, env)
+            check(old_large.returncode == 0 and json.loads(old_large.stdout)["status"] == "finished",
+                  "oversized legacy result remains terminal without loading its full output")
+            da._write_json_atomic(large / da.CANCEL_TERMINAL, {"job_id": large.name, "status": "cancelled"})
+            new_large = _cli(["cancel", large.name, "--timeout", "0"], repo, env)
+            check(new_large.returncode == 0 and json.loads(new_large.stdout)["status"] == "cancelled"
+                  and not (large / da.CANCEL_NAME).exists(),
+                  "bounded status metadata handles oversized cancelled result without creating a request")
             outside = tmp / "outside"
             outside.mkdir()
             alias = job_root / "20261228-010001-aabbccdd"

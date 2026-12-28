@@ -47,7 +47,9 @@ terminates its own child group with a bounded grace before escalation. Exit
 `75` reports a request still pending, and `1` reports a lost job or an
 unconfirmed failure. If an older or stalled runner leaves it pending, ask the
 owner to inspect that job. `wait` returns `1` for `cancelled`; the full result
-contains attributable partial work when available. (origin: #496 · 2026-12-28)
+contains attributable partial work when available. A large legacy result can
+report `finished` with its result path when the status cannot be read within
+the cancellation command's bound. (origin: #496 · 2026-12-28)
 
 <!-- rules:origin-required -->
 - **Collect detached dispatches with `wait`, never with a polling loop.** Fan out
