@@ -230,17 +230,17 @@ def user_text(rec: dict) -> str:
 # realistic session; 64 MiB per file is far above a real transcript.
 MAX_SUBAGENT_FILES = 500
 MAX_SUBAGENT_FILE_BYTES = 64 * 1024 * 1024
-MAX_TRANSCRIPT_LINE_BYTES = 64 * 1024 * 1024
+MAX_TRANSCRIPT_LINE_CHARS = 16 * 1024 * 1024
 
 
 def transcript_lines(path: str):
     """Yield complete bounded JSONL records, discarding oversized lines."""
-    with open(path, "rb") as fh:
-        while line := fh.readline(MAX_TRANSCRIPT_LINE_BYTES + 1):
-            if len(line) <= MAX_TRANSCRIPT_LINE_BYTES:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        while line := fh.readline(MAX_TRANSCRIPT_LINE_CHARS + 1):
+            if len(line) <= MAX_TRANSCRIPT_LINE_CHARS:
                 yield line
                 continue
-            while line and not line.endswith(b"\n"):
+            while line and not line.endswith("\n"):
                 line = fh.readline(64 * 1024)
 
 
@@ -357,8 +357,8 @@ def analyze(path: str, include_subagents: bool = False):
         if not line:
             continue
         try:
-            rec = json.loads(line.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            rec = json.loads(line)
+        except json.JSONDecodeError:
             continue
         if not isinstance(rec, dict):
             continue
@@ -514,7 +514,7 @@ def _state_path(session_key: str, kind: str = "") -> str:
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     info = os.lstat(state_dir)
     if not stat.S_ISDIR(info.st_mode) or (
-        uid is not None and (info.st_uid != uid or info.st_mode & 0o077)
+        uid is not None and (info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700)
     ):
         raise OSError("unsafe token guard state directory")
     suffix = f"-{kind}" if kind else ""

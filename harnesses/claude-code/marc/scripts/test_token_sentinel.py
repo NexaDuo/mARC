@@ -568,9 +568,14 @@ def main() -> int:
         with open(transcript, "wb") as fh:
             fh.write(b"x" * 140000 + b"\n")
             fh.write(b'{"type":"user","message":{"content":"after"}}\n')
-        with patch.object(ts, "MAX_TRANSCRIPT_LINE_BYTES", 128):
+        with patch.object(ts, "MAX_TRANSCRIPT_LINE_CHARS", 128):
             check([turn["prompt"] for turn in ts.analyze(transcript)] == ["after"],
                   "oversized record discarded without losing the next record")
+        with open(transcript, "wb") as fh:
+            fh.write(b'{"type":"user","message":{"content":"one"}}\r'
+                     b'{"type":"user","message":{"content":"two"}}\r')
+        check([turn["prompt"] for turn in ts.analyze(transcript)] == ["one", "two"],
+              "bounded reader preserves universal newline handling")
         with patch.object(ts.tempfile, "gettempdir", return_value=td):
             state = ts._state_path("session")
             if hasattr(os, "getuid"):
@@ -585,6 +590,10 @@ def main() -> int:
                       "switch warning survives an unsafe debounce directory")
                 check(not os.listdir(os.path.dirname(state)),
                       "unsafe debounce directory receives no writes")
+                os.chmod(os.path.dirname(state), 0o500)
+                check(ts.should_warn(model=OPUS, count=25, threshold=25,
+                                     turn_index=0, session_key="session"),
+                      "read-only debounce directory preserves warnings")
                 with tempfile.TemporaryDirectory(dir=td) as unsafe_parent:
                     os.chmod(unsafe_parent, 0o777)
                     nested = os.path.join(unsafe_parent, "private")
