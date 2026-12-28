@@ -567,6 +567,16 @@ def main() -> int:
             (other / "session.jsonl").touch()
             check(ts.newest_session_log("/own") is None,
                   "implicit discovery never falls back to another project")
+            if os.name == "posix":
+                own = other.parent / ts.encoded_project_dir("/own")
+                own.symlink_to(other, target_is_directory=True)
+                check(ts.newest_session_log("/own") is None,
+                      "implicit discovery rejects a linked project directory")
+                own.unlink()
+                own.mkdir()
+                (own / "link.jsonl").symlink_to(other / "session.jsonl")
+                check(ts.newest_session_log("/own") is None,
+                      "implicit discovery ignores linked transcript files")
         transcript = os.path.join(td, "bounded.jsonl")
         with open(transcript, "wb") as fh:
             fh.write(b"x" * 140000 + b"\n")

@@ -134,8 +134,9 @@ def newest_session_log(cwd: str) -> str | None:
     projects_root = os.path.join(home, ".claude", "projects")
     candidates: list[str] = []
     encoded = os.path.join(projects_root, encoded_project_dir(cwd))
-    if os.path.isdir(encoded):
-        candidates = glob.glob(os.path.join(encoded, "*.jsonl"))
+    if os.path.isdir(encoded) and not os.path.islink(encoded):
+        candidates = [path for path in glob.glob(os.path.join(encoded, "*.jsonl"))
+                      if os.path.isfile(path) and not os.path.islink(path)]
     if not candidates:
         return None
     return max(candidates, key=os.path.getmtime)
