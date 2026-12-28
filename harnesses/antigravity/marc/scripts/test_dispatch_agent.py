@@ -34,6 +34,8 @@ sys.path.insert(0, HERE)
 from dispatch_agent import (  # noqa: E402
     CANONICAL_ROLES,
     CODEX_READONLY_ROLES,
+    CODEX_NATIVE_WRITER_TEST_GUIDANCE,
+    CODEX_SANDBOX_GUIDANCE,
     DEFAULT_HYBRID_MATRIX,
     HARNESS_BINARIES,
     NON_ENFORCING_HARNESSES,
@@ -147,7 +149,10 @@ def test_command_generation() -> None:
                     "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"',
                     f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. "
                     "Read targeted symbols and short line ranges with available unfiltered tools. "
-                    f"Keep command output short and summarize test failures. {prompt}"]
+                    "Keep command output short and summarize test failures. "
+                    "Run only the tests authorized by the task specification. "
+                    'If a tool returns "Access denied" or "blocked by policy", report the sandbox denial '
+                    f"and stop that action. Do not investigate, probe the environment, or seek a bypass. {prompt}"]
         check(cmd == expected, f"codex writer command for '{r}': {cmd}")
 
     # 5. Unknown harness throws ValueError
@@ -1537,7 +1542,8 @@ def test_model_matrix_385() -> None:
         check(cmd == ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write", "-p", "local",
                       f"Act as the mARC engineer specialist. "
                       "Read targeted symbols and short line ranges with available unfiltered tools. "
-                      f"Keep command output short and summarize test failures. {prompt}"],
+                      "Keep command output short and summarize test failures. "
+                      f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}"],
               f"a codex profile replaces both persona pins (profile wins): {cmd}")
         cmd = build_harness_command("codex", "sre", prompt, cwd=d)
         check("-m" in cmd and "-p" not in cmd, f"a role without a profile keeps the persona pins: {cmd[:9]}")
@@ -1777,7 +1783,8 @@ def _test_codex_writer_401() -> None:
                   f"user-level dirs (realpath, de-duplicated) and network reach codex exec: {cmd[:14]}")
             check(cmd[-1] == f"Act as the mARC engineer specialist. "
                       "Read targeted symbols and short line ranges with available unfiltered tools. "
-                      f"Keep command output short and summarize test failures. {prompt}", "prompt stays the last argv element")
+                      "Keep command output short and summarize test failures. "
+                      f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}", "prompt stays the last argv element")
             rcmd = build_harness_command("codex", "rev", prompt, codex_opt_in=True, cwd=str(repo))
             check("--add-dir" not in rcmd and not any("network_access" in c for c in rcmd),
                   "codex read-only reviewer argv never gets the writer widening")
