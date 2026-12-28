@@ -577,6 +577,27 @@ def main() -> int:
                 (own / "link.jsonl").symlink_to(other / "session.jsonl")
                 check(ts.newest_session_log("/own") is None,
                       "implicit discovery ignores linked transcript files")
+                race = own / "race.jsonl"
+                race.write_text("{}\n")
+                real_open = os.open
+
+                def swap_entry(name, flags, *args, **kwargs):
+                    if name == race.name:
+                        race.unlink()
+                        race.symlink_to(other / "session.jsonl")
+                    return real_open(name, flags, *args, **kwargs)
+
+                with patch.object(ts.os, "open", side_effect=swap_entry):
+                    check(ts.newest_session_log("/own") is None,
+                          "implicit discovery rejects a transcript swapped after enumeration")
+                race.unlink()
+                race.write_text('{"type":"user","message":{"content":"own"}}\n')
+                label, stream = ts.newest_session_log("/own")
+                with stream:
+                    race.unlink()
+                    race.symlink_to(other / "session.jsonl")
+                    check(ts.analyze(label, stream=stream)[0]["prompt"] == "own",
+                          "implicit analysis uses the pinned open transcript")
         transcript = os.path.join(td, "bounded.jsonl")
         with open(transcript, "wb") as fh:
             fh.write(b"x" * 140000 + b"\n")
