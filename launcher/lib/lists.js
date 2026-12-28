@@ -6,20 +6,19 @@ const stripAnsi = s => s.replace(/\x1b\[[0-9;]*m/g, '');
 export function parsePlugins(harness, output) {
   const text = stripAnsi(output);
   if (harness === 'copilot' && !text.trim().startsWith('[') && !text.trim().startsWith('{')) {
-    if (/No plugins installed/i.test(text)) return [];
-    // Copilot prints human-readable blocks, one header per plugin.
-    const blocks = text.split(/(?=^.*\b[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+\b)/m);
-    const result = [];
-    for (const block of blocks) {
-      if (!/\bmarc@nexaduo\b/.test(block)) continue;
-      const version = block.match(VERSION)?.[1];
-      if (!version) throw new Error('Cannot read Copilot plugin version');
-      result.push({ version, scope: '', enabled: !/disabled|enabled:\s*false/i.test(block), source: block.match(/Source:\s*(.+)/i)?.[1] });
+    const header = /^[ \t]*(?:[•*-][ \t]+)?([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+)[ \t]+(?:\(v?\d+\.\d+\.\d+(?:\.\d+)?\)(?:[ \t]+\((?:enabled|disabled)\))?|\((?:enabled|disabled)\))[ \t]*$/gm;
+    const entries = [...text.matchAll(header)];
+    if (!entries.length && !/^[ \t]*(?:No plugins installed[.!]?|plugins?:[ \t]*0)[ \t]*$/im.test(text)) {
+      throw new Error('Unrecognized Copilot plugin list');
     }
-    // Other plugins listed (name@market headers) but not mARC: nothing installed.
-    if (!result.length && blocks.some(b => /^.*\b[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+\b/.test(b))) return [];
-    if (!result.length && !/plugins?\s*:\s*0/i.test(text)) throw new Error('Unrecognized Copilot plugin list');
-    return result;
+    return entries.flatMap((entry, index) => {
+      if (entry[1] !== 'marc@nexaduo') return [];
+      const block = text.slice(entry.index, entries[index + 1]?.index ?? text.length);
+      const version = entry[0].match(VERSION)?.[1] ?? block.match(/^[ \t]*Version:[ \t]*([^\r\n]+)/im)?.[1]?.match(VERSION)?.[1];
+      if (!version) throw new Error('Cannot read Copilot plugin version');
+      const enabled = !/\(disabled\)/i.test(entry[0]) && !/^[ \t]*Enabled:[ \t]*false\b/im.test(block);
+      return [{ version, scope: '', enabled, source: block.match(/^[ \t]*Source:[ \t]*(.+)/im)?.[1] }];
+    });
   }
   let data;
   try { data = JSON.parse(text); } catch { throw new Error(`Invalid ${harness} plugin list JSON`); }
@@ -32,6 +31,7 @@ export function parsePlugins(harness, output) {
   }).filter(p => p.installed !== false).map(p => ({
     version: p.version, scope: p.scope || '', projectPath: p.projectPath,
     enabled: p.enabled, source: p.source, installedFrom: p.installedFrom,
+    ...(harness === 'agy' && typeof p.path === 'string' && { installPath: p.path }),
     ...(p.marketplaceSource !== undefined && { marketplaceSource: p.marketplaceSource }),
   }));
 }

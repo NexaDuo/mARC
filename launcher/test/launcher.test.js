@@ -142,8 +142,9 @@ for (const h of HARNESSES) for (const command of ['install', 'update', 'doctor',
     if (command !== 'doctor') await assert.rejects(invoke([command, '--harness', h], calls), /--yes/);
     assert.equal(await invoke([command, '--harness', h, '--yes', '--dry-run'], calls), 0);
     assert.equal(await invoke([command, '--harness', h, '--dry-run'], calls), 0);
-    assert.deepEqual(calls.map(c => c[1]), h !== 'agy' && ['install', 'update'].includes(command) ?
-      Array(2).fill([['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']]).flat() : []);
+    const reads = [['plugin', 'list', '--json']];
+    if (h !== 'agy') reads.push(['plugin', 'marketplace', 'list', '--json']);
+    assert.deepEqual(calls.map(c => c[1]), ['install', 'update'].includes(command) ? [...reads, ...reads] : []);
   });
 }
 for (const flag of ['--harness', '--scope', '--version']) for (const bad of ['&', '|', '%', '^', '"', '!', '\n', ' ', '-evil']) {
@@ -659,10 +660,11 @@ test('Claude install ignores rows from other scopes and other projects', async (
   const rows = JSON.stringify([{ id: 'marc@nexaduo', version: '26.11.14', scope: 'local', projectPath: other },
     { id: 'marc@nexaduo', version: '26.11.14', scope: 'project', projectPath: other }, { id: 'marc@nexaduo', version: '26.11.14', scope: 'user' }]);
   for (const scope of ['local', 'project']) {
-    const calls = [];
+    const calls = [], logs = [];
     // Install runs (other-repo rows do not count); the post-install re-list still has no row for cwd, so not OK.
-    assert.equal(await invoke(['install', '--harness', 'claude', '--scope', scope, '--yes'], calls, { cwd, run: runner(calls, { claude: rows }) }), 1);
+    assert.equal(await invoke(['install', '--harness', 'claude', '--scope', scope, '--yes'], calls, { cwd, run: runner(calls, { claude: rows }), log: l => logs.push(l) }), 1);
     assert.deepEqual(mutating(calls).map(c => c[1]), [['plugin', 'install', 'marc@nexaduo', '--scope', scope]]);
+    assert.ok(logs.includes(`claude: marc is not listed after install for ${scope} scope at ${cwd}`));
   }
   const mine = JSON.stringify([{ id: 'marc@nexaduo', version: '26.11.14', scope: 'local', projectPath: cwd }]);
   const calls = [], logs = [];
@@ -703,11 +705,70 @@ test('disabled installed row logs a hint; version is sanitized', async () => {
   assert.equal(safeVersion('v26.11.25.2'), '26.11.25.2');
   assert.equal(safeVersion('1\n2'), 'unknown');
 });
+test('current disabled Claude rows get a scoped enable hint without executing it', async () => {
+  const cwd = path.resolve('/work/current');
+  for (const scope of ['user', 'local', 'project']) {
+    const calls = [], logs = [];
+    const rows = JSON.stringify([{ id: 'marc@nexaduo', version: '26.11.25.2', scope,
+      projectPath: scope === 'user' ? undefined : cwd, enabled: false }]);
+    const code = await invoke(['install', '--harness', 'claude', '--scope', scope, '--yes'], calls,
+      { cwd, run: runner(calls, { claude: rows }), log: l => logs.push(l) });
+    assert.equal(code, 0);
+    assert.ok(logs.includes(`claude plugin enable marc@nexaduo --scope ${scope}`));
+    if (scope !== 'user') assert.ok(logs.includes(`claude: run this from ${cwd}`));
+    assert.equal(mutating(calls).length, 0);
+  }
+});
+
+test('Codex and Copilot disabled states report the hint without an unconfirmed command', async () => {
+  for (const h of ['codex', 'copilot']) {
+    const calls = [], logs = [];
+    const rows = fixtures[h].replace('"enabled":true', '"enabled":false');
+    assert.equal(await invoke(['install', '--harness', h, '--yes'], calls,
+      { run: runner(calls, { [h]: rows }), log: l => logs.push(l) }), 0);
+    assert.ok(logs.includes(`${h}: marc is installed but disabled`));
+    assert.ok(!logs.some(l => l.startsWith(`${h} plugin enable`)));
+    assert.equal(mutating(calls).length, 0);
+  }
+});
+
+test('Antigravity disabled install prints a manual enable hint only for its confirmed global path', async t => {
+  const tmpRoot = await temp(t);
+  const home = path.join(tmpRoot, 'home');
+  const installPath = path.join(home, '.gemini', 'config', 'plugins', 'marc');
+  for (const location of [installPath, path.join(tmpRoot, '.agents', 'plugins', 'marc'), undefined]) {
+    const calls = [], logs = [];
+    const simulate = agyRunner(calls, { enabled: false });
+    const run = async (h, argv, options) => {
+      const output = await simulate(h, argv, options);
+      if (h === 'agy' && argv[1] === 'list') return JSON.stringify([{ name: 'marc', enabled: false,
+        version: '26.11.25.2', path: location }]);
+      return output;
+    };
+    const code = await main(['install', '--harness', 'agy', '--yes'], { release, run, home,
+      tmpRoot, env: {}, isTTY: false, stdoutIsTTY: false, log: l => logs.push(l) });
+    assert.equal(code, 0);
+    assert.equal(logs.includes('agy plugin enable marc'), location === installPath);
+    assert.ok(!calls.some(([h, a]) => h === 'agy' && a[1] === 'enable'));
+  }
+});
+
 test('describeSource strips bidi/zero-width/line separators and shows flat path/url shapes', () => {
   assert.equal(describeSource({ marketplaceSource: { sourceType: 'x\u200b', source: 'a\u202eb\u2028c\u2029d' } }), 'sourceType: x, source: abcd');
   assert.equal(describeSource({ name: 'nexaduo', source: 'directory', path: '/dev/clone' }), 'sourceType: directory, source: /dev/clone');
   assert.equal(describeSource({ name: 'nexaduo', source: 'git', url: 'https://example.test/x.git' }), 'sourceType: git, source: https://example.test/x.git');
 });
+test('Copilot email diagnostics fail dry-run instead of looking like empty installs', async () => {
+  for (const raw of ['ops@example.test', 'Contact ops@example.test (v1.2.3)', 'Source: marc@nexaduo (v26.11.25.2)']) {
+    const calls = [], logs = [];
+    const code = await invoke(['install', '--dry-run', '--harness', 'copilot'], calls,
+      { run: runner(calls, { copilot: raw }), log: l => logs.push(l) });
+    assert.equal(code, 1);
+    assert.ok(logs.some(l => l.includes('Unrecognized Copilot plugin list')));
+    assert.equal(mutating(calls).length, 0);
+  }
+});
+
 test('Copilot list with other plugins but not marc parses empty; fresh install runs', async () => {
   const text = 'Installed plugins:\n  other@market (v1.2.3)\n    Source: GitHub: a/b\n';
   assert.deepEqual(parsePlugins('copilot', text), []);
@@ -833,7 +894,13 @@ test('hostile native strings cannot inject SGR or controls', async () => {
 
 test('plain install --dry-run output is pinned byte for byte, with no escapes', async () => {
   const rel = { tag: CUR_TAG, sha: 'a'.repeat(40), npm: CUR_NPM };
-  const expected = [`mARC ${CUR_TAG} (${CUR_NPM}); install`,"claude plugin list --json","claude plugin marketplace list --json","claude plugin marketplace add NexaDuo/mARC","claude plugin install marc@nexaduo --scope user","claude plugin list --json","codex plugin list --json","codex plugin marketplace list --json","codex plugin marketplace add NexaDuo/mARC","codex plugin add marc@nexaduo","codex plugin list --json"];
+  const expected = [`mARC ${CUR_TAG} (${CUR_NPM}); install`,
+    'claude: installed state at user scope: absent. nexaduo registration: absent',
+    'claude plugin list --json', 'claude plugin marketplace list --json', 'claude plugin marketplace add NexaDuo/mARC',
+    'claude plugin install marc@nexaduo --scope user', 'claude plugin list --json',
+    'codex: installed state: absent. nexaduo registration: absent',
+    'codex plugin list --json', 'codex plugin marketplace list --json', 'codex plugin marketplace add NexaDuo/mARC',
+    'codex plugin add marc@nexaduo', 'codex plugin list --json'];
   const argv = ['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'];
   for (const [env, stdoutIsTTY] of [[{}, false], [{ TERM: 'dumb' }, true], [{ NO_COLOR: '1' }, true], [{ FORCE_COLOR: '0' }, true], [{ FORCE_COLOR: '3', NO_COLOR: '1' }, true]]) {
     const logs = [];
@@ -876,6 +943,18 @@ test('doctor rows paint every column: hostile scope and version cannot reach the
   assert.ok(!hasControl(all.replace(SGR, '').split(nl).join('')), all);
   assert.ok(!all.includes(`${ESC}[2J`) && !all.includes(`${ESC}]`), all);
   assert.ok(all.includes('pro[2Jject]0;pwned'), 'sanitized text is kept visible');
+});
+
+test('makeOut row strips controls from non-scope cells in plain and colored modes', () => {
+  const hostile = `ver${ESC}[2Jsion${String.fromCharCode(7)}`;
+  for (const env of [{ NO_COLOR: '1' }, { FORCE_COLOR: '1' }]) {
+    const logs = [];
+    const out = makeOut(l => logs.push(l), createStyle({ env, isTTY: false }));
+    out.row('claude', ['claude', hostile, 'user', 'enabled'], false);
+    const text = logs.join('').replace(SGR, '').replaceAll('\t', '');
+    assert.ok(!hasControl(text), text);
+    assert.ok(text.includes('ver[2Jsion'));
+  }
 });
 
 test('strip regex covers ALM, Mongolian vowel separator and word-joiner range', () => {
@@ -1180,7 +1259,8 @@ for (const [name, h, market, extra, line] of planCases) {
 test('--force --dry-run plan (e) stale match: update lines only, nothing but list commands run', async () => {
   const r = await force(['install', '--force', '--dry-run', '--harness', 'claude'], { claude: { markets: [GOOD.claude], plugins: OLD } });
   assert.equal(r.code, 0); assert.ok(LIST_ONLY(r));
-  assert.deepEqual(r.logs.slice(1), ['claude: --force: registration matches; updating the stale install',
+  assert.deepEqual(r.logs.slice(1), ['claude: installed state at user scope: 26.11.14 (enabled). nexaduo registration: match',
+    'claude: --force: registration matches; updating the stale install',
     'claude plugin marketplace update nexaduo', 'claude plugin update marc@nexaduo --scope user', 'claude plugin list --json']);
 });
 
@@ -1816,6 +1896,18 @@ test('REV-3: without --force a failed pre-read warns in the plan and --dry-run e
   }
   const ok = await force(['install', '--dry-run', '--harness', 'claude'], { claude: { markets: [GOOD.claude], plugins: OLD } });
   assert.equal(ok.code, 0);
+});
+
+test('Antigravity dry-run reads installed state and fails if the list is invalid', async () => {
+  for (const raw of ['broken JSON', JSON.stringify([{ name: 'marc', version: '26.11.25.2', enabled: false }])]) {
+    const calls = [], logs = [];
+    const code = await invoke(['install', '--dry-run', '--harness', 'agy'], calls,
+      { run: runner(calls, { agy: raw }), log: l => logs.push(l) });
+    assert.equal(code, raw === 'broken JSON' ? 1 : 0);
+    assert.equal(calls.length, 1);
+    assert.equal(mutating(calls).length, 0);
+    assert.ok(logs.some(l => l.includes(raw === 'broken JSON' ? 'cannot read installed state' : '26.11.25.2 (disabled)')));
+  }
 });
 
 // Catalog behind: the version is current but the catalog pointer tracks main.
