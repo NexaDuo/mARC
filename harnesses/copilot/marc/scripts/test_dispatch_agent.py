@@ -2937,6 +2937,7 @@ def test_dispatch_run_audit():
 
     events = [
         {"type": "turn.started"},
+        {"type": "item.started", "item": {"id": "x", "type": "command_execution"}},
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
                                             "command": "/bin/bash -lc 'python -m pytest'", "status": "completed", "exit_code": 1}},
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
@@ -2966,6 +2967,10 @@ def test_dispatch_run_audit():
                                       "stdout": json.dumps(events[-1])})
     check("tool_calls" not in tail_only and "test_invocations" not in tail_only,
           "a completion without an observed turn start does not establish counters")
+    missing_completion = "\n".join(json.dumps(event) for event in (events[0], events[1], events[-1]))
+    pending = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": missing_completion})
+    check("tool_calls" not in pending and "test_invocations" not in pending,
+          "a completed turn with an unfinished tool leaves both counters unavailable")
     for invalid_item in (None, {}, {"type": "command_execution"},
                          {"type": "command_execution", "id": "v", "status": "completed"}):
         invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})

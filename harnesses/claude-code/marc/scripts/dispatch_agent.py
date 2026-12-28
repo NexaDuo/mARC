@@ -2127,6 +2127,7 @@ def _run_audit_metrics(result: dict) -> dict:
         return metrics
     tools = set()
     tests = set()
+    pending = set()
     started = completed = False
     intact = True
     for line in (result.get("stdout") or "").splitlines():
@@ -2147,7 +2148,8 @@ def _run_audit_metrics(result: dict) -> dict:
         elif event["type"] == "turn.completed":
             completed = started
             started = False
-        if event["type"] != "item.completed":
+        event_type = event["type"]
+        if event_type not in ("item.started", "item.updated", "item.completed"):
             continue
         item = event.get("item")
         if not isinstance(item, dict) or not isinstance(item.get("type"), str):
@@ -2160,6 +2162,10 @@ def _run_audit_metrics(result: dict) -> dict:
         if not isinstance(ident, str) or not ident:
             intact = False
             continue
+        if event_type != "item.completed":
+            pending.add((kind, ident))
+            continue
+        pending.discard((kind, ident))
         if kind == "command_execution":
             command, status, code = item.get("command"), item.get("status"), item.get("exit_code")
             if status not in ("completed", "failed") or (
@@ -2169,7 +2175,7 @@ def _run_audit_metrics(result: dict) -> dict:
             if status == "completed" and code not in (126, 127) and _is_test_invocation(command):
                 tests.add(ident)
         tools.add(ident)
-    if intact and completed and result.get("success") is True:
+    if intact and completed and not pending and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
         metrics["test_invocations"] = len(tests)
     return metrics
