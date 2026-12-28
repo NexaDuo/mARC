@@ -122,6 +122,7 @@ def _usage(line):
 
 def _scan(fd, size, state):
     """Advance by one bounded prefix of the unread append-only JSONL."""
+    os.lseek(fd, state["offset"], os.SEEK_SET)
     raw = os.read(fd, min(SCAN_BYTES, size - state["offset"]))
     complete, sep, _tail = raw.rpartition(b"\n")
     if sep:
@@ -155,7 +156,6 @@ def _update_state(directory_fd, name, fd, info, threshold):
     if (state.get("file") != fresh["file"] or type(offset) is not int
             or not 0 <= offset <= info.st_size or type(state.get("peak")) is not int):
         state = fresh
-    os.lseek(fd, state["offset"], os.SEEK_SET)
     deadline = time.monotonic() + SCAN_SECONDS
     while state["offset"] < info.st_size and state["peak"] < threshold:
         previous = state["offset"]

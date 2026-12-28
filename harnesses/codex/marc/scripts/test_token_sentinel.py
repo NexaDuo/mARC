@@ -308,6 +308,13 @@ def test_codex_session_guard():
             handle.write(b"\n" + suffix.encode() + b"\n")
         check("101,301" in run(session_id=backlog_session, transcript_path=str(backlog)),
               "Codex guard reaches a crossing beyond the first scan window on the same hook")
+        split_session = "12345678-abcd-1234-abcd-123456789ac2"
+        split_path = sessions / path.name.replace(session, split_session)
+        with split_path.open("wb") as handle:
+            handle.seek(guard.SCAN_BYTES - len(suffix) // 2)
+            handle.write(b"\n" + suffix.encode() + b"\n")
+        check("101,301" in run(session_id=split_session, transcript_path=str(split_path)),
+              "Codex guard rereads a complete usage record split across file chunks")
         busy_session = "12345678-abcd-1234-abcd-123456789abf"
         busy_path = sessions / long_path.name.replace("12345678-abcd-1234-abcd-123456789abe", busy_session)
         lock = state_file.parent / f"{busy_session}.lock"
