@@ -1428,15 +1428,15 @@ test('#470: --force refuses marketplace removal with an unavailable scoped entry
   }
 });
 
-test('#470: without a marketplace, a missing-only project is reported without an update recommendation', async t => {
+test('#470: without a marketplace, a missing-only project is reported and --all-scopes retains exit 1', async t => {
   const dir = await temp(t), gone = path.join(dir, 'gone');
   const plugins = [claudeRow('user'), claudeRow('project', gone, '26.11.14')];
   const r = await force(['install', '--all-scopes', '--yes', '--harness', 'claude'], { claude: { markets: [], plugins } },
     {}, { cwd: dir, home: dir, platform: process.platform });
-  assert.equal(r.code, 0, r.logs.join('\n'));
+  assert.equal(r.code, 1, r.logs.join('\n'));
   assert.ok(LIST_ONLY(r));
   assert.ok(r.logs.some(l => l.includes('skipped project scope at ~/gone')));
-  assert.ok(!r.logs.some(l => l.includes('--all-scopes updated nothing')));
+  assert.ok(r.logs.some(l => l.includes('--all-scopes updated nothing')));
 });
 
 test('#470: --force rechecks the directory before marketplace removal', async t => {

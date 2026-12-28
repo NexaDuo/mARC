@@ -510,7 +510,7 @@ async function readState(h, { opts, run, cwd, home, platform, release, env }) {
   const others = h === 'claude' ? rows.filter(r => !mine.includes(r) && SCOPES.includes(r.scope || 'user') && STALE_ROW(r, release)) : [];
   const otherKeys = new Set(others.map(scopedKey));
   if (!markets.length) return { action: 'none', rows, mine, registered: false, ...snap,
-    scopedBlocked: scoped.some(r => r.exists && otherKeys.has(r.key)) };
+    scopedBlocked: others.some(r => ['project', 'local'].includes(r.scope)) };
   if (markets.length > 1) {
     return { action: 'refuse', rows, mine, ...snap, quiet: unavailable.length > 0, message: `${opts.force ? '--force refused: ' : ''}${markets.length} nexaduo registrations are listed; remove the extra nexaduo registrations manually` };
   }
