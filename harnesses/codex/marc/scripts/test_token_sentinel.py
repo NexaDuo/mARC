@@ -558,6 +558,32 @@ def main() -> int:
                 check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
                       "FIFO swap between lstat and open rejected without blocking")
 
+    # #76: discover only this project, and recover after oversized JSONL.
+    with tempfile.TemporaryDirectory() as td:
+        with patch.object(ts.os.path, "expanduser", return_value=td):
+            import pathlib
+            other = pathlib.Path(td, ".claude", "projects", "other")
+            other.mkdir(parents=True)
+            (other / "session.jsonl").touch()
+            check(ts.newest_session_log("/own") is None,
+                  "implicit discovery never falls back to another project")
+        transcript = os.path.join(td, "bounded.jsonl")
+        with open(transcript, "wb") as fh:
+            fh.write(b"x" * 140000 + b"\n")
+            fh.write(b'{"type":"user","message":{"content":"after"}}\n')
+        with patch.object(ts, "MAX_TRANSCRIPT_LINE_BYTES", 128):
+            check([turn["prompt"] for turn in ts.analyze(transcript)] == ["after"],
+                  "oversized record discarded without losing the next record")
+        with patch.object(ts.tempfile, "gettempdir", return_value=td):
+            state = ts._state_path("session")
+            if hasattr(os, "getuid"):
+                check(os.stat(os.path.dirname(state)).st_mode & 0o777 == 0o700,
+                      "debounce directory is private per uid")
+                os.chmod(os.path.dirname(state), 0o755)
+                check(not ts.should_warn(model=OPUS, count=25, threshold=25,
+                                         turn_index=0, session_key="session"),
+                      "unsafe debounce directory refused")
+
     # --- #386 REV-2: an unsupported harness is a silent no-op hook / CLI exit 2
     for label, argv, want_rc in (
             ("hook", ["--hook", "--harness", "codex"], 0),

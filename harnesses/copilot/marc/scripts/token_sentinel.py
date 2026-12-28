@@ -41,8 +41,7 @@ Usage (CLI):
     python3 token_sentinel.py [SESSION.jsonl]
       SESSION.jsonl   explicit path to a session log; if omitted, the newest
                       `.jsonl` for the current working directory's project under
-                      ~/.claude/projects/<encoded>/ is used (falling back to the
-                      newest log across all projects).
+                      ~/.claude/projects/<encoded>/ is used.
 
     Thresholds (override with flags; the CLI reads only these flags, not the
     env var below — that applies to the `--hook` path):
@@ -137,9 +136,6 @@ def newest_session_log(cwd: str) -> str | None:
     encoded = os.path.join(projects_root, encoded_project_dir(cwd))
     if os.path.isdir(encoded):
         candidates = glob.glob(os.path.join(encoded, "*.jsonl"))
-    if not candidates:
-        # Fall back to the newest log across every project.
-        candidates = glob.glob(os.path.join(projects_root, "*", "*.jsonl"))
     if not candidates:
         return None
     return max(candidates, key=os.path.getmtime)
@@ -254,6 +250,19 @@ def user_text(rec: dict) -> str:
 # realistic session; 64 MiB per file is far above a real transcript.
 MAX_SUBAGENT_FILES = 500
 MAX_SUBAGENT_FILE_BYTES = 64 * 1024 * 1024
+MAX_TRANSCRIPT_LINE_BYTES = 64 * 1024 * 1024
+
+
+def transcript_lines(path: str):
+    """Yield complete bounded JSONL records, discarding oversized lines."""
+    with open(path, "rb") as fh:
+        while line := fh.readline(MAX_TRANSCRIPT_LINE_BYTES + 1):
+            if len(line) <= MAX_TRANSCRIPT_LINE_BYTES:
+                yield line
+                continue
+            while line and not line.endswith(b"\n"):
+                line = fh.readline(64 * 1024)
+
 
 
 def analyze(path: str, include_subagents: bool = False):
@@ -363,55 +372,54 @@ def analyze(path: str, include_subagents: bool = False):
             for field in ttl_fields:
                 combined_ttl[field] = max(combined_ttl.get(field, 0), _safe_int(ttl.get(field)))
 
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+    for line in transcript_lines(path):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("type") in ("user", "assistant") and not isinstance(rec.get("message"), dict):
+            continue
+        if is_real_user_turn(rec):
+            current = new_turn(user_text(rec)[:60] or "(non-text prompt)")
+            uts = rec.get("timestamp")
+            if isinstance(uts, str):
+                current["start_ts"] = uts
+            continue
+        if rec.get("type") == "assistant":
+            if current is None:
+                current = new_turn("(pre-first-user)")
+            msg = rec.get("message") or {}
+            model = msg.get("model")
+            if model:
+                current["model"] = model
+            n_calls = count_tool_calls(msg.get("content"))
+            current["calls"] += n_calls
+            if n_calls:
+                current["requests"] += 1
+            usage = msg.get("usage")
+            # Cost accumulators include both main-thread and sidechain spend.
+            collect_usage(current, msg, rec.get("isSidechain") is True)
+            ts = rec.get("timestamp")
+            if isinstance(ts, str) and ts:
+                current["last_ts"] = ts
+            # Main-thread-only tracking (origin: #73): ignore subagent/
+            # sidechain messages entirely for main_model, cw, and cr — a
+            # specialist subagent runs on a different model in a SEPARATE
+            # context and cache, so it must never look like a mid-session
+            # switch of the operator's own thread.
+            if rec.get("isSidechain") is True:
                 continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            if rec.get("type") in ("user", "assistant") and not isinstance(rec.get("message"), dict):
-                continue
-            if is_real_user_turn(rec):
-                current = new_turn(user_text(rec)[:60] or "(non-text prompt)")
-                uts = rec.get("timestamp")
-                if isinstance(uts, str):
-                    current["start_ts"] = uts
-                continue
-            if rec.get("type") == "assistant":
-                if current is None:
-                    current = new_turn("(pre-first-user)")
-                msg = rec.get("message") or {}
-                model = msg.get("model")
-                if model:
-                    current["model"] = model
-                n_calls = count_tool_calls(msg.get("content"))
-                current["calls"] += n_calls
-                if n_calls:
-                    current["requests"] += 1
-                usage = msg.get("usage")
-                # Cost accumulators include both main-thread and sidechain spend.
-                collect_usage(current, msg, rec.get("isSidechain") is True)
-                ts = rec.get("timestamp")
-                if isinstance(ts, str) and ts:
-                    current["last_ts"] = ts
-                # Main-thread-only tracking (origin: #73): ignore subagent/
-                # sidechain messages entirely for main_model, cw, and cr — a
-                # specialist subagent runs on a different model in a SEPARATE
-                # context and cache, so it must never look like a mid-session
-                # switch of the operator's own thread.
-                if rec.get("isSidechain") is True:
-                    continue
-                if model:
-                    current["main_model"] = model
-                if not current["_main_seen"] and isinstance(usage, dict):
-                    current["_main_seen"] = True
-                    current["cw"] = _safe_int(usage.get("cache_creation_input_tokens"))
-                    current["cr"] = _safe_int(usage.get("cache_read_input_tokens"))
+            if model:
+                current["main_model"] = model
+            if not current["_main_seen"] and isinstance(usage, dict):
+                current["_main_seen"] = True
+                current["cw"] = _safe_int(usage.get("cache_creation_input_tokens"))
+                current["cr"] = _safe_int(usage.get("cache_read_input_tokens"))
     if include_subagents and turns:
         # Current Claude Code layout: subagent transcripts are siblings of the
         # main file at <dir>/<session-id>/subagents/agent-*.jsonl, NOT in-file
@@ -509,8 +517,15 @@ def _state_path(session_key: str, kind: str = "") -> str:
     debounce state. `kind=""` preserves #71's original filename exactly.
     """
     digest = hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:16]
-    state_dir = os.path.join(tempfile.gettempdir(), "marc-token-guard")
-    os.makedirs(state_dir, exist_ok=True)
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    dirname = f"marc-token-guard-{uid}" if uid is not None else "marc-token-guard-private"
+    state_dir = os.path.join(tempfile.gettempdir(), dirname)
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    info = os.lstat(state_dir)
+    if not stat.S_ISDIR(info.st_mode) or (
+        uid is not None and (info.st_uid != uid or info.st_mode & 0o077)
+    ):
+        raise OSError("unsafe token guard state directory")
     suffix = f"-{kind}" if kind else ""
     return os.path.join(state_dir, f"{digest}{suffix}.json")
 
@@ -545,7 +560,10 @@ def should_warn(*, model: str, count: int, threshold: int, turn_index: int,
     band = count // threshold  # 0 below N, 1 in [N,2N), 2 in [2N,3N), ...
     if band < 1:
         return False
-    state_path = _state_path(session_key)
+    try:
+        state_path = _state_path(session_key)
+    except OSError:
+        return False
     state = _load_state(state_path)
     same_turn = state.get("turn") == turn_index
     warned_band = state.get("band", 0) if same_turn else 0
@@ -633,7 +651,10 @@ def should_warn_switch(*, session_key: str, turn_index: int,
     A->B at a new turn) re-arms and warns again, but repeated tool calls within
     the same switch turn stay silent.
     """
-    path = _state_path(session_key, kind="switch")
+    try:
+        path = _state_path(session_key, kind="switch")
+    except OSError:
+        return False
     state = _load_state(path)
     if (state.get("turn") == turn_index
             and state.get("from") == from_model
