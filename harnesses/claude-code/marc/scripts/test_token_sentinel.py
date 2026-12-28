@@ -576,6 +576,11 @@ def main() -> int:
                      b'{"type":"user","message":{"content":"two"}}\r')
         check([turn["prompt"] for turn in ts.analyze(transcript)] == ["one", "two"],
               "bounded reader preserves universal newline handling")
+        with open(transcript, "wb") as fh:
+            fh.write(b"1234\r\n12345\n1234")
+        with patch.object(ts, "MAX_TRANSCRIPT_LINE_CHARS", 4):
+            check(list(ts.transcript_lines(transcript)) == ["1234\n", "1234"],
+                  "record cap is independent of line termination")
         with patch.object(ts.tempfile, "gettempdir", return_value=td):
             state = ts._state_path("session")
             if hasattr(os, "getuid"):

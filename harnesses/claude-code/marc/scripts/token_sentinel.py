@@ -236,8 +236,8 @@ MAX_TRANSCRIPT_LINE_CHARS = 16 * 1024 * 1024
 def transcript_lines(path: str):
     """Yield complete bounded JSONL records, discarding oversized lines."""
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        while line := fh.readline(MAX_TRANSCRIPT_LINE_CHARS + 1):
-            if len(line) <= MAX_TRANSCRIPT_LINE_CHARS:
+        while line := fh.readline(MAX_TRANSCRIPT_LINE_CHARS + 2):
+            if len(line.removesuffix("\n")) <= MAX_TRANSCRIPT_LINE_CHARS:
                 yield line
                 continue
             while line and not line.endswith("\n"):
