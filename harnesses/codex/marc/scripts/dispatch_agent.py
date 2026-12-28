@@ -2083,13 +2083,28 @@ def codex_limit_message(text: str) -> Optional[str]:
     return "Codex usage limit (reset time unavailable)" if saw_limit else None
 
 
-# Report only observable structured counters. A recognized test invocation is
-# a tool event naming a conventional test command, not a test case or a claim
-# from the model's prose.
-_TEST_INVOCATION = re.compile(
-    r"(?:^|[\s;'\"/])(?:pytest|unittest|ctest|"
-    r"(?:go|cargo|dotnet|mvn|make|npm|pnpm|yarn)\s+test|node\s+--test)(?=$|[\s;'\"])", re.ASCII
-)
+def _is_test_invocation(command: str) -> bool:
+    """Recognize a direct runner or the literal command in a shell -c wrapper."""
+    try:
+        argv = shlex.split(command)
+        if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+            command = argv[2]
+            argv = shlex.split(command)
+    except ValueError:
+        return False
+    # Compound and dynamically constructed shell commands are unclassified.
+    if not argv or any(char in command for char in ";&|<>$`\n"):
+        return False
+    program, args = os.path.basename(argv[0]), argv[1:]
+    if program in ("pytest", "ctest"):
+        return True
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", program):
+        return args[:2] in (["-m", "pytest"], ["-m", "unittest"])
+    if program == "node":
+        return args[:1] == ["--test"]
+    return program in ("go", "cargo", "dotnet", "mvn", "make", "npm", "pnpm", "yarn") and args[:1] == ["test"]
+
+
 _AUDIT_COUNTS = frozenset({"input_tokens", "cached_input_tokens", "output_tokens",
                            "tool_calls", "test_invocations"})
 
@@ -2120,7 +2135,10 @@ def _run_audit_metrics(result: dict) -> dict:
             continue
         if not isinstance(event, dict):
             continue
-        completed |= event.get("type") == "turn.completed"
+        if event.get("type") in ("turn.started", "turn.failed"):
+            completed = False
+        elif event.get("type") == "turn.completed":
+            completed = True
         item = event.get("item")
         if event.get("type") != "item.completed" or not isinstance(item, dict):
             continue
@@ -2130,9 +2148,11 @@ def _run_audit_metrics(result: dict) -> dict:
             continue
         tools.add(ident)
         command = item.get("command")
-        if kind == "command_execution" and isinstance(command, str) and _TEST_INVOCATION.search(command):
+        if (kind == "command_execution" and item.get("status") == "completed"
+                and type(item.get("exit_code")) is int and item["exit_code"] not in (126, 127)
+                and isinstance(command, str) and _is_test_invocation(command)):
             tests.add(ident)
-    if completed or tools:
+    if completed and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
         metrics["test_invocations"] = len(tests)
     return metrics

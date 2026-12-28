@@ -2914,17 +2914,26 @@ def test_dispatch_run_audit():
 
     events = [
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
-                                            "command": "/bin/bash -lc 'python -m pytest'"}},
+                                            "command": "/bin/bash -lc 'python -m pytest'", "status": "completed", "exit_code": 1}},
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
-                                            "command": "pytest"}},
+                                            "command": "pytest", "status": "completed", "exit_code": 1}},
         {"type": "item.completed", "item": {"id": "y", "type": "mcp_tool_call"}},
+        {"type": "item.completed", "item": {"id": "z", "type": "command_execution",
+                                            "command": "echo 'pytest'", "status": "completed", "exit_code": 0}},
+        {"type": "item.completed", "item": {"id": "w", "type": "command_execution",
+                                            "command": "pytest", "status": "failed", "exit_code": 127}},
         {"type": "turn.completed", "usage": {"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 10}},
     ]
     stdout = "\n".join(json.dumps(event) for event in events)
-    metrics = da._run_audit_metrics({"harness": "codex", "stdout": stdout,
+    metrics = da._run_audit_metrics({"harness": "codex", "stdout": stdout, "success": True,
                                      **da._parse_harness_output("codex", stdout)})
-    check(metrics.get("tool_calls") == 2 and metrics.get("test_invocations") == 1
-          and metrics.get("cache_share") == 0.4, "Codex audit deduplicates tool events and records test invocations")
+    check(metrics.get("tool_calls") == 4 and metrics.get("test_invocations") == 1
+          and metrics.get("cache_share") == 0.4,
+          "Codex audit deduplicates tools, excludes quoted runners and failed launches")
+    partial = da._run_audit_metrics({"harness": "codex", "success": False,
+                                     "stdout": stdout.rsplit("\n", 1)[0]})
+    check("tool_calls" not in partial and "test_invocations" not in partial,
+          "truncated Codex stream leaves tool and test totals unavailable")
 
 
 def main() -> int:
