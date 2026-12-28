@@ -2755,9 +2755,9 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
     result["status"] = _status_of_result(result)
     meta = _read_json(job_dir / "job.json") or {}
     started = meta.get("started_at")
+    _write_json_atomic(job_dir / "result.json", result)
     if audit_enabled and type(started) in (int, float) and 0 <= started < _INT_CAP:
         _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
-    _write_json_atomic(job_dir / "result.json", result)
     return EXIT_OK
 
 

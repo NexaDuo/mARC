@@ -2867,6 +2867,7 @@ def test_dispatch_role_usage() -> None:
         check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
 def test_dispatch_run_audit():
+    import time
     import dispatch_agent as da
     import dispatch_role_usage as report
     from unittest.mock import patch
@@ -2949,6 +2950,10 @@ def test_dispatch_run_audit():
                 result_path = results[1]
                 store = result_path.parent.parent
                 ledger = store.parent / "usage"
+                audit_path = ledger / f"job-{result_path.parent.name}.json"
+                deadline = time.monotonic() + 5
+                while not audit_path.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
                 check(not (ledger / f"job-{results[0].parent.name}.json").exists(),
                       "enabling telemetry inside a detached writer does not opt in that run")
                 legacy_id = da._new_job_id()

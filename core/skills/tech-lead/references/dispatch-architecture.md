@@ -32,8 +32,9 @@ The trusted decision marker remains the evidence of posted advice.
 With `[telemetry] enabled = true` in the checkout, writer dispatches record
 a compact per-run audit in the clone's mARC `usage/` directory. Detached
 runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
-The job result and audit files have independent read limits. The audit contains
-the usage metadata and outcome only. Use `dispatch_role_usage.py --runs`
+The runner publishes the terminal job result before writing the best-effort
+audit. Audit files have their own read limit and contain only usage metadata
+and the outcome. Use `dispatch_role_usage.py --runs`
 with the normal report window for both kinds. Token and command counters
 without structured evidence are unavailable. Antigravity JSON exposes token
 counts but no tool or test events. Codex test counts cover observed command
