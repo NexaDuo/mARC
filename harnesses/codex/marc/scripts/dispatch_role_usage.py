@@ -250,7 +250,8 @@ def main(argv=None) -> int:
     except OverflowError:
         parser.error("--days is outside the representable range")
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
-    return 0 if "ok" in (result["store_status"], result.get("run_audit_status")) else 1
+    states = (result["store_status"], result.get("run_audit_status"))
+    return 0 if "ok" in states and "unreadable" not in states else 1
 
 
 if __name__ == "__main__":

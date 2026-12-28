@@ -2934,6 +2934,15 @@ def test_dispatch_run_audit():
                                      "stdout": stdout.rsplit("\n", 1)[0]})
     check("tool_calls" not in partial and "test_invocations" not in partial,
           "truncated Codex stream leaves tool and test totals unavailable")
+    incomplete = da._run_audit_metrics({"harness": "codex", "success": True,
+                                       "stdout": '{"type":"item.completed",\n' + stdout})
+    check("tool_calls" not in incomplete and "test_invocations" not in incomplete,
+          "malformed Codex event leaves totals unavailable even after successful completion")
+    with patch.object(report, "report", return_value={"store_status": "unreadable",
+                                                       "run_audit_status": "ok", "runs": []}):
+        with patch.object(sys, "stdout", new_callable=io.StringIO):
+            check_rc = report.main(["--runs", "--store", "/unused"])
+        check(check_rc == 1, "an available audit store does not mask an unreadable job store")
 
 
 def main() -> int:

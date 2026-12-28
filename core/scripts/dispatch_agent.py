@@ -2128,12 +2128,17 @@ def _run_audit_metrics(result: dict) -> dict:
     tools = set()
     tests = set()
     completed = False
+    intact = True
     for line in (result.get("stdout") or "").splitlines():
+        if not line.strip():
+            continue
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):
+            intact = False
             continue
-        if not isinstance(event, dict):
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            intact = False
             continue
         if event.get("type") in ("turn.started", "turn.failed"):
             completed = False
@@ -2152,7 +2157,7 @@ def _run_audit_metrics(result: dict) -> dict:
                 and type(item.get("exit_code")) is int and item["exit_code"] not in (126, 127)
                 and isinstance(command, str) and _is_test_invocation(command)):
             tests.add(ident)
-    if completed and result.get("success") is True:
+    if intact and completed and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
         metrics["test_invocations"] = len(tests)
     return metrics
