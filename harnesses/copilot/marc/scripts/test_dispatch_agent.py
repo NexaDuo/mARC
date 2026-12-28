@@ -1210,10 +1210,20 @@ def _start_wait_cases(tmp_p: Path, started_pids: List[int], harness_pids: List[i
         check(r.returncode == 0 and len(out) == 1, f"start {prompt!r} exits 0 (got {r.returncode}, {r.stderr!r})")
         return out[0] if out else {"job_id": "missing", "pid": 0, "result_path": "/nonexistent"}
 
+    # start runs retention against its resolved store before writing the new job.
+    retired = jobs / "20261218-120000-00000001"
+    retired.mkdir(parents=True)
+    (retired / "lock").touch()
+    result = retired / "result.json"
+    result.write_text(json.dumps({"job_id": retired.name, "success": True, "exit_code": 0}))
+    old = _time.time() - 8 * 86400
+    os.utime(result, (old, old))
+
     # start returns before the child finishes, with a compact JSON line.
     t0 = _time.monotonic()
     job = start("sleep=8 exit=0")
     elapsed = _time.monotonic() - t0
+    check(not retired.exists(), "start prunes old terminal job before publishing new job")
     check(set(job) == {"job_id", "pid", "role", "harness", "result_path"},
           f"start prints one compact JSON line with the 5 fields (got {job!r})")
     check(elapsed < 6, f"start returns well before the 8s child finishes ({elapsed:.2f}s)")
@@ -2866,6 +2876,69 @@ def test_dispatch_role_usage() -> None:
               "standalone read-only role report runs from normal CLI")
         check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
+def test_job_retention():
+    import time
+    import dispatch_agent as da
+    from unittest.mock import patch
+
+    if da.fcntl is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def make_job(index, *, age=8, result=True):
+            path = root / f"20261218-120000-{index:08x}"
+            path.mkdir()
+            (path / "lock").touch()
+            (path / "spec.json").write_text("private prompt", encoding="utf-8")
+            if result:
+                record = path / "result.json"
+                record.write_text(json.dumps({"job_id": path.name, "status": "failed",
+                                              "success": False, "exit_code": 1}))
+                then = time.time() - age * 86400
+                os.utime(record, (then, then))
+            return path
+
+        old = make_job(1)
+        running = make_job(2)
+        recent = make_job(3, age=1)
+        lost = make_job(4, result=False)
+        unknown = make_job(5)
+        (unknown / "unrecognized").mkdir()
+        malformed = make_job(6)
+        (malformed / "result.json").write_text("{")
+        linked = make_job(7)
+        (linked / "lock").unlink()
+        external = root / "external-lock"
+        external.touch()
+        os.link(external, linked / "lock")
+        with (running / "lock").open("rb") as held:
+            da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            check(da.prune_jobs(root, dry_run=True)["jobs"] == [old.name] and old.exists(),
+                  "retention dry-run reports only eligible old jobs")
+            check(da.prune_jobs(root)["jobs"] == [old.name] and not old.exists(),
+                  "retention removes old terminal jobs")
+        check(all(p.exists() for p in (running, recent, lost, unknown, malformed, linked)),
+              "retention skips running, recent, lost, unexpected and malformed jobs")
+        with (running / "lock").open("rb") as held:
+            da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            check(da.prune_jobs(root, 0.5, dry_run=True)["jobs"] == [recent.name],
+                  "retention supports an explicit days threshold")
+        with patch.object(da, "jobs_root", return_value=root):
+            check(da.main(["prune", "--older-than", "nan"]) == 2,
+                  "prune rejects nonfinite days")
+        prepared = {"role": "dev", "harness": "codex", "default_timeout": 5}
+        with (patch.object(da, "jobs_root", return_value=root),
+              patch.object(da, "prepare_dispatch", return_value=prepared),
+              patch.object(da, "_validate_spec"),
+              patch.object(da, "prune_jobs", side_effect=PermissionError),
+              patch.object(da.subprocess, "Popen") as spawn,
+              patch.object(sys, "stderr", new_callable=io.StringIO) as errors):
+            spawn.return_value.pid = 1234
+            rc, _ = da.start_job("dev", "fixture", cwd=root)
+            check(rc == 0 and spawn.called and "retention unavailable" in errors.getvalue(),
+                  "retention failure warns without stopping start")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
         return _run_all()
@@ -2885,6 +2958,7 @@ def _run_all() -> int:
     test_codex_readonly_opt_in()
     test_model_matrix_385()
     test_start_wait_jobs()
+    test_job_retention()
     test_arch_role_388()
     test_codex_writer_timeout_sandbox_partial_401()
     test_harness_detect_409()
