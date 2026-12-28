@@ -74,6 +74,7 @@ from dispatch_agent import (  # noqa: E402
     ModelPinError,
     codex_limit_message,
     _reresolve_codex_opt_in,
+    _checked_codex_path,
     find_team_toml,
     load_codex_pins,
     parse_toml,
@@ -354,6 +355,13 @@ def kill_tree(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
+
+def checked_codex(cwd: Path) -> str:
+    executable, why = _checked_codex_path(which("codex"), str(cwd))
+    if executable is None:
+        raise TaskError(f"codex executable unavailable or untrusted ({why}); refusing (#414)")
+    return executable
+
 def run_to_file(cmd: Union[List[str], str], *, stdin: Optional[Path], out: Path,
                 err: Optional[Path] = None, cwd: Optional[Path] = None, timeout: int,
                 **kw: Any) -> Union[int, str]:
@@ -542,7 +550,7 @@ class Task:
         """The implement/fix argv: `-p <profile>` (its model wins), else `-m <persona pin>` (#385)."""
         model = self.model
         pin = ["-p", self.profile] if self.profile else (["-m", model] if model else [])
-        return [which("codex"), "exec", *pin, "--json", "-c",
+        return [checked_codex(self.worktree), "exec", *pin, "--json", "-c",
                 f"model_reasoning_effort={effort}", "--sandbox", "workspace-write",
                 "-C", str(self.worktree), "-o", str(out), "-"]
 
@@ -830,7 +838,8 @@ class Task:
                     "--disallowedTools", *CLAUDE_REVIEW_DENIED]
         # project_doc_max_bytes=0: the reviewed branch's AGENTS.md was written by
         # the implementer and must not instruct its reviewer
-        return [which("codex"), "exec", "--json", "-c", "model_reasoning_effort=medium",
+        checkout = self.review_dir if self.review_dir.is_dir() else self.repo
+        return [checked_codex(checkout), "exec", "--json", "-c", "model_reasoning_effort=medium",
                 "-c", "project_doc_max_bytes=0",
                 "--sandbox", "read-only", "-C", str(self.review_dir),
                 "-o", str(self.file(f"review-{kind}.out")), "-"]

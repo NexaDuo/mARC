@@ -941,18 +941,46 @@ def _toml_basic_string(text: str) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _system_gid_max(path: str = "/etc/login.defs") -> Optional[int]:
+    """Local login.defs system-group ceiling, bounded by the first ordinary GID."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as handle:
+            text = handle.read(65_537)
+    except OSError:
+        return None
+    if len(text) > 65_536:
+        return None
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        fields = line.partition("#")[0].split()
+        if fields and fields[0] in ("SYS_GID_MAX", "GID_MIN"):
+            if len(fields) != 2 or not re.fullmatch(r"[0-9]{1,10}", fields[1]):
+                return None
+            value = int(fields[1])
+            if not 0 < value < (1 << 32):
+                return None
+            values[fields[0]] = value
+    bounds = [values["SYS_GID_MAX"]] if "SYS_GID_MAX" in values else []
+    if "GID_MIN" in values:
+        bounds.append(values["GID_MIN"] - 1)
+    return min(bounds) if bounds else None
+
+
 def _binary_hazard(which_path: str, top: str, common: Optional[str],
                    stat_fn: Callable[[str], Any] = os.stat,
-                   ids: Optional[Tuple[Optional[int], Optional[int]]] = None) -> Optional[str]:
+                   ids: Optional[Tuple[Optional[int], Optional[int]]] = None,
+                   gid_max_fn: Callable[[], Optional[int]] = _system_gid_max) -> Optional[str]:
     """Why a PATH hit must not be trusted at session start, or None (#409): inside the
     checkout or its git dir, in a world-writable directory, in a group-writable directory
-    (unless owned by root/you and grouped to gid 0, a system gid < 1000 or your primary gid),
-    or owned by neither you nor root. `stat_fn`/`ids=(uid, gid)` are injectable for tests."""
+    (unless owned by root/you and grouped to gid 0, a local login.defs system
+    group or your primary gid), or owned by neither you nor root."""
     try:
         real = os.path.realpath(which_path)
     except OSError:
         return "cannot be inspected"
-    if _is_within(real, top) or _is_within(os.path.realpath(os.path.dirname(which_path) or os.sep), top):
+    checkout_roots = {top, _main_checkout(top, common)}
+    if any(_is_within(real, root) or _is_within(os.path.realpath(os.path.dirname(which_path) or os.sep), root)
+           for root in checkout_roots):
         return "resolves inside the checkout"
     if common and _is_within(real, common):
         return "resolves inside the git directory"
@@ -970,10 +998,19 @@ def _binary_hazard(which_path: str, top: str, common: Optional[str],
                 return f"sits in a world-writable directory ({d})"
             if me is not None and st.st_uid not in (0, me):
                 return f"sits in a directory owned by another user ({d})"
-            if st.st_mode & 0o020 and not (st.st_gid < 1000 or st.st_gid == my_gid):
-                return f"sits in a group-writable directory of a non-system group ({d})"
-        if me is not None and stat_fn(real).st_uid not in (0, me):
+            if st.st_mode & 0o020 and st.st_gid not in (0, my_gid):
+                system_max = gid_max_fn()
+                if system_max is None or not 0 < st.st_gid <= system_max:
+                    return f"sits in a group-writable directory of a non-system group ({d})"
+        executable = stat_fn(real)
+        if me is not None and executable.st_uid not in (0, me):
             return "is owned by another user"
+        if executable.st_mode & 0o002:
+            return "executable is world-writable"
+        if executable.st_mode & 0o020 and executable.st_gid not in (0, my_gid):
+            system_max = gid_max_fn()
+            if system_max is None or not 0 < executable.st_gid <= system_max:
+                return "executable is group-writable by a non-system group"
     except OSError:
         return "cannot be inspected"
     return None
@@ -1001,13 +1038,14 @@ def probe_harnesses(
                                  "auth": "unknown", "version": None}
         hit = which_fn(binary)
         if hit:
-            hazard = _binary_hazard(hit, top, common)
+            exec_path, hazard = (_checked_codex_path(hit, cwd) if harness == "codex"
+                                 else (hit, _binary_hazard(hit, top, common)))
             entry["status"] = "untrusted-path" if hazard else "present"
             entry["path"] = hit
             if hazard:
                 entry["reason"] = hazard
-            elif probe and run_fn is not None:
-                entry["version"] = _probe_version(hit, run_fn, env)
+            elif probe and run_fn is not None and exec_path:
+                entry["version"] = _probe_version(exec_path, run_fn, env)
         entry["read_only_roles"] = harness == READ_ONLY_PREFERRED_HARNESS
         entry["writer_roles"] = (harness == native
                                  or (harness == "codex" and entry["status"] == "present"))
@@ -1463,24 +1501,17 @@ def resolve_route(
 
 
 def _checked_codex_path(hit: Any, cwd: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """(absolute exec path, hazard) for a codex PATH hit (#409 SEC-1).
-
-    A relative PATH entry yields a relative hit that Popen would resolve against the
-    child's cwd (the checkout), so resolve it here and check the absolute path; callers
-    then exec that same path, leaving no check/launch gap. Non-string hits (test stubs)
-    are not checkable and pass through as (None, None).
-    """
-    if not isinstance(hit, str):
-        return None, None
+    """Resolve and validate the exact executable to invoke, never a bare fallback."""
+    if not isinstance(hit, str) or not hit:
+        return None, "no executable found on PATH"
     try:
-        lexical = os.path.abspath(hit)
+        # Keep lexical symlink and '..' components until the hazard check.
+        lexical = hit if os.path.isabs(hit) else os.path.join(os.getcwd(), hit)
         real = os.path.realpath(lexical)
+        if not os.path.isfile(real) or (os.name != "nt" and not os.access(real, os.X_OK)):
+            return None, "resolved path is missing or not an executable regular file"
     except (OSError, ValueError):
-        return None, "cannot be resolved to an absolute path"
-    if not os.path.exists(real):
-        # Nothing to execute there: launching the absolute path fails with ENOENT, which is
-        # safe, and it never falls back to a bare-name PATH lookup.
-        return lexical, None
+        return None, "cannot be resolved to an absolute executable path"
     top, common = _checkout_facts(cwd)
     why = _binary_hazard(lexical, top, common) or _binary_hazard(real, top, common)
     return (None, why) if why else (real, None)
@@ -1650,9 +1681,9 @@ def prepare_dispatch(
             # bare name a later PATH lookup (or the checkout cwd) could resolve elsewhere.
             hit = which_fn("codex")
             checked, why = _checked_codex_path(hit, str(cwd) if cwd else None)
-            if why:
-                raise ReadOnlyRoutingError(f"codex binary is untrusted at launch ({why}); refusing (#409)")
-            codex_bin = checked or "codex"
+            if checked is None:
+                raise ReadOnlyRoutingError(f"codex executable unavailable or untrusted at launch ({why}); refusing (#414)")
+            codex_bin = checked
         cmd = build_harness_command(resolved_harness, role, prompt,
                                     codex_opt_in=opt_in, cwd=str(cwd) if cwd else None,
                                     codex_bin=codex_bin)
@@ -2106,6 +2137,13 @@ def execute_prepared(
         launch_kwargs["env"] = dict(os.environ, MARC_REVIEWER="1")
     start_time = time.time()
     try:
+        if result.get("harness") == "codex":
+            first = cmd[0] if isinstance(cmd, list) and cmd else None
+            if not isinstance(first, str) or not os.path.isabs(first):
+                raise ReadOnlyRoutingError("Codex launch requires a checked absolute executable (#414)")
+            checked, why = _checked_codex_path(first, None)
+            if checked != first:
+                raise ReadOnlyRoutingError(f"Codex executable changed or became untrusted ({why or 'path changed'})")
         proc = runner_fn(
             cmd,
             capture_output=True,
@@ -2535,18 +2573,33 @@ def _validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ReadOnlyRoutingError(
             f"job spec routes read-only role '{role}' to '{harness}'; refusing (issue #323)")
     codex_bin = "codex"
+    argv = prepared.get("command")
     if harness == "codex":
-        argv = prepared.get("command")
-        first = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else "codex"
-        if first != "codex":  # absolute, trust-checked path pinned at prepare time (#409)
-            checked, why = _checked_codex_path(first, cwd)
-            if why or checked != first or not os.path.isabs(first):
-                raise RuntimeError(f"job spec codex binary is untrusted or changed ({why or first}); refusing (#409)")
-            codex_bin = first
+        if not isinstance(argv, list) or not argv or not isinstance(argv[0], str):
+            raise ReadOnlyRoutingError("job spec has no Codex executable; refusing (#414)")
+        first = argv[0]
+        if first == "codex":
+            hit = shutil.which("codex")
+        elif os.path.isabs(first):
+            hit = first
+        else:
+            raise ReadOnlyRoutingError("job spec Codex executable must be absolute; refusing (#414)")
+        checked, why = _checked_codex_path(hit, cwd)
+        if checked is None or (first != "codex" and checked != first):
+            source = "legacy job" if first == "codex" else "job spec"
+            raise ReadOnlyRoutingError(
+                f"{source} Codex executable unavailable, untrusted or changed "
+                f"({why or 'path changed'}); refusing (#414)")
+        # Compare the original argv for legacy jobs, then replace only its
+        # executable. All other parameters still must match current routing.
+        codex_bin = first
     expected = build_harness_command(str(harness), role, prompt, codex_opt_in=opt_in, cwd=cwd,
                                      codex_bin=codex_bin)
-    if prepared.get("command") != expected:
+    if argv != expected:
         raise RuntimeError("job spec command does not match the routed harness command")
+    if harness == "codex" and codex_bin == "codex":
+        command = [checked, *expected[1:]]
+        return dict(prepared, command=command, command_str=shlex.join(command))
     return prepared
 
 
