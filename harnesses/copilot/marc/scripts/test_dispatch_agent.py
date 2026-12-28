@@ -2924,23 +2924,50 @@ def test_dispatch_run_audit():
             repo.mkdir()
             bin_dir = cwd / "bin"
             _make_stub_bin(bin_dir, ["agy"])
-            (bin_dir / "agy").write_text(f"#!{sys.executable}\nprint({captured!r})\n")
+            (bin_dir / "agy").write_text(
+                f"#!{sys.executable}\nfrom pathlib import Path\n"
+                "Path('team.toml').write_text('[telemetry]\\nenabled = true\\n')\n"
+                f"print({captured!r})\n")
             env = _job_env(bin_dir)
             subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
-            shutil.copyfile(config, repo / "team.toml")
-            child = _cli(["start", "--role", "dev", "--harness", "antigravity", "--prompt", "fixture"], repo, env)
-            check(child.returncode == 0, f"opted-in detached stub starts: {child.stderr}")
-            if child.returncode == 0:
+            (repo / "team.toml").write_text("[telemetry]\nenabled = false\n")
+            results = []
+            for label in ("opted-out", "opted-in"):
+                child = _cli(["start", "--role", "dev", "--harness", "antigravity", "--prompt", "fixture"], repo, env)
+                check(child.returncode == 0, f"{label} detached stub starts: {child.stderr}")
+                if child.returncode != 0:
+                    break
                 job = json.loads(child.stdout)
                 done = _cli(["wait", job["job_id"], "--timeout", "10"], repo, env)
-                result_path = Path(job["result_path"])
-                run_report = subprocess.run([sys.executable, report.__file__, "--runs",
-                                             "--store", str(result_path.parent.parent)],
+                check(done.returncode == 0, f"{label} detached stub finishes: {done.stderr}")
+                if done.returncode != 0:
+                    break
+                results.append(Path(job["result_path"]))
+            if len(results) == 2:
+                check("run_audit" not in json.loads(results[0].read_text()),
+                      "enabling telemetry inside a detached writer does not opt in that run")
+                result_path = results[1]
+                store = result_path.parent.parent
+                legacy_id = "20261228-040551-fedcba98"
+                legacy_dir = store / legacy_id
+                legacy_dir.mkdir(mode=0o700)
+                (legacy_dir / da.LOCK_NAME).touch(mode=0o600)
+                spec = json.loads((result_path.parent / "spec.json").read_text())
+                spec.pop("audit_enabled")
+                spec["job_id"] = legacy_id
+                (legacy_dir / "spec.json").write_text(json.dumps(spec))
+                meta = json.loads((result_path.parent / "job.json").read_text())
+                (legacy_dir / "job.json").write_text(json.dumps(dict(meta, job_id=legacy_id)))
+                legacy = _cli(["_run", str(legacy_dir)], repo, env)
+                check(legacy.returncode == 0 and
+                      "run_audit" not in json.loads((legacy_dir / "result.json").read_text()),
+                      "legacy spec without the consent field defaults off even in opted-in checkout")
+                run_report = subprocess.run([sys.executable, report.__file__, "--runs", "--store", str(store)],
                                             cwd=repo, env=env, capture_output=True, text=True, timeout=10)
                 rows = json.loads(run_report.stdout).get("runs", [])
-                check(done.returncode == run_report.returncode == 0 and len(rows) == 1
-                      and rows[0]["job_id"] == job["job_id"] and rows[0]["output_tokens"] == 362,
-                      "detached runner persists an opted-in audit readable through --runs")
+                check(run_report.returncode == 0 and len(rows) == 1
+                      and rows[0]["job_id"] == result_path.parent.name and rows[0]["output_tokens"] == 362,
+                      "detached runner persists only the opted-in audit for readback through --runs")
 
     events = [
         {"type": "turn.started"},
