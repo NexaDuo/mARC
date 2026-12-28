@@ -2127,7 +2127,7 @@ def _run_audit_metrics(result: dict) -> dict:
         return metrics
     tools = set()
     tests = set()
-    completed = False
+    started = completed = False
     intact = True
     for line in (result.get("stdout") or "").splitlines():
         if not line.strip():
@@ -2140,10 +2140,13 @@ def _run_audit_metrics(result: dict) -> dict:
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
             intact = False
             continue
-        if event.get("type") in ("turn.started", "turn.failed"):
-            completed = False
-        elif event.get("type") == "turn.completed":
-            completed = True
+        if event["type"] == "turn.started":
+            started, completed = True, False
+        elif event["type"] == "turn.failed":
+            started = completed = False
+        elif event["type"] == "turn.completed":
+            completed = started
+            started = False
         if event["type"] != "item.completed":
             continue
         item = event.get("item")

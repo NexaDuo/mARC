@@ -2912,7 +2912,31 @@ def test_dispatch_run_audit():
             check(no_usage["run_audit"]["usage"] == "unavailable"
                   and "input_tokens" not in no_usage["run_audit"], "missing usage is explicit without zeros")
 
+        if da.fcntl is not None:
+            repo = cwd / "repo"
+            repo.mkdir()
+            bin_dir = cwd / "bin"
+            _make_stub_bin(bin_dir, ["agy"])
+            (bin_dir / "agy").write_text(f"#!{sys.executable}\nprint({captured!r})\n")
+            env = _job_env(bin_dir)
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+            shutil.copyfile(config, repo / "team.toml")
+            child = _cli(["start", "--role", "dev", "--harness", "antigravity", "--prompt", "fixture"], repo, env)
+            check(child.returncode == 0, f"opted-in detached stub starts: {child.stderr}")
+            if child.returncode == 0:
+                job = json.loads(child.stdout)
+                done = _cli(["wait", job["job_id"], "--timeout", "10"], repo, env)
+                result_path = Path(job["result_path"])
+                run_report = subprocess.run([sys.executable, report.__file__, "--runs",
+                                             "--store", str(result_path.parent.parent)],
+                                            cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+                rows = json.loads(run_report.stdout).get("runs", [])
+                check(done.returncode == run_report.returncode == 0 and len(rows) == 1
+                      and rows[0]["job_id"] == job["job_id"] and rows[0]["output_tokens"] == 362,
+                      "detached runner persists an opted-in audit readable through --runs")
+
     events = [
+        {"type": "turn.started"},
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
                                             "command": "/bin/bash -lc 'python -m pytest'", "status": "completed", "exit_code": 1}},
         {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
@@ -2938,6 +2962,10 @@ def test_dispatch_run_audit():
                                        "stdout": '{"type":"item.completed",\n' + stdout})
     check("tool_calls" not in incomplete and "test_invocations" not in incomplete,
           "malformed Codex event leaves totals unavailable even after successful completion")
+    tail_only = da._run_audit_metrics({"harness": "codex", "success": True,
+                                      "stdout": json.dumps(events[-1])})
+    check("tool_calls" not in tail_only and "test_invocations" not in tail_only,
+          "a completion without an observed turn start does not establish counters")
     for invalid_item in (None, {}, {"type": "command_execution"},
                          {"type": "command_execution", "id": "v", "status": "completed"}):
         invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})
