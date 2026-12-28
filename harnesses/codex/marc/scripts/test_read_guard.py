@@ -226,10 +226,13 @@ class ReadGuardTest(unittest.TestCase):
     def test_oversized_numeric_byte_sample_is_not_cleared_by_sparse_prefix(self):
         path = shlex.quote(str(self.path))
         self.path.write_bytes(b"x" * (256 * 1024) + b"\n" + b"y\n" * 400)
-        for sample in ("tail -c 262145", "tail --bytes=100000000000000000001", "head -c 262145"):
+        for sample in ("tail -c 262145", "tail --bytes=100000000000000000001",
+                       "tail -n 1000 -c 262145", "head -c 262145"):
             with self.subTest(sample=sample):
                 self.assert_deny(self.run_hook({"tool_name": "Bash",
                     "tool_input": {"command": f"{sample} {path}"}}))
+        self.assertEqual(self.run_hook({"tool_name": "Bash",
+            "tool_input": {"command": f"tail -c 262145 -n 2 {path}"}}), {})
         self.path.write_bytes(b"\x00\xff" * 20)
         self.assertEqual(self.run_hook({"tool_name": "Bash",
             "tool_input": {"command": f"tail -c 262145 {path}"}}), {})

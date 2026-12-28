@@ -139,16 +139,15 @@ def sample_limit(tool, args, max_lines):
         if not re.fullmatch(r'[0-9]+', count):
             return None
         count = count.lstrip('0') or '0'
-        byte_sample = flag in ('-c', '--bytes')
-        cap = str(MAX_PROBE_BYTES if byte_sample else max_lines)
-        if (len(count), count) > (len(cap), cap):
-            if not byte_sample:
-                return None
-            # Preserve the byte-sample direction and an above-cap sentinel.
-            # A sparse prefix cannot clear an oversized numeric tail sample.
-            limit = ('bytes', MAX_PROBE_BYTES + 1)
-        else:
-            limit = ('bytes' if byte_sample else 'lines', int(count))
+        unit = 'bytes' if flag in ('-c', '--bytes') else 'lines'
+        ceiling = MAX_PROBE_BYTES if unit == 'bytes' else max_lines
+        cap = str(ceiling)
+        # GNU head/tail take the last numeric count option. Preserve its
+        # unit, and represent larger values without parsing unbounded digits.
+        capped = ceiling + 1 if (len(count), count) > (len(cap), cap) else int(count)
+        limit = unit, capped
+    if limit and limit[0] == 'lines' and limit[1] > max_lines:
+        return None
     return limit
 
 
