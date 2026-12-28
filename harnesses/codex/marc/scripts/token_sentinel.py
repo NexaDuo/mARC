@@ -499,7 +499,14 @@ def _state_path(session_key: str, kind: str = "") -> str:
     digest = hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:16]
     uid = os.getuid() if hasattr(os, "getuid") else None
     dirname = f"marc-token-guard-{uid}" if uid is not None else "marc-token-guard-private"
-    state_dir = os.path.join(tempfile.gettempdir(), dirname)
+    parent = os.path.realpath(tempfile.gettempdir())
+    if uid is not None:
+        # POSIX assumes the temp parent is controlled by the user or root.
+        # A shared writable parent must protect owned entries via the sticky bit.
+        info = os.stat(parent)
+        if info.st_uid not in (0, uid) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            raise OSError("unsafe token guard temp parent")
+    state_dir = os.path.join(parent, dirname)
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     info = os.lstat(state_dir)
     if not stat.S_ISDIR(info.st_mode) or (
