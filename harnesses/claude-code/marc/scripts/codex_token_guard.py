@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 
 try:
     import fcntl
@@ -175,6 +176,18 @@ def _update_state(path, fd, info, threshold):
             "hookEventName": "PostToolUse", "additionalContext": advice}}))
 
 
+
+def _lock(fd):
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.025)
+
 def run_hook(payload):
     if (fcntl is None or not getattr(os, "O_NOFOLLOW", 0) or os.open not in os.supports_dir_fd
             or not isinstance(payload, dict)
@@ -189,16 +202,49 @@ def run_hook(payload):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         return
     with _regular(directory / f"{session}.lock", os.O_RDWR | os.O_CREAT) as (fd, _):
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not _lock(fd):
+            return
         with _rollout(payload, session) as (source_fd, info):
             _update_state(directory / f"{session}.json", source_fd, info, _session_threshold(payload))
 
 
+
+def _hook_input(stream):
+    raw = stream.read(HOOK_BYTES + 1)
+    if len(raw) <= HOOK_BYTES:
+        return json.loads(raw)
+    # Codex puts the common fields before the tool-specific data. Decode
+    # top-level values in the bounded prefix and do not decode tool output.
+    text = raw.decode("utf-8", errors="ignore").lstrip()
+    if not text.startswith("{"):
+        return {}
+    decoder = json.JSONDecoder()
+    required = {"session_id", "transcript_path", "cwd", "hook_event_name"}
+    result = {}
+    rest = text[1:].lstrip()
+    while rest:
+        key, end = decoder.raw_decode(rest)
+        if not isinstance(key, str):
+            return {}
+        rest = rest[end:].lstrip()
+        if not rest.startswith(":"):
+            return {}
+        value, end = decoder.raw_decode(rest[1:].lstrip())
+        if key in required:
+            result[key] = value
+            if result.keys() >= required:
+                return result
+        rest = rest[1:].lstrip()[end:].lstrip()
+        if not rest.startswith(","):
+            return {}
+        rest = rest[1:].lstrip()
+    return {}
+
+
 def main():
     try:
-        raw = sys.stdin.buffer.read(HOOK_BYTES + 1)
-        if len(raw) <= HOOK_BYTES:
-            run_hook(json.loads(raw))
+        run_hook(_hook_input(sys.stdin.buffer))
+
     except (OSError, ValueError, RuntimeError):
         pass
     return 0

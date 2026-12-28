@@ -297,6 +297,29 @@ def test_codex_session_guard():
         check("101,301" in run(session_id="12345678-abcd-1234-abcd-123456789abe",
                                transcript_path=str(long_path)),
               "Codex guard emits after the observed crossing with more than one scan window left")
+        busy_session = "12345678-abcd-1234-abcd-123456789abf"
+        busy_path = sessions / long_path.name.replace("12345678-abcd-1234-abcd-123456789abe", busy_session)
+        lock = state_file.parent / f"{busy_session}.lock"
+        lock.touch(mode=0o600)
+        busy_path.write_text("")
+        with lock.open("rb") as owner:
+            guard.fcntl.flock(owner, guard.fcntl.LOCK_EX)
+            busy_path.write_text(suffix + "\n")
+            payload = dict(event, session_id=busy_session, transcript_path=str(busy_path),
+                           tool_response="x" * (guard.HOOK_BYTES + 1))
+            with subprocess.Popen([sys.executable, "-I", str(script)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=env, text=True) as process:
+                import threading
+                release = threading.Timer(0.15, guard.fcntl.flock, args=(owner, guard.fcntl.LOCK_UN))
+                release.start()
+                try:
+                    output, _ = process.communicate(json.dumps(payload), timeout=10)
+                finally:
+                    release.join()
+            check(process.returncode == 0 and "101,301" in output,
+                  "Codex hook waits through lock contention and accepts oversized tool output")
+
 
 
 def main() -> int:
