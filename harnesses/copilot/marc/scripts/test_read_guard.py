@@ -223,6 +223,17 @@ class ReadGuardTest(unittest.TestCase):
                 self.assertEqual(read(sample), {})
         self.assertFalse(self.calls.exists())
 
+    def test_oversized_numeric_byte_sample_is_not_cleared_by_sparse_prefix(self):
+        path = shlex.quote(str(self.path))
+        self.path.write_bytes(b"x" * (256 * 1024) + b"\n" + b"y\n" * 400)
+        for sample in ("tail -c 262145", "tail --bytes=100000000000000000001", "head -c 262145"):
+            with self.subTest(sample=sample):
+                self.assert_deny(self.run_hook({"tool_name": "Bash",
+                    "tool_input": {"command": f"{sample} {path}"}}))
+        self.path.write_bytes(b"\x00\xff" * 20)
+        self.assertEqual(self.run_hook({"tool_name": "Bash",
+            "tool_input": {"command": f"tail -c 262145 {path}"}}), {})
+
     def test_shell_line_exemptions_respect_nondefault_limit(self):
         self.set_config("[token_guard]\nmax_read_lines = 9\n")
         for tool in ("head", "tail"):

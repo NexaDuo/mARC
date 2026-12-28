@@ -139,10 +139,16 @@ def sample_limit(tool, args, max_lines):
         if not re.fullmatch(r'[0-9]+', count):
             return None
         count = count.lstrip('0') or '0'
-        cap = str(MAX_PROBE_BYTES if flag in ('-c', '--bytes') else max_lines)
+        byte_sample = flag in ('-c', '--bytes')
+        cap = str(MAX_PROBE_BYTES if byte_sample else max_lines)
         if (len(count), count) > (len(cap), cap):
-            return None
-        limit = ('bytes' if flag in ('-c', '--bytes') else 'lines', int(count))
+            if not byte_sample:
+                return None
+            # Preserve the byte-sample direction and an above-cap sentinel.
+            # A sparse prefix cannot clear an oversized numeric tail sample.
+            limit = ('bytes', MAX_PROBE_BYTES + 1)
+        else:
+            limit = ('bytes' if byte_sample else 'lines', int(count))
     return limit
 
 
@@ -238,7 +244,11 @@ def exceeds_limit(target, max_lines, sample=None):
         if not stat.S_ISREG(info.st_mode):
             return False
         if sample:
-            lines = sample_lines(stream, info.st_size, *sample)
+            tool, count = sample
+            count = min(count, info.st_size)
+            if count > MAX_PROBE_BYTES:
+                return True
+            lines = sample_lines(stream, info.st_size, tool, count)
             return lines is not None and lines > max_lines
         data = stream.read(MAX_PROBE_BYTES + 1)
     prefix = data[:MAX_PROBE_BYTES]
@@ -255,7 +265,7 @@ def pre_tool_use(paths, config):
             'hookEventName': 'PreToolUse',
             'permissionDecision': 'deny',
             'permissionDecisionReason': (
-                f'File exceeds threshold ({max_lines} lines). '
+                f'Read exceeds the configured limit ({max_lines} lines or 256 KiB for byte samples). '
                 'Use targeted reads (limit/offset) or grep.'
             ),
         }}))
