@@ -6,22 +6,27 @@ const stripAnsi = s => s.replace(/\x1b\[[0-9;]*m/g, '');
 export function parsePlugins(harness, output) {
   const text = stripAnsi(output);
   if (harness === 'copilot' && !text.trim().startsWith('[') && !text.trim().startsWith('{')) {
-    // Anchor mARC itself even when its version field is unreadable. A
-    // valid unrelated entry cannot make a malformed mARC row look absent.
-    const header = /^[ \t]*(?:[•*-][ \t]+)?(?:(marc@nexaduo)(?:[ \t]+[^\r\n]*)?|[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+[ \t]+(?:\(v?\d+\.\d+\.\d+(?:\.\d+)?\)(?:[ \t]+\((?:enabled|disabled)\))?|\((?:enabled|disabled)\)))[ \t]*$/gm;
+    // Delimit records independently of field validity. Even a bare header
+    // ends the previous record, but an email alone is not a recognized list.
+    const header = /^[ \t]*(?:[•*-][ \t]+)?([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+)(?:[ \t]+([^\r\n]*))?[ \t]*$/gm;
     const entries = [...text.matchAll(header)];
-    if (!entries.length && !/^[ \t]*(?:No plugins installed[.!]?|plugins?:[ \t]*0)[ \t]*$/im.test(text)) {
-      throw new Error('Unrecognized Copilot plugin list');
-    }
-    return entries.flatMap((entry, index) => {
-      if (!entry[1]) return [];
+    let recognized = false;
+    const result = entries.flatMap((entry, index) => {
+      const suffix = (entry[2] || '').trim();
       const block = text.slice(entry.index, entries[index + 1]?.index ?? text.length);
-      const inlineVersion = entry[0].match(/marc@nexaduo[ \t]+\(v?([0-9.]+)\)/)?.[1];
-      const version = inlineVersion?.match(VERSION)?.[1] ?? block.match(/^[ \t]*Version:[ \t]*([^\r\n]+)/im)?.[1]?.match(VERSION)?.[1];
-      if (!version) throw new Error('Cannot read Copilot plugin version');
-      const enabled = !/\(disabled\)/i.test(entry[0]) && !/^[ \t]*Enabled:[ \t]*false\b/im.test(block);
+      const inline = suffix.match(/^\((v?\d+(?:\.\d+){2,3})\)(?:[ \t]+\((?:enabled|disabled)\))?$/i)?.[1];
+      const field = block.match(/^[ \t]*Version:[ \t]*(v?\d+(?:\.\d+){2,3})[ \t]*$/im)?.[1];
+      recognized ||= Boolean(inline || field || /^\((?:enabled|disabled)\)$/i.test(suffix));
+      if (entry[1] !== 'marc@nexaduo') return [];
+      const version = safeVersion(inline ?? field);
+      if (version === 'unknown') throw new Error('Cannot read Copilot plugin version');
+      const enabled = !/\(disabled\)$/i.test(suffix) && !/^[ \t]*Enabled:[ \t]*false\b/im.test(block);
       return [{ version, scope: '', enabled, source: block.match(/^[ \t]*Source:[ \t]*(.+)/im)?.[1] }];
     });
+    if (!recognized && !/^[ \t]*(?:No plugins installed[.!]?|plugins?:[ \t]*0)[ \t]*$/im.test(text)) {
+      throw new Error('Unrecognized Copilot plugin list');
+    }
+    return result;
   }
   let data;
   try { data = JSON.parse(text); } catch { throw new Error(`Invalid ${harness} plugin list JSON`); }
