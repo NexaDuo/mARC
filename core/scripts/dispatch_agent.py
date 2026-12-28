@@ -1550,7 +1550,10 @@ def dispatch(
         return result
     if timeout is None:
         timeout = result["default_timeout"]
-    return execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    started = time.time()
+    result = execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    _record_dispatch_audit(result, Path.cwd(), started, _new_job_id())
+    return result
 
 
 def codex_quota_preflight(env: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
@@ -2080,6 +2083,101 @@ def codex_limit_message(text: str) -> Optional[str]:
     return "Codex usage limit (reset time unavailable)" if saw_limit else None
 
 
+# Report only observable structured counters. A recognized test invocation is
+# a tool event naming a conventional test command, not a test case or a claim
+# from the model's prose.
+_TEST_INVOCATION = re.compile(
+    r"(?:^|[\s;'\"/])(?:pytest|unittest|ctest|"
+    r"(?:go|cargo|dotnet|mvn|make|npm|pnpm|yarn)\s+test|node\s+--test)(?=$|[\s;'\"])", re.ASCII
+)
+_AUDIT_COUNTS = frozenset({"input_tokens", "cached_input_tokens", "output_tokens",
+                           "tool_calls", "test_invocations"})
+
+
+def _run_audit_metrics(result: dict) -> dict:
+    usage = {k: v for k, v in _num_only(result.get("usage")).items() if v >= 0}
+    metrics = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+    for key in ("cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens"):
+        if key in usage:
+            metrics["cached_input_tokens"] = usage[key]
+            break
+    total = metrics.get("input_tokens")
+    cached = metrics.get("cached_input_tokens")
+    if total is not None and cached is not None and result.get("harness") in ("codex", "claude-code", "antigravity"):
+        # Codex input includes cache reads. Claude and agy publish those separately.
+        denominator = total if result.get("harness") == "codex" else total + cached
+        if 0 < denominator and cached <= denominator and math.isfinite(denominator):
+            metrics["cache_share"] = cached / denominator
+    if result.get("harness") != "codex":
+        return metrics
+    tools = set()
+    tests = set()
+    completed = False
+    for line in (result.get("stdout") or "").splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        completed |= event.get("type") == "turn.completed"
+        item = event.get("item")
+        if event.get("type") != "item.completed" or not isinstance(item, dict):
+            continue
+        kind, ident = item.get("type"), item.get("id")
+        if (not isinstance(kind, str) or not isinstance(ident, str)
+                or kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change")):
+            continue
+        tools.add(ident)
+        command = item.get("command")
+        if kind == "command_execution" and isinstance(command, str) and _TEST_INVOCATION.search(command):
+            tests.add(ident)
+    if completed or tools:
+        metrics["tool_calls"] = len(tools)
+        metrics["test_invocations"] = len(tests)
+    return metrics
+
+
+def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
+                           *, detached: bool = False) -> None:
+    """Record only allowlisted run metadata for an opted-in external writer."""
+    role = result.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    harness = result.get("harness")
+    if not role or role in READ_ONLY_ROLES or harness not in ("codex", "claude-code", "antigravity"):
+        return
+    try:
+        config = parse_toml(find_team_toml(start_dir=cwd)).get("telemetry")
+        if not isinstance(config, dict) or config.get("enabled") is not True:
+            return
+        metrics = _run_audit_metrics(result)
+        row = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+            "started_at": started,
+            "job_id" if detached else "run_id": run_id,
+            "step": "dispatch",
+            "harness": harness,
+            "role": role,
+            "seconds": result.get("duration_sec"),
+            "exit": result.get("exit_code"),
+            "usage": "available" if any(key.endswith("_tokens") for key in metrics) else "unavailable",
+            **metrics,
+        }
+        if detached:
+            result["run_audit"] = row
+        else:
+            directory = jobs_root(cwd).parent / "usage"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or (
+                hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+            ):
+                raise OSError("unsafe dispatch audit directory")
+            _write_json_atomic(directory / f"{run_id}.json", row)
+    except (OSError, ValueError, OverflowError):
+        print("[mARC dispatch] warning: dispatch audit unavailable", file=sys.stderr)
+
+
 def execute_prepared(
     result: Dict[str, Any],
     timeout: Optional[float] = None,
@@ -2595,6 +2693,10 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
                       success=False, error=str(e), duration_sec=0.0)
     result["job_id"] = spec.get("job_id", job_dir.name)
     result["status"] = _status_of_result(result)
+    meta = _read_json(job_dir / "job.json") or {}
+    started = meta.get("started_at")
+    if type(started) in (int, float) and 0 <= started < _INT_CAP:
+        _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
     _write_json_atomic(job_dir / "result.json", result)
     return EXIT_OK
 

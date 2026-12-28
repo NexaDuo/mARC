@@ -2866,6 +2866,67 @@ def test_dispatch_role_usage() -> None:
               "standalone read-only role report runs from normal CLI")
         check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
+def test_dispatch_run_audit():
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    # Agy 1.6.x JSON captured in the #376 Gemini dogfood. Session identifier
+    # and response were replaced; numeric usage fields retain the actual shape.
+    captured = '{"conversation_id":"fixture","status":"SUCCESS","response":"[redacted]",' \
+               '"duration_seconds":16.091648324,"num_turns":1,"usage":{' \
+               '"input_tokens":19857,"output_tokens":362,"thinking_tokens":216,' \
+               '"cache_read_tokens":29992,"total_tokens":20219}}'
+    prepared = {"role": "dev", "harness": "antigravity", "command": ["agy"],
+                "default_timeout": 60}
+    def execute(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, captured, "")
+    with tempfile.TemporaryDirectory() as td:
+        cwd = Path(td)
+        jobs = cwd / "marc" / "jobs"
+        config = cwd / "team.toml"
+        config.write_text("[telemetry]\nenabled = false\n")
+        ident = "20261228-040551-3f54e96a"
+        with (patch.object(da, "jobs_root", return_value=jobs),
+              patch.object(da, "find_team_toml", return_value=config),
+              patch.object(da, "prepare_dispatch", return_value=prepared),
+              patch.object(da, "_new_job_id", return_value=ident)):
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            check(not (jobs.parent / "usage").exists(), "dispatch audit is default opt-in only")
+            config.write_text("[telemetry]\nenabled = true\n")
+            result = da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            if da.fcntl is not None:
+                rows = report.report(jobs, 30, include_runs=True)["runs"]
+                check(len(rows) == 1 and rows[0]["run_id"] == ident
+                      and rows[0]["input_tokens"] == 19857 and rows[0]["cached_input_tokens"] == 29992
+                      and rows[0]["cache_share"] == 29992 / (19857 + 29992)
+                      and rows[0]["tool_calls"] is None and rows[0]["test_invocations"] is None,
+                      "real agy capture produces a private-safe opt-in audit with unknown tool counters")
+            ledger = (jobs.parent / "usage" / f"{ident}.json").read_text()
+            check("[redacted]" not in ledger and "private prompt" not in ledger,
+                  "audit ledger excludes transcript content")
+            da._record_dispatch_audit(result, cwd, 1.0, ident, detached=True)
+            check(result["run_audit"]["job_id"] == ident, "detached audit uses the job ID")
+            no_usage = {"role": "dev", "harness": "antigravity", "stdout": "no structured output"}
+            da._record_dispatch_audit(no_usage, cwd, 1.0, ident, detached=True)
+            check(no_usage["run_audit"]["usage"] == "unavailable"
+                  and "input_tokens" not in no_usage["run_audit"], "missing usage is explicit without zeros")
+
+    events = [
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "/bin/bash -lc 'python -m pytest'"}},
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "pytest"}},
+        {"type": "item.completed", "item": {"id": "y", "type": "mcp_tool_call"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 10}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    metrics = da._run_audit_metrics({"harness": "codex", "stdout": stdout,
+                                     **da._parse_harness_output("codex", stdout)})
+    check(metrics.get("tool_calls") == 2 and metrics.get("test_invocations") == 1
+          and metrics.get("cache_share") == 0.4, "Codex audit deduplicates tool events and records test invocations")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
         return _run_all()
@@ -2892,6 +2953,7 @@ def _run_all() -> int:
     test_json_output_508()
     test_codex_usage_limit_status()
     test_dispatch_role_usage()
+    test_dispatch_run_audit()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

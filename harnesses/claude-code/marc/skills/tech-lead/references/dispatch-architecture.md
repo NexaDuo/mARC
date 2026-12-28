@@ -28,3 +28,14 @@ per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
 (origin: #396 · 2026-12-18)
+
+With `[telemetry] enabled = true` in the checkout, writer dispatches record
+a compact per-run audit. Detached jobs keep their audit in the existing
+result record under the job ID. Synchronous runs use the sibling `usage/`
+directory under the clone's mARC state, keyed by run ID. The audit contains
+the usage metadata and outcome only. Use `dispatch_role_usage.py --runs`
+with the normal report window for both kinds. Token and command counters
+without structured evidence are unavailable. Antigravity JSON exposes token
+counts but no tool or test events. Codex test counts cover observed command
+events matching conventional test runners. Pipeline task usage stays in its
+existing ledger. (origin: #376 · 2026-12-21)
