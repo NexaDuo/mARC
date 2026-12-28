@@ -21,6 +21,7 @@ except ImportError:
 
 DEFAULT_PEAK = 100_000
 SCAN_BYTES = 8 * 1024 * 1024
+SCAN_SECONDS = 0.5
 HOOK_BYTES = 4 * 1024 * 1024
 SESSION_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -152,7 +153,12 @@ def _update_state(path, fd, info, threshold):
             or not 0 <= offset <= info.st_size or type(state.get("peak")) is not int):
         state = fresh
     os.lseek(fd, state["offset"], os.SEEK_SET)
-    _scan(fd, info.st_size, state)
+    deadline = time.monotonic() + SCAN_SECONDS
+    while state["offset"] < info.st_size and state["peak"] < threshold:
+        previous = state["offset"]
+        _scan(fd, info.st_size, state)
+        if state["offset"] == previous or time.monotonic() >= deadline:
+            break
     advice = None
     if state["peak"] >= threshold:
         advice = (
@@ -213,6 +219,9 @@ def _hook_input(stream):
     raw = stream.read(HOOK_BYTES + 1)
     if len(raw) <= HOOK_BYTES:
         return json.loads(raw)
+    # Drain the sender without storing tool output or closing its pipe early.
+    while stream.read(64 * 1024):
+        pass
     # Codex puts the common fields before the tool-specific data. Decode
     # top-level values in the bounded prefix and do not decode tool output.
     text = raw.decode("utf-8", errors="ignore").lstrip()

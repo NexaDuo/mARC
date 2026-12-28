@@ -297,6 +297,13 @@ def test_codex_session_guard():
         check("101,301" in run(session_id="12345678-abcd-1234-abcd-123456789abe",
                                transcript_path=str(long_path)),
               "Codex guard emits after the observed crossing with more than one scan window left")
+        backlog_session = "12345678-abcd-1234-abcd-123456789ac0"
+        backlog = sessions / path.name.replace(session, backlog_session)
+        with backlog.open("wb") as handle:
+            handle.seek(guard.SCAN_BYTES + 5)
+            handle.write(b"\n" + suffix.encode() + b"\n")
+        check("101,301" in run(session_id=backlog_session, transcript_path=str(backlog)),
+              "Codex guard reaches a crossing beyond the first scan window on the same hook")
         busy_session = "12345678-abcd-1234-abcd-123456789abf"
         busy_path = sessions / long_path.name.replace("12345678-abcd-1234-abcd-123456789abe", busy_session)
         lock = state_file.parent / f"{busy_session}.lock"
@@ -306,7 +313,7 @@ def test_codex_session_guard():
             guard.fcntl.flock(owner, guard.fcntl.LOCK_EX)
             busy_path.write_text(suffix + "\n")
             payload = dict(event, session_id=busy_session, transcript_path=str(busy_path),
-                           tool_response="x" * (guard.HOOK_BYTES + 1))
+                           tool_response="x" * (guard.HOOK_BYTES + 256 * 1024))
             with subprocess.Popen([sys.executable, "-I", str(script)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   env=env, text=True) as process:
@@ -314,7 +321,10 @@ def test_codex_session_guard():
                 release = threading.Timer(0.15, guard.fcntl.flock, args=(owner, guard.fcntl.LOCK_UN))
                 release.start()
                 try:
-                    output, _ = process.communicate(json.dumps(payload), timeout=10)
+                    process.stdin.write(json.dumps(payload))
+                    process.stdin.close()
+                    process.stdin = None
+                    output, _ = process.communicate(timeout=10)
                 finally:
                     release.join()
             check(process.returncode == 0 and "101,301" in output,
