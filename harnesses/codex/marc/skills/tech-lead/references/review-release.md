@@ -54,6 +54,16 @@ always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16
   justification), resolve; repeat at every push.
   (origin: #125 · 2026-07-16) (origin: #139 · 2026-07-20) (origin: #216 · 2026-10-03)
   (origin: #378 · 2026-11-14) (origin: #419 · 2026-11-25)
+- **Record each ADVISE finding before merge.** In a PR, the SHA-bound
+  comment remains the gate input. The operator adds one short file per
+  finding to `docs/marc/` in that PR, recording the finding, affected repo
+  file, risk and SHA actually reviewed for that finding. Follow the
+  public artifact policy in the repository’s `docs/marc/README.md` and sanitize the
+  entry before pushing. If work remains, open a follow-up issue, link it in
+  the entry and update the entry through a reviewed PR when the issue closes.
+  A finding with no remaining work needs only the entry. If it cannot be
+  recorded safely in public, escalate before merge. Recheck both independent
+  reviews on the new HEAD after adding records. (origin: #171 · 2026-12-21)
 - **Verify review delivery and CI against the candidate.** Check that each
   marker is present on the PR and bound to HEAD using the merge gate.
   A returned report alone is not delivery; materialize report-only verdicts
