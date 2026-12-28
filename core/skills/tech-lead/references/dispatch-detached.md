@@ -10,7 +10,7 @@ Write the spec to a session scratch dir outside the working tree, mode `0600`, a
 pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
 spec file inside the tree can be committed by accident.
 
-Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out` or
+Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out`, `cancelled` or
 was `lost` (its runner died without a result), or reported `usage_limit`; `2` usage error, unknown job id or
 an unusable job store; `75` the wait timed out and the job is still `running`.
 A `usage_limit` line includes `retry_at` (the Codex-reported reset text or null).
@@ -37,6 +37,18 @@ all, it names the full `python3 <plugin-root>/scripts/dispatch_agent.py start`
 prefix. Turning the sandbox off for the whole session is the user's explicit
 choice, never a default. Codex refuses escalation under some approval policies
 (assumed: `approval_policy = "never"`), and there `start` cannot run.
+**Cancel one job on POSIX.** Run
+`python3 "{{ bundled_scripts_dir }}/dispatch_agent.py" cancel <job_id> --timeout 5`
+against the same job store. From outside the clone add `--store <dir>`.
+In Codex request the same one-call escalation as `start` when the sandbox
+makes the job store read-only. The caller publishes a request and the runner
+terminates its own child group with a bounded grace before escalation. Exit
+`0` reports a confirmed cancellation or an already terminal result. Exit
+`75` reports a request still pending, and `1` reports a lost job or an
+unconfirmed failure. If an older or stalled runner leaves it pending, ask the
+owner to inspect that job. `wait` returns `1` for `cancelled`; the full result
+contains attributable partial work when available. (origin: #496 · 2026-12-28)
+
 <!-- rules:origin-required -->
 - **Collect detached dispatches with `wait`, never with a polling loop.** Fan out
   with several `start` calls, then issue one `wait` over all job ids (`--any` to

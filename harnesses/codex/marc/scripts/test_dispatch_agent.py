@@ -1171,6 +1171,103 @@ def _pid_gone(pid: int, within: float) -> bool:
     return False
 
 
+
+def test_cooperative_cancel_jobs() -> None:
+    import time
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+
+    if da.fcntl is None:
+        return
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        repo = tmp / "repo"
+        _init_repo(repo)
+        bin_dir = tmp / "bin"
+        _make_stub_bin(bin_dir, ["copilot", "codex"])
+        # This target ignores TERM so the runner must use its bounded KILL
+        # fallback. The fixture starts no unmanaged descendant.
+        stub = bin_dir / "codex"
+        stub.write_text(stub.read_text().replace("for key in", """if opts.get("ignore_term"):
+    import signal, subprocess
+    from pathlib import Path
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    wt = Path(os.environ["CODEX_HOME"]) / "worktrees" / "target"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "worktree", "add", "--detach", "-q", str(wt), "HEAD"], check=True)
+    (wt / "partial.txt").write_text("fixture")
+for key in""", 1))
+        env = _job_env(bin_dir)
+        env["CODEX_HOME"] = str(tmp / "codex-home")
+        job_root = repo / ".git" / "marc" / "jobs"
+        active = []
+        try:
+            for label, seconds, extra in (("target", 8, "ignore_term=1"), ("sibling", 2, "")):
+                pidfile = tmp / label
+                launch = _cli(["start", "--role", "dev", "--harness", "codex" if extra else "copilot",
+                               "--prompt", f"sleep={seconds} pidfile={pidfile} {extra}"], repo, env)
+                check(launch.returncode == 0, f"cancel fixture {label} starts")
+                if launch.returncode:
+                    return
+                job = json.loads(launch.stdout)
+                active.append(job["job_id"])
+                deadline = time.monotonic() + 3
+                while not pidfile.exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                check(pidfile.exists(), f"cancel fixture {label} entered the harness")
+            target, sibling = active
+            target_dir = job_root / target
+            meta_path = target_dir / "job.json"
+            data = json.loads(meta_path.read_text())
+            data["pid"] = int((tmp / "sibling").read_text())  # unrelated PID, never used
+            meta_path.write_text(json.dumps(data))
+            cancel = _cli(["cancel", target, "--timeout", "4"], repo, env)
+            result = json.loads((target_dir / "result.json").read_text())
+            check(cancel.returncode == 0 and json.loads(cancel.stdout)["status"] == "cancelled"
+                  and result["status"] == "cancelled" and result["success"] is False,
+                  "cooperative cancel reaps the TERM-resistant target and records cancelled")
+            partial_paths = result.get("partial_work", {}).get("worktrees", [])
+            check(len(partial_paths) == 1 and "partial.txt" in partial_paths[0]["git_status"],
+                  "cancel retains attributable partial work with the Codex writer result")
+            check(report.report(job_root, 1)["roles"]["dev"]["statuses"].get("cancelled") == 1,
+                  "role usage report preserves cancelled as a terminal status")
+            wait = _cli(["wait", target, "--timeout", "0"], repo, env)
+            check(wait.returncode == 1 and json.loads(wait.stdout)["status"] == "cancelled",
+                  "wait returns 1 for a cancelled job")
+            again = _cli(["cancel", target, "--timeout", "0"], repo, env)
+            check(again.returncode == 0 and json.loads(again.stdout)["status"] == "cancelled",
+                  "repeated cancel is idempotent")
+            done = _cli(["wait", sibling, "--timeout", "5"], repo, env)
+            check(done.returncode == 0 and not (job_root / sibling / da.CANCEL_NAME).exists(),
+                  "sibling runs to success even when its PID appears in target metadata")
+            complete = _cli(["cancel", sibling], repo, env)
+            check(complete.returncode == 0 and not (job_root / sibling / da.CANCEL_NAME).exists(),
+                  "cannot create a request for an already finished job")
+
+            legacy = job_root / "20261228-010000-aabbccdd"
+            legacy.mkdir(mode=0o700)
+            (legacy / "job.json").write_text(json.dumps({"job_id": legacy.name}))
+            lock = legacy / da.LOCK_NAME
+            with lock.open("w") as fh:
+                da.fcntl.flock(fh, da.fcntl.LOCK_EX)
+                old = _cli(["cancel", legacy.name, "--timeout", "0.1", "--store", str(job_root)], tmp, env)
+                check(old.returncode == 75 and json.loads(old.stdout)["status"] == "cancel_pending"
+                      and not (legacy / "result.json").exists(),
+                      "no confirmation from a legacy or stuck runner remains pending without a fabricated result")
+            missing = _cli(["cancel", legacy.name, "--timeout", "0"], repo, env)
+            check(missing.returncode == 1 and json.loads(missing.stdout)["status"] == "lost",
+                  "cancel reports a released lock without a terminal result as lost")
+            outside = tmp / "outside"
+            outside.mkdir()
+            alias = job_root / "20261228-010001-aabbccdd"
+            alias.symlink_to(outside, target_is_directory=True)
+            bad = _cli(["cancel", alias.name, "--timeout", "0"], repo, env)
+            check(bad.returncode == 2 and not list(outside.iterdir()), "cancel refuses symlinked job directories")
+        finally:
+            # Fixture jobs are bounded, and only these exact IDs are waited.
+            if active:
+                _cli(["wait", *active, "--timeout", "10"], repo, env)
+
 def test_start_wait_jobs() -> None:
     """start/wait detached jobs with a real stub subprocess (#352)."""
     import signal
@@ -2885,6 +2982,7 @@ def _run_all() -> int:
     test_codex_readonly_opt_in()
     test_model_matrix_385()
     test_start_wait_jobs()
+    test_cooperative_cancel_jobs()
     test_arch_role_388()
     test_codex_writer_timeout_sandbox_partial_401()
     test_harness_detect_409()

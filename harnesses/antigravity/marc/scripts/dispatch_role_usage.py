@@ -23,7 +23,7 @@ MAX_RESULT_BYTES = 32 * 1024 * 1024
 FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 DIR_FLAGS = FILE_FLAGS | getattr(os, "O_DIRECTORY", 0)
 HARNESSES = {"claude-code", "codex", "antigravity", "copilot"}
-TERMINAL = {"succeeded", "failed", "timed_out", "usage_limit"}
+TERMINAL = {"succeeded", "failed", "timed_out", "usage_limit", "cancelled"}
 COVERAGE = "retained detached jobs only; native/synchronous dispatch and trigger eligibility are unknown"
 
 
