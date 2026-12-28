@@ -1550,9 +1550,12 @@ def dispatch(
         return result
     if timeout is None:
         timeout = result["default_timeout"]
+    cwd = Path.cwd()
+    audit_enabled = _dispatch_audit_enabled(result, cwd)
     started = time.time()
     result = execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
-    _record_dispatch_audit(result, Path.cwd(), started, _new_job_id())
+    if audit_enabled:
+        _record_dispatch_audit(result, cwd, started, _new_job_id())
     return result
 
 
@@ -2182,6 +2185,19 @@ def _run_audit_metrics(result: dict) -> dict:
     return metrics
 
 
+def _dispatch_audit_enabled(prepared: dict, cwd: Path) -> bool:
+    """Capture checkout telemetry consent before executing an external writer."""
+    role = prepared.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    if not role or role in READ_ONLY_ROLES or prepared.get("harness") not in ("codex", "claude-code", "antigravity"):
+        return False
+    try:
+        config = parse_toml(find_team_toml(start_dir=cwd)).get("telemetry")
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("enabled") is True
+
+
 def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
                            *, detached: bool = False) -> None:
     """Record only allowlisted run metadata for an opted-in external writer."""
@@ -2191,9 +2207,6 @@ def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
     if not role or role in READ_ONLY_ROLES or harness not in ("codex", "claude-code", "antigravity"):
         return
     try:
-        config = parse_toml(find_team_toml(start_dir=cwd)).get("telemetry")
-        if not isinstance(config, dict) or config.get("enabled") is not True:
-            return
         metrics = _run_audit_metrics(result)
         row = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
@@ -2500,6 +2513,7 @@ def start_job(
             "cwd": str(workdir),
             "prompt": prompt,
             "prepared": prepared,
+            "audit_enabled": _dispatch_audit_enabled(prepared, workdir),
         })
         meta = {
             "job_id": job_id,
@@ -2726,6 +2740,7 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
 
     spec = _read_json(job_dir / "spec.json") or {}
     prepared: Any = spec.get("prepared")
+    audit_enabled = spec.get("audit_enabled") is True
     try:
         prepared = _validate_spec(spec)
         result = execute_prepared(prepared, timeout=float(spec.get("timeout", 300.0)),
@@ -2739,7 +2754,7 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
     result["status"] = _status_of_result(result)
     meta = _read_json(job_dir / "job.json") or {}
     started = meta.get("started_at")
-    if type(started) in (int, float) and 0 <= started < _INT_CAP:
+    if audit_enabled and type(started) in (int, float) and 0 <= started < _INT_CAP:
         _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
     _write_json_atomic(job_dir / "result.json", result)
     return EXIT_OK

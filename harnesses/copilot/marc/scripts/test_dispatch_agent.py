@@ -2893,6 +2893,13 @@ def test_dispatch_run_audit():
               patch.object(da, "_new_job_id", return_value=ident)):
             da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
             check(not (jobs.parent / "usage").exists(), "dispatch audit is default opt-in only")
+            def enable_during_run(command, **kwargs):
+                config.write_text("[telemetry]\nenabled = true\n")
+                return execute(command, **kwargs)
+
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=enable_during_run)
+            check(not (jobs.parent / "usage").exists(),
+                  "enabling telemetry during a writer run does not opt that run in")
             config.write_text("[telemetry]\nenabled = true\n")
             result = da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
             if da.fcntl is not None:
