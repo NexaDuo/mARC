@@ -2948,7 +2948,7 @@ def test_dispatch_run_audit():
                       "enabling telemetry inside a detached writer does not opt in that run")
                 result_path = results[1]
                 store = result_path.parent.parent
-                legacy_id = "20261228-040551-fedcba98"
+                legacy_id = da._new_job_id()
                 legacy_dir = store / legacy_id
                 legacy_dir.mkdir(mode=0o700)
                 (legacy_dir / da.LOCK_NAME).touch(mode=0o600)
@@ -3009,6 +3009,12 @@ def test_dispatch_run_audit():
     overlap = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": overlapping})
     check("tool_calls" not in overlap and "test_invocations" not in overlap,
           "overlapping Codex turns cannot establish complete counts")
+    future_tool = json.dumps({"type": "item.completed", "item": {"id": "n", "type": "future_tool"}})
+    future = da._run_audit_metrics({"harness": "codex", "success": True,
+                                   "stdout": "\n".join([*stdout.splitlines()[:-1], future_tool,
+                                                        json.dumps(events[-1])])})
+    check("tool_calls" not in future and "test_invocations" not in future,
+          "unknown Codex item kinds leave observed counter coverage unavailable")
     for invalid_item in (None, {}, {"type": "command_execution"},
                          {"type": "command_execution", "id": "v", "status": "completed"}):
         invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})

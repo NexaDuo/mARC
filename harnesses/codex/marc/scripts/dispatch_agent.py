@@ -2159,7 +2159,10 @@ def _run_audit_metrics(result: dict) -> dict:
             intact = False
             continue
         kind = item["type"]
+        if kind in ("agent_message", "reasoning", "todo_list", "error"):
+            continue
         if kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
+            intact = False
             continue
         intact = intact and started
         ident = item.get("id")
