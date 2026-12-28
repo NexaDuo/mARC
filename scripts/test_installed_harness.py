@@ -478,7 +478,10 @@ def run_hooks(ad: Adapter, plugin: str, seed: str) -> None:
 
 
 INVOCATION = re.compile(r'python3 "(.+?)/([A-Za-z0-9_.\-]+\.py)"')
-FENCE = re.compile(r"(?ms)^```[^\n]*\n(.*?)^```")
+FENCE = re.compile(
+    r"(?ms)^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^\n]*\n"
+    r"(?P<body>.*?)^ {0,3}(?P=fence)(?P=mark)*[ \t]*(?=\r?$)"
+)
 
 
 def resolve_invocations(text: str, expr: str) -> list:
@@ -486,7 +489,7 @@ def resolve_invocations(text: str, expr: str) -> list:
     assigns `S="<resolver>"` before the use (#378 SEC-3/REV-2: each agent
     shell call starts fresh). Mirrors scripts/test_agy_script_root.py."""
     out = []
-    for block in [m.group(1) for m in FENCE.finditer(text)] + [FENCE.sub("", text)]:
+    for block in [m.group("body") for m in FENCE.finditer(text)] + [FENCE.sub("", text)]:
         assign = block.find(f'S="{expr}"')
         for m in INVOCATION.finditer(block):
             e = m.group(1)
@@ -509,6 +512,7 @@ def run_scripts(ad: Adapter, plugin: str, seed: str) -> None:
           f"{ad.name}: guard rejects $S set only in another fenced block (negative)")
     names = sorted({n for _, n in refs})
     check(len(names) >= 3, f"{ad.name}: bundled-script references found in the installed skills: {names}")
+    names = sorted(set(names) | {"release_verify.py"})
     for rel, text in texts.items():
         if CWD_FALLBACK.search(text):
             check(False, f"{ad.name}: {rel} carries a cwd fallback for bundled scripts")

@@ -5,7 +5,7 @@ One call replaces the prose procedure in `references/review-release.md`:
 
     python3 merge_gate.py --pr N [--expect-reviewer sec=H/ID] [--expect-reviewer rev=H/ID] [--json]
 
-It reads `gh pr view N --json comments,headRefOid,reviewDecision,mergeStateStatus,state`
+It reads `gh pr view N --json comments,headRefOid,reviewDecision,mergeStateStatus,state,url`
 plus the PR's review threads (GraphQL `reviewThreads`) and decides:
 
   * `## marc:sec review` / `## marc:rev review` (and the legacy `@` forms) markers count only from a trusted
@@ -72,6 +72,7 @@ import re
 import subprocess
 import sys
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 import execution_evidence
 from marker_detection import detection_lines
@@ -278,15 +279,30 @@ def adjudicate(pr: dict, threads: list, expect_reviewer: Optional[dict] = None) 
     }
 
 
+def api_runner(run: Runner, hostname: Optional[str]) -> Runner:
+    """Bind subsequent GitHub reads to the server that supplied the PR."""
+    if not hostname:
+        return run
+
+    def host_run(cmd: list) -> str:
+        return run([*cmd, "--hostname", hostname]) if cmd[:2] == ["gh", "api"] else run(cmd)
+
+    return host_run
+
+
 def fetch(run: Runner, pr: int, repo: Optional[str]) -> tuple[dict, list]:
     flag = ["--repo", repo] if repo else []
     pr_json = json.loads(run(["gh", "pr", "view", str(pr), "--json",
-                              "comments,headRefOid,reviewDecision,mergeStateStatus,state"] + flag))
-    if not repo:
-        repo = run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).strip()
-    owner, name = repo.split("/", 1)
-    pr_json["repository"] = repo
-    return pr_json, fetch_threads(run, owner, name, pr)
+                              "comments,headRefOid,reviewDecision,mergeStateStatus,state,url"] + flag))
+    url = urlsplit(pr_json.get("url") or "")
+    match = re.fullmatch(r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)", url.path)
+    if (url.scheme != "https" or not url.hostname or url.username or url.password
+            or not match or int(match[3]) != pr):
+        raise RuntimeError("PR metadata did not identify the requested pull request")
+    owner, name = match[1], match[2]
+    pr_json["repository"] = f"{owner}/{name}"
+    pr_json["hostname"] = url.hostname
+    return pr_json, fetch_threads(api_runner(run, url.hostname), owner, name, pr)
 
 
 def fetch_threads(run: Runner, owner: str, name: str, pr: int) -> list:
@@ -295,7 +311,7 @@ def fetch_threads(run: Runner, owner: str, name: str, pr: int) -> list:
     threads: list = []
     after: Optional[str] = None
     for _ in range(MAX_THREAD_PAGES):
-        cmd = ["gh", "api", "graphql", "-F", f"owner={owner}", "-F", f"repo={name}",
+        cmd = ["gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"repo={name}",
                "-F", f"n={pr}", "-f", f"query={THREADS_QUERY}"]
         if after:
             cmd += ["-f", f"after={after}"]
@@ -379,12 +395,13 @@ def main(argv: Optional[list] = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     res = adjudicate(pr_json, threads, expect)
-    lint = workflow_lint.check(_default_runner, pr_json["repository"], a.pr, res["head"])
+    run = api_runner(_default_runner, pr_json.get("hostname"))
+    lint = workflow_lint.check(run, pr_json["repository"], a.pr, res["head"])
     res["workflow_lint"] = lint
     if lint["blocking"]:
         res["blockers"].append(f"workflow lint {lint['state']}; see diagnostic above")
         res["ok"] = False
-    evidence = execution_evidence.check(_default_runner, pr_json["repository"], a.pr,
+    evidence = execution_evidence.check(run, pr_json["repository"], a.pr,
                                         res["head"], pr_json.get("comments") or [], TRUSTED,
                                         expected_base=lint.get("base_sha"))
     res["execution_evidence"] = evidence
