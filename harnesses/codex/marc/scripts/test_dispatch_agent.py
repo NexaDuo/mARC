@@ -2971,6 +2971,10 @@ def test_dispatch_run_audit():
     pending = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": missing_completion})
     check("tool_calls" not in pending and "test_invocations" not in pending,
           "a completed turn with an unfinished tool leaves both counters unavailable")
+    overlapping = "\n".join(json.dumps(event) for event in (events[0], events[0], events[-1]))
+    overlap = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": overlapping})
+    check("tool_calls" not in overlap and "test_invocations" not in overlap,
+          "overlapping Codex turns cannot establish complete counts")
     for invalid_item in (None, {}, {"type": "command_execution"},
                          {"type": "command_execution", "id": "v", "status": "completed"}):
         invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})

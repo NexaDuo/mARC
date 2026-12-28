@@ -2142,11 +2142,11 @@ def _run_audit_metrics(result: dict) -> dict:
             intact = False
             continue
         if event["type"] == "turn.started":
+            intact = intact and not started
             started, completed = True, False
-        elif event["type"] == "turn.failed":
-            started = completed = False
-        elif event["type"] == "turn.completed":
-            completed = started
+        elif event["type"] in ("turn.failed", "turn.completed"):
+            intact = intact and started and not pending
+            completed = event["type"] == "turn.completed"
             started = False
         event_type = event["type"]
         if event_type not in ("item.started", "item.updated", "item.completed"):
@@ -2158,6 +2158,7 @@ def _run_audit_metrics(result: dict) -> dict:
         kind = item["type"]
         if kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
             continue
+        intact = intact and started
         ident = item.get("id")
         if not isinstance(ident, str) or not ident:
             intact = False
