@@ -103,7 +103,7 @@ requirements for repositories without those environments.
 Read the full authoritative protocol in
 [concurrent-operators.md](references/concurrent-operators.md) before claiming
 or dispatching mutating work. It covers trusted claim/withdrawal markers,
-tie-breaks, worktree ownership, and human adjudication of stale claims.
+tie-breaks, worktree ownership, and evidence-based claim recovery.
 This heading preserves the routing point used by existing AGENTS.md links.
 
 ### Requests from an engineering director
