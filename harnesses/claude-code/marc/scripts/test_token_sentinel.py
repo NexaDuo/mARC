@@ -336,8 +336,12 @@ def test_codex_session_guard():
         moved = state_file.parent.with_name("moved-checkpoint")
         state_file.parent.rename(moved)
         state_file.parent.symlink_to(moved, target_is_directory=True)
-        check(run(session_id=alternate, transcript_path=str(path)) == "",
-              "Codex hook refuses a symlinked checkpoint directory")
+        new_session = "12345678-abcd-1234-abcd-123456789ac1"
+        valid_path = sessions / path.name.replace(session, new_session)
+        valid_path.write_text(suffix + "\n")
+        check(run(session_id=new_session, transcript_path=str(valid_path)) == ""
+              and not list(moved.glob(f"{new_session}.*")),
+              "Codex hook refuses a symlinked checkpoint directory for a valid rollout")
 
 
 
