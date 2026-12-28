@@ -558,46 +558,12 @@ def main() -> int:
                 check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
                       "FIFO swap between lstat and open rejected without blocking")
 
-    # #76: discover only this project, and recover after oversized JSONL.
+    # #76: manual reports require an explicit input, and oversized JSONL is skipped.
+    manual = subprocess.run([sys.executable, SENTINEL, "--harness", "claude-code"],
+                            capture_output=True, text=True)
+    check(manual.returncode == 2 and not manual.stdout and "explicit" in manual.stderr,
+          "manual diagnostics require an explicit session path")
     with tempfile.TemporaryDirectory() as td:
-        with patch.object(ts.os.path, "expanduser", return_value=td):
-            import pathlib
-            other = pathlib.Path(td, ".claude", "projects", "other")
-            other.mkdir(parents=True)
-            (other / "session.jsonl").touch()
-            check(ts.newest_session_log("/own") is None,
-                  "implicit discovery never falls back to another project")
-            if os.name == "posix":
-                own = other.parent / ts.encoded_project_dir("/own")
-                own.symlink_to(other, target_is_directory=True)
-                check(ts.newest_session_log("/own") is None,
-                      "implicit discovery rejects a linked project directory")
-                own.unlink()
-                own.mkdir()
-                (own / "link.jsonl").symlink_to(other / "session.jsonl")
-                check(ts.newest_session_log("/own") is None,
-                      "implicit discovery ignores linked transcript files")
-                race = own / "race.jsonl"
-                race.write_text("{}\n")
-                real_open = os.open
-
-                def swap_entry(name, flags, *args, **kwargs):
-                    if name == race.name:
-                        race.unlink()
-                        race.symlink_to(other / "session.jsonl")
-                    return real_open(name, flags, *args, **kwargs)
-
-                with patch.object(ts.os, "open", side_effect=swap_entry):
-                    check(ts.newest_session_log("/own") is None,
-                          "implicit discovery rejects a transcript swapped after enumeration")
-                race.unlink()
-                race.write_text('{"type":"user","message":{"content":"own"}}\n')
-                label, stream = ts.newest_session_log("/own")
-                with stream:
-                    race.unlink()
-                    race.symlink_to(other / "session.jsonl")
-                    check(ts.analyze(label, stream=stream)[0]["prompt"] == "own",
-                          "implicit analysis uses the pinned open transcript")
         transcript = os.path.join(td, "bounded.jsonl")
         with open(transcript, "wb") as fh:
             fh.write(b"x" * 140000 + b"\n")

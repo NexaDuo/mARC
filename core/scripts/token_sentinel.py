@@ -12,8 +12,8 @@ dispatch bounds.
 Two modes share ONE counting implementation (DRY):
 
   * MANUAL CLI (default) — the operator diagnostic added in #69. Prints a
-    per-turn table. Unchanged behaviour.
-        python3 token_sentinel.py [SESSION.jsonl] [--calls N] [--tokens N]
+    per-turn table for the supplied transcript.
+        python3 token_sentinel.py SESSION.jsonl [--calls N] [--tokens N]
 
   * PostToolUse HOOK (`--hook`, origin: #71, #73) — warn-only, non-blocking
     automatic guards. Reads the hook's stdin JSON, inspects `transcript_path`,
@@ -38,10 +38,8 @@ Two modes share ONE counting implementation (DRY):
         <hook-json-on-stdin> | python3 token_sentinel.py --hook
 
 Usage (CLI):
-    python3 token_sentinel.py [SESSION.jsonl]
-      SESSION.jsonl   explicit path to a session log; if omitted, the newest
-                      `.jsonl` for the current working directory's project under
-                      ~/.claude/projects/<encoded>/ is used.
+    python3 token_sentinel.py SESSION.jsonl
+      SESSION.jsonl   explicit path to the session log to analyze.
 
     Thresholds (override with flags; the CLI reads only these flags, not the
     env var below — that applies to the `--hook` path):
@@ -67,11 +65,9 @@ import hashlib
 import json
 import math
 import os
-import re
 import stat
 import sys
 import tempfile
-from contextlib import nullcontext
 
 # --- Automatic-guard tuning (origin: #71) ----------------------------------
 # Consecutive assistant tool-call API requests within one user turn that trip
@@ -123,63 +119,6 @@ DEFAULT_CLI_TOKENS_THRESHOLD = 130_000
 # below this floor is too small to be worth a nudge. Override with the env var.
 DEFAULT_SWITCH_MIN_CACHE_WRITE = 20_000
 SWITCH_MIN_CACHE_WRITE_ENV = "MARC_MODEL_SWITCH_MIN_CACHE_WRITE"
-
-
-def encoded_project_dir(cwd: str) -> str:
-    """Mirror Claude Code's project-dir encoding: non-alphanumerics -> '-'."""
-    return re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(cwd))
-
-
-def newest_session_log(cwd: str):
-    """Return the path label and owned open stream for an implicit transcript."""
-    root = os.path.join(os.path.expanduser("~"), ".claude", "projects")
-    project = os.path.join(root, encoded_project_dir(cwd))
-    dir_fd = None
-    fd = None
-    try:
-        directory = os.lstat(project)
-        if not stat.S_ISDIR(directory.st_mode):
-            return None
-        if os.name == "posix":
-            dir_fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            if not os.path.samestat(directory, os.fstat(dir_fd)):
-                return None
-        with os.scandir(dir_fd if dir_fd is not None else project) as entries:
-            newest = None
-            for entry in entries:
-                if not entry.name.endswith(".jsonl"):
-                    continue
-                info = entry.stat(follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    continue
-                if newest is None or info.st_mtime_ns > newest[1].st_mtime_ns:
-                    newest = entry.name, info
-        if newest is None:
-            return None
-        name, expected = newest
-        path = os.path.join(project, name)
-        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                 | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        fd = os.open(name, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(path, flags)
-        actual = os.fstat(fd)
-        if (not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1
-                or not os.path.samestat(expected, actual)):
-            return None
-        if dir_fd is None:
-            current_dir = os.lstat(project)
-            if (not stat.S_ISDIR(current_dir.st_mode)
-                    or not os.path.samestat(directory, current_dir)):
-                return None
-        stream = os.fdopen(fd, "rb")
-        fd = None
-        return path, stream
-    except OSError:
-        return None
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if dir_fd is not None:
-            os.close(dir_fd)
 
 
 def is_real_user_turn(rec: dict) -> bool:
@@ -294,9 +233,9 @@ MAX_SUBAGENT_FILE_BYTES = 64 * 1024 * 1024
 MAX_TRANSCRIPT_LINE_BYTES = 64 * 1024 * 1024
 
 
-def transcript_lines(path: str, stream=None):
+def transcript_lines(path: str):
     """Yield complete bounded JSONL records, discarding oversized lines."""
-    with (open(path, "rb") if stream is None else nullcontext(stream)) as fh:
+    with open(path, "rb") as fh:
         while line := fh.readline(MAX_TRANSCRIPT_LINE_BYTES + 1):
             if len(line) <= MAX_TRANSCRIPT_LINE_BYTES:
                 yield line
@@ -306,7 +245,7 @@ def transcript_lines(path: str, stream=None):
 
 
 
-def analyze(path: str, include_subagents: bool = False, *, stream=None):
+def analyze(path: str, include_subagents: bool = False):
     """Fold a session .jsonl into per-turn stats. Shared by the CLI and the hook.
 
     Each turn dict carries:
@@ -413,7 +352,7 @@ def analyze(path: str, include_subagents: bool = False, *, stream=None):
             for field in ttl_fields:
                 combined_ttl[field] = max(combined_ttl.get(field, 0), _safe_int(ttl.get(field)))
 
-    for line in transcript_lines(path, stream):
+    for line in transcript_lines(path):
         line = line.strip()
         if not line:
             continue
@@ -813,7 +752,7 @@ def run_hook(stdin_text: str) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Per-turn token/tool-call sentinel for Claude Code logs.")
-    ap.add_argument("session", nargs="?", help="path to a session .jsonl (default: newest for this project)")
+    ap.add_argument("session", nargs="?", help="explicit path to a session .jsonl (required outside --hook)")
     ap.add_argument("--calls", type=int, default=DEFAULT_HOOK_THRESHOLD,
                     help="flag turns above this tool-call count")
     ap.add_argument("--tokens", type=int, default=DEFAULT_CLI_TOKENS_THRESHOLD,
@@ -837,20 +776,14 @@ def main(argv=None) -> int:
         except Exception:  # noqa: BLE001 — a hook must never break a tool call.
             return 0
 
-    if args.session:
-        path = args.session
-        if not os.path.isfile(path):
-            print(f"not a file: {path}", file=sys.stderr)
-            return 2
-        turns = analyze(path)
-    else:
-        selected = newest_session_log(os.getcwd())
-        if selected is None:
-            print("no session .jsonl found (pass an explicit path)", file=sys.stderr)
-            return 2
-        path, stream = selected
-        with stream:
-            turns = analyze(path, stream=stream)
+    path = args.session
+    if not path:
+        print("pass an explicit session .jsonl path", file=sys.stderr)
+        return 2
+    if not os.path.isfile(path):
+        print(f"not a file: {path}", file=sys.stderr)
+        return 2
+    turns = analyze(path)
     print(f"session: {path}")
     print(f"turns:   {len(turns)}   thresholds: >{args.calls} calls, >{args.tokens} weighted "
           f"tokens (manual diagnostic only, origin: #81; the paired hook-side "
