@@ -590,9 +590,14 @@ def main() -> int:
                 check(os.stat(os.path.dirname(state)).st_mode & 0o777 == 0o700,
                       "debounce directory is private per uid")
                 os.chmod(os.path.dirname(state), 0o755)
-                check(not ts.should_warn(model=OPUS, count=25, threshold=25,
-                                         turn_index=0, session_key="session"),
-                      "unsafe debounce directory refused")
+                check(ts.should_warn(model=OPUS, count=25, threshold=25,
+                                     turn_index=0, session_key="session"),
+                      "runaway warning survives an unsafe debounce directory")
+                check(ts.should_warn_switch(session_key="session", turn_index=0,
+                                            from_model=OPUS, to_model=SONNET),
+                      "switch warning survives an unsafe debounce directory")
+                check(not os.listdir(os.path.dirname(state)),
+                      "unsafe debounce directory receives no writes")
 
     # --- #386 REV-2: an unsupported harness is a silent no-op hook / CLI exit 2
     for label, argv, want_rc in (

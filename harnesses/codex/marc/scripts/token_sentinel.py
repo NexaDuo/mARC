@@ -564,7 +564,8 @@ def should_warn(*, model: str, count: int, threshold: int, turn_index: int,
     try:
         state_path = _state_path(session_key)
     except OSError:
-        return False
+        # Still warn when the private debounce cache is unavailable.
+        return True
     state = _load_state(state_path)
     same_turn = state.get("turn") == turn_index
     warned_band = state.get("band", 0) if same_turn else 0
@@ -655,7 +656,8 @@ def should_warn_switch(*, session_key: str, turn_index: int,
     try:
         path = _state_path(session_key, kind="switch")
     except OSError:
-        return False
+        # Still warn when the private debounce cache is unavailable.
+        return True
     state = _load_state(path)
     if (state.get("turn") == turn_index
             and state.get("from") == from_model
