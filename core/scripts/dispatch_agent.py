@@ -2144,19 +2144,28 @@ def _run_audit_metrics(result: dict) -> dict:
             completed = False
         elif event.get("type") == "turn.completed":
             completed = True
+        if event["type"] != "item.completed":
+            continue
         item = event.get("item")
-        if event.get("type") != "item.completed" or not isinstance(item, dict):
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            intact = False
             continue
-        kind, ident = item.get("type"), item.get("id")
-        if (not isinstance(kind, str) or not isinstance(ident, str)
-                or kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change")):
+        kind = item["type"]
+        if kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
             continue
+        ident = item.get("id")
+        if not isinstance(ident, str) or not ident:
+            intact = False
+            continue
+        if kind == "command_execution":
+            command, status, code = item.get("command"), item.get("status"), item.get("exit_code")
+            if status not in ("completed", "failed") or (
+                    status == "completed" and (not isinstance(command, str) or type(code) is not int)):
+                intact = False
+                continue
+            if status == "completed" and code not in (126, 127) and _is_test_invocation(command):
+                tests.add(ident)
         tools.add(ident)
-        command = item.get("command")
-        if (kind == "command_execution" and item.get("status") == "completed"
-                and type(item.get("exit_code")) is int and item["exit_code"] not in (126, 127)
-                and isinstance(command, str) and _is_test_invocation(command)):
-            tests.add(ident)
     if intact and completed and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
         metrics["test_invocations"] = len(tests)

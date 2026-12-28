@@ -2938,6 +2938,13 @@ def test_dispatch_run_audit():
                                        "stdout": '{"type":"item.completed",\n' + stdout})
     check("tool_calls" not in incomplete and "test_invocations" not in incomplete,
           "malformed Codex event leaves totals unavailable even after successful completion")
+    for invalid_item in (None, {}, {"type": "command_execution"},
+                         {"type": "command_execution", "id": "v", "status": "completed"}):
+        invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})
+        counters = da._run_audit_metrics({"harness": "codex", "success": True,
+                                         "stdout": invalid_event + "\n" + stdout})
+        check("tool_calls" not in counters and "test_invocations" not in counters,
+              f"invalid Codex completion leaves totals unavailable: {invalid_item!r}")
     with patch.object(report, "report", return_value={"store_status": "unreadable",
                                                        "run_audit_status": "ok", "runs": []}):
         with patch.object(sys, "stdout", new_callable=io.StringIO):
