@@ -2381,12 +2381,23 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                             or result_info.st_mtime_ns != entries["result.json"].st_mtime_ns):
                         continue
                     if not dry_run:
-                        # No recursive removal. Keep result and lock until the
-                        # data files have been removed so an early failure can retry.
-                        for filename in ("spec.json", "job.json", "runner.log", "result.json", LOCK_NAME):
+                        # Keep the visible job eligible for retry until all
+                        # payload files are gone. Then move just the terminal
+                        # result and lock out of the visible namespace together.
+                        for filename in ("spec.json", "job.json", "runner.log"):
                             if filename in entries:
                                 os.unlink(filename, dir_fd=dfd)
-                        os.rmdir(name, dir_fd=root_fd)
+                        current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                        if not os.path.samestat(info, current):
+                            raise OSError("job directory changed during pruning")
+                        retired = f".retired-{name}-{os.urandom(8).hex()}"
+                        os.rename(name, retired, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                        os.unlink(LOCK_NAME, dir_fd=dfd)
+                        os.unlink("result.json", dir_fd=dfd)
+                        current = os.stat(retired, dir_fd=root_fd, follow_symlinks=False)
+                        if not os.path.samestat(info, current):
+                            raise OSError("retired directory changed during pruning")
+                        os.rmdir(retired, dir_fd=root_fd)
                     report["jobs"].append(name)
             except (FileNotFoundError, NotADirectoryError, BlockingIOError, ValueError, RecursionError):
                 continue

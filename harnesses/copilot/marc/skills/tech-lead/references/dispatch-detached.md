@@ -60,4 +60,6 @@ its retention window closes. Local retention does not change published
 reviews or evidence. Run `dispatch_agent.py prune --dry-run` to list eligible
 job IDs without deleting them, or `dispatch_agent.py prune --older-than DAYS`
 to apply a different retention period to the current store. A retention
-failure warns on stderr and does not stop dispatch.
+failure warns on stderr and does not stop dispatch. If final cleanup fails
+after the job is removed from the visible store, a hidden retirement directory
+can retain the terminal result or lock for manual inspection.

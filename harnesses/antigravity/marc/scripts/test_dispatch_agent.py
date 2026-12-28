@@ -2932,6 +2932,20 @@ def test_job_retention():
             da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
             check(da.prune_jobs(root, 0.5, dry_run=True)["jobs"] == [recent.name],
                   "retention supports an explicit days threshold")
+        retry = make_job(10)
+        real_unlink = os.unlink
+
+        def deny_payload(name, *args, **kwargs):
+            if name == "spec.json":
+                raise PermissionError("fixture")
+            return real_unlink(name, *args, **kwargs)
+
+        with patch.object(da.os, "unlink", side_effect=deny_payload):
+            check(retry.name in da.prune_jobs(root)["failed"]
+                  and (retry / "result.json").exists() and (retry / "lock").exists(),
+                  "payload removal failure keeps the terminal job eligible for retry")
+        check(retry.name in da.prune_jobs(root)["jobs"],
+              "a subsequent prune retries failed payload removal")
         with patch.object(da, "jobs_root", return_value=root):
             check(da.main(["prune", "--older-than", "nan"]) == 2,
                   "prune rejects nonfinite days")
