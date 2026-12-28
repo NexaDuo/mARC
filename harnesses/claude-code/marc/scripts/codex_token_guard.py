@@ -25,25 +25,39 @@ SESSION_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
+@contextlib.contextmanager
 def _rollout(payload, session):
     raw = payload.get("transcript_path")
     if not isinstance(raw, str) or not Path(raw).is_absolute():
-        return None
-    home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).resolve()
+        raise ValueError("missing rollout path")
+    home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).absolute()
     path = Path(raw)
-    root = home / "sessions"
-    # Require the current session's standard filename under CODEX_HOME.
-    # Resolving the parent separately also works when CODEX_HOME itself is an alias.
-    parent = path.parent.resolve(strict=True)
-    if not parent.is_relative_to(root) or not re.fullmatch(
-            rf"rollout-\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}-{session}\.jsonl", path.name):
-        return None
-    return parent / path.name
+    for root in (home, home.resolve()):
+        if path.is_relative_to(root / "sessions"):
+            relative = path.relative_to(root / "sessions")
+            break
+    else:
+        raise ValueError("rollout outside sessions")
+    if ".." in relative.parts or not re.fullmatch(
+            rf"rollout-\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}-\d{{2}}-\d{{2}}-{session}\.jsonl", relative.name):
+        raise ValueError("invalid rollout name")
+
+    # Pin the Codex home and every descendant directory before opening the
+    # leaf, so swaps or symlinks below the configured home cannot escape it.
+    flags = os.O_RDONLY | os.O_DIRECTORY | OPEN_FLAGS
+    with contextlib.ExitStack() as stack:
+        fd = os.open(home.resolve(), flags)
+        stack.callback(os.close, fd)
+        for part in ("sessions", *relative.parts[:-1]):
+            fd = os.open(part, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+        with _regular(relative.name, dir_fd=fd) as source:
+            yield source
 
 
 @contextlib.contextmanager
-def _regular(path, flags=os.O_RDONLY):
-    fd = os.open(path, flags | OPEN_FLAGS, 0o600)
+def _regular(path, flags=os.O_RDONLY, *, dir_fd=None):
+    fd = os.open(path, flags | OPEN_FLAGS, 0o600, dir_fd=dir_fd)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
@@ -78,17 +92,21 @@ def _session_threshold(payload):
 
 
 def _usage(line):
-    if b'"token_count"' not in line:
+    if b'"token_count"' not in line and b'"token_usage_record"' not in line:
         return None
     try:
         event = json.loads(line)
         payload = event["payload"]
-        if event["type"] != "event_msg" or payload["type"] != "token_count":
+        if event["type"] == "token_usage_record":
+            # Modern Codex appends this before PostToolUse. The public
+            # token_count event can arrive after the hook for the same call.
+            cumulative, call = payload["thread_token_usage"], payload["usage"]
+        elif event["type"] == "event_msg" and payload["type"] == "token_count":
+            info = payload["info"]
+            cumulative, call = info["total_token_usage"], info["last_token_usage"]
+        else:
             return None
-        info = payload["info"]
-        total = info["total_token_usage"]["input_tokens"]
-        cache = info["total_token_usage"]["cached_input_tokens"]
-        current = info["last_token_usage"]["input_tokens"]
+        total, cache, current = cumulative["input_tokens"], cumulative["cached_input_tokens"], call["input_tokens"]
         if (all(type(n) is int and 0 <= n < (1 << 63) for n in (total, cache, current))
                 and cache <= total):
             return total, cache, current
@@ -115,29 +133,27 @@ def _scan(fd, size, state):
         # Skip an oversized line without keeping text or rereading its prefix.
         state["offset"] += len(raw)
         state["discard"] = True
-    return len(raw) < SCAN_BYTES or state["offset"] >= size
 
 
-def _update_state(path, rollout, threshold):
-    with _regular(rollout) as (fd, info):
-        fresh = {"file": [info.st_dev, info.st_ino], "offset": 0, "peak": 0}
-        try:
-            with _regular(path) as (state_fd, _):
-                state = json.loads(os.read(state_fd, 4096))
-        except (FileNotFoundError, ValueError, RecursionError):
-            state = fresh
-        if not isinstance(state, dict):
-            state = fresh
-        if state.get("warned") is True:
-            return
-        offset = state.get("offset")
-        if (state.get("file") != fresh["file"] or type(offset) is not int
-                or not 0 <= offset <= info.st_size or type(state.get("peak")) is not int):
-            state = fresh
-        os.lseek(fd, state["offset"], os.SEEK_SET)
-        caught_up = _scan(fd, info.st_size, state)
+def _update_state(path, fd, info, threshold):
+    fresh = {"file": [info.st_dev, info.st_ino], "offset": 0, "peak": 0}
+    try:
+        with _regular(path) as (state_fd, _):
+            state = json.loads(os.read(state_fd, 4096))
+    except (FileNotFoundError, ValueError, RecursionError):
+        state = fresh
+    if not isinstance(state, dict):
+        state = fresh
+    if state.get("warned") is True:
+        return
+    offset = state.get("offset")
+    if (state.get("file") != fresh["file"] or type(offset) is not int
+            or not 0 <= offset <= info.st_size or type(state.get("peak")) is not int):
+        state = fresh
+    os.lseek(fd, state["offset"], os.SEEK_SET)
+    _scan(fd, info.st_size, state)
     advice = None
-    if caught_up and state["peak"] >= threshold:
+    if state["peak"] >= threshold:
         advice = (
             f"[mARC token-guard] Codex session input {state['input']:,} tokens "
             f"({state['cache']:,} cache-read); peak input per call {state['peak']:,} "
@@ -160,14 +176,12 @@ def _update_state(path, rollout, threshold):
 
 
 def run_hook(payload):
-    if (fcntl is None or not getattr(os, "O_NOFOLLOW", 0) or not isinstance(payload, dict)
+    if (fcntl is None or not getattr(os, "O_NOFOLLOW", 0) or os.open not in os.supports_dir_fd
+            or not isinstance(payload, dict)
             or payload.get("hook_event_name") != "PostToolUse"):
         return
     session = payload.get("session_id")
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
-        return
-    rollout = _rollout(payload, session)
-    if rollout is None:
         return
     directory = Path(tempfile.gettempdir()).resolve() / f"marc-codex-guard-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -176,7 +190,8 @@ def run_hook(payload):
         return
     with _regular(directory / f"{session}.lock", os.O_RDWR | os.O_CREAT) as (fd, _):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _update_state(directory / f"{session}.json", rollout, _session_threshold(payload))
+        with _rollout(payload, session) as (source_fd, info):
+            _update_state(directory / f"{session}.json", source_fd, info, _session_threshold(payload))
 
 
 def main():

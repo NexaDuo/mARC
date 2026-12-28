@@ -219,6 +219,13 @@ def test_codex_session_guard():
         "last_token_usage": {"input_tokens": 101301, "cached_input_tokens": 98788},
         "model_context_window": 475000,
     }}}
+    # Captured from a real request whose token_count arrived after PostToolUse.
+    native = {"type": "token_usage_record", "payload": {
+        "usage": {"input_tokens": 16799, "cached_input_tokens": 13568},
+        "thread_token_usage": {"input_tokens": 16799, "cached_input_tokens": 13568},
+    }}
+    check(guard._usage(json.dumps(native).encode()) == (16799, 13568, 16799),
+          "Codex guard accepts the native pre-hook numeric record")
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         home = root / "codex"
@@ -276,6 +283,21 @@ def test_codex_session_guard():
         check(run(session_id=alternate, transcript_path=str(auth)) == ""
               and run(session_id=alternate, transcript_path=str(alias)) == "",
               "Codex guard rejects out-of-tree and symlink paths without an advisory")
+        outside = root / "outside"
+        outside.mkdir()
+        (outside / alias.name).write_text(suffix + "\n")
+        shadow = sessions / "outside-link"
+        shadow.symlink_to(outside, target_is_directory=True)
+        check(run(session_id=alternate, transcript_path=str(shadow / alias.name)) == "",
+              "Codex guard rejects symlinked intermediate rollout directories")
+        long_path = sessions / alias.name.replace(alternate, "12345678-abcd-1234-abcd-123456789abe")
+        with long_path.open("wb") as handle:
+            handle.write(suffix.encode() + b"\n")
+            handle.truncate(2 * guard.SCAN_BYTES)
+        check("101,301" in run(session_id="12345678-abcd-1234-abcd-123456789abe",
+                               transcript_path=str(long_path)),
+              "Codex guard emits after the observed crossing with more than one scan window left")
+
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as work:
