@@ -2223,17 +2223,15 @@ def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
             "usage": "available" if any(key.endswith("_tokens") for key in metrics) else "unavailable",
             **metrics,
         }
-        if detached:
-            result["run_audit"] = row
-        else:
-            directory = jobs_root(cwd).parent / "usage"
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            info = directory.lstat()
-            if not stat.S_ISDIR(info.st_mode) or (
-                hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
-            ):
-                raise OSError("unsafe dispatch audit directory")
-            _write_json_atomic(directory / f"{run_id}.json", row)
+        directory = jobs_root(cwd).parent / "usage"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (
+            hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+        ):
+            raise OSError("unsafe dispatch audit directory")
+        name = f"job-{run_id}.json" if detached else f"{run_id}.json"
+        _write_json_atomic(directory / name, row)
     except (OSError, ValueError, OverflowError):
         print("[mARC dispatch] warning: dispatch audit unavailable", file=sys.stderr)
 

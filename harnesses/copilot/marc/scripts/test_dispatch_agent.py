@@ -2913,11 +2913,13 @@ def test_dispatch_run_audit():
             check("[redacted]" not in ledger and "private prompt" not in ledger,
                   "audit ledger excludes transcript content")
             da._record_dispatch_audit(result, cwd, 1.0, ident, detached=True)
-            check(result["run_audit"]["job_id"] == ident, "detached audit uses the job ID")
+            job_audit = jobs.parent / "usage" / f"job-{ident}.json"
+            check(json.loads(job_audit.read_text())["job_id"] == ident, "detached audit uses the job ID")
             no_usage = {"role": "dev", "harness": "antigravity", "stdout": "no structured output"}
             da._record_dispatch_audit(no_usage, cwd, 1.0, ident, detached=True)
-            check(no_usage["run_audit"]["usage"] == "unavailable"
-                  and "input_tokens" not in no_usage["run_audit"], "missing usage is explicit without zeros")
+            row = json.loads(job_audit.read_text())
+            check(row["usage"] == "unavailable" and "input_tokens" not in row,
+                  "missing usage is explicit without zeros")
 
         if da.fcntl is not None:
             repo = cwd / "repo"
@@ -2944,10 +2946,11 @@ def test_dispatch_run_audit():
                     break
                 results.append(Path(job["result_path"]))
             if len(results) == 2:
-                check("run_audit" not in json.loads(results[0].read_text()),
-                      "enabling telemetry inside a detached writer does not opt in that run")
                 result_path = results[1]
                 store = result_path.parent.parent
+                ledger = store.parent / "usage"
+                check(not (ledger / f"job-{results[0].parent.name}.json").exists(),
+                      "enabling telemetry inside a detached writer does not opt in that run")
                 legacy_id = da._new_job_id()
                 legacy_dir = store / legacy_id
                 legacy_dir.mkdir(mode=0o700)
@@ -2960,7 +2963,7 @@ def test_dispatch_run_audit():
                 (legacy_dir / "job.json").write_text(json.dumps(dict(meta, job_id=legacy_id)))
                 legacy = _cli(["_run", str(legacy_dir)], repo, env)
                 check(legacy.returncode == 0 and
-                      "run_audit" not in json.loads((legacy_dir / "result.json").read_text()),
+                      not (ledger / f"job-{legacy_id}.json").exists(),
                       "legacy spec without the consent field defaults off even in opted-in checkout")
                 run_report = subprocess.run([sys.executable, report.__file__, "--runs", "--store", str(store)],
                                             cwd=repo, env=env, capture_output=True, text=True, timeout=10)
@@ -2968,6 +2971,22 @@ def test_dispatch_run_audit():
                 check(run_report.returncode == 0 and len(rows) == 1
                       and rows[0]["job_id"] == result_path.parent.name and rows[0]["output_tokens"] == 362,
                       "detached runner persists only the opted-in audit for readback through --runs")
+                # At the exact legacy limit, embedding the audit would make the
+                # result unreadable and lose both the aggregate and the audit.
+                result = json.loads(result_path.read_text())
+                check("run_audit" not in result, "detached telemetry preserves the result schema")
+                with patch.object(report, "MAX_RESULT_BYTES", result_path.stat().st_size):
+                    fd = os.open(result_path.parent, report.DIR_FLAGS)
+                    try:
+                        status, usage = report.classify_result(fd)
+                    finally:
+                        os.close(fd)
+                    default = report.report(store, 30)
+                    expanded = report.report(store, 30, include_runs=True)
+                check(status == "succeeded" and usage.get("output_tokens") == 362
+                      and expanded["roles"] == default["roles"]
+                      and [row["job_id"] for row in expanded["runs"]] == [result_path.parent.name],
+                      "result at the legacy read limit contributes to both reports")
 
     events = [
         {"type": "turn.started"},

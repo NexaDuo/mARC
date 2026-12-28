@@ -83,7 +83,7 @@ def lock_status(directory: int) -> str:
         os.close(fd)
 
 
-def classify_result(directory: int) -> tuple[str, dict, dict | None]:
+def classify_result(directory: int) -> tuple[str, dict]:
     result, state = read_record(directory, "result.json", MAX_RESULT_BYTES)
     if state == "missing":
         status = lock_status(directory)
@@ -91,16 +91,16 @@ def classify_result(directory: int) -> tuple[str, dict, dict | None]:
         if status == "lost":
             result, state = read_record(directory, "result.json", MAX_RESULT_BYTES)
             if state == "missing":
-                return status, {}, None
+                return status, {}
         else:
-            return status, {}, None
+            return status, {}
     if result is None:
-        return "unknown", {}, None
+        return "unknown", {}
     status = result.get("status")
     if not isinstance(status, str) or status not in TERMINAL:
         status = _status_of_result(result) if type(result.get("success")) is bool else "unknown"
     usage = {key: value for key, value in _num_only(result.get("usage")).items() if value >= 0}
-    return status, usage, result.get("run_audit")
+    return status, usage
 
 
 def add_job(roles: dict, role: str, harness: str, status: str, usage: dict) -> None:
@@ -153,7 +153,7 @@ def audit_summary(record, key, ident, cutoff, now):
     return summary
 
 
-def collect_sync_audits(store: Path, cutoff: float, now: float, out: dict) -> None:
+def collect_run_audits(store: Path, cutoff: float, now: float, out: dict) -> None:
     try:
         fd = os.open(store.parent / "usage", DIR_FLAGS)
     except FileNotFoundError:
@@ -164,9 +164,12 @@ def collect_sync_audits(store: Path, cutoff: float, now: float, out: dict) -> No
         return
     try:
         for name in os.listdir(fd):
-            if name.endswith(".json") and _valid_job_id(name[:-5]):
+            stem, suffix = os.path.splitext(name)
+            key = "job_id" if stem.startswith("job-") else "run_id"
+            ident = stem.removeprefix("job-")
+            if suffix == ".json" and _valid_job_id(ident):
                 raw, _ = read_record(fd, name, MAX_META_BYTES)
-                row = audit_summary(raw, "run_id", name[:-5], cutoff, now)
+                row = audit_summary(raw, key, ident, cutoff, now)
                 if row is not None:
                     out["runs"].append(row)
         out["run_audit_status"] = "ok"
@@ -186,7 +189,7 @@ def report(store: Path, days: int, now: float | None = None, *, include_runs: bo
         return dict(out, store_status="unsupported")
     if include_runs:
         out["runs"] = []
-        collect_sync_audits(store, cutoff, now, out)
+        collect_run_audits(store, cutoff, now, out)
     try:
         root = os.open(store, DIR_FLAGS)
     except FileNotFoundError:
@@ -221,12 +224,8 @@ def report(store: Path, days: int, now: float | None = None, *, include_runs: bo
                 harness = meta.get("harness")
                 if not isinstance(harness, str) or harness not in HARNESSES:
                     harness = "unknown"
-                status, usage, audit = classify_result(child)
+                status, usage = classify_result(child)
                 add_job(out["roles"], canonical, harness, status, usage)
-                if include_runs:
-                    row = audit_summary(audit, "job_id", name, cutoff, now)
-                    if row is not None and row["role"] == canonical and row["harness"] == harness:
-                        out["runs"].append(row)
             finally:
                 os.close(child)
     except OSError:
