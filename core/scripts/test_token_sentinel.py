@@ -204,6 +204,79 @@ def parse_advisory(stdout: str) -> dict:
     return data
 
 
+
+def test_codex_session_guard():
+    """Exercise the compiled hook contract using only numeric rollout metadata."""
+    from pathlib import Path
+    import codex_token_guard as guard
+
+    if guard.fcntl is None:
+        return
+    # Numeric fields captured from an actual Codex rollout at the first
+    # request above 100k input. No messages, identifiers or tool data copied.
+    usage = {"type": "event_msg", "payload": {"type": "token_count", "info": {
+        "total_token_usage": {"input_tokens": 2169019, "cached_input_tokens": 2081516},
+        "last_token_usage": {"input_tokens": 101301, "cached_input_tokens": 98788},
+        "model_context_window": 475000,
+    }}}
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        home = root / "codex"
+        sessions = home / "sessions" / "2026" / "12" / "28"
+        sessions.mkdir(parents=True)
+        temp = root / "state"
+        temp.mkdir()
+        repo = root / "repo"
+        (repo / ".agents").mkdir(parents=True)
+        session = "12345678-abcd-1234-abcd-123456789abc"
+        path = sessions / f"rollout-2026-12-28T12-00-00-{session}.jsonl"
+        info = usage["payload"]["info"]
+        peak = info["last_token_usage"]["input_tokens"]
+        info["last_token_usage"]["input_tokens"] = 99_999
+        path.write_text(json.dumps(usage) + "\n")
+        info["last_token_usage"]["input_tokens"] = peak
+        event = {"session_id": session, "transcript_path": str(path),
+                 "hook_event_name": "PostToolUse", "cwd": str(repo)}
+        env = dict(os.environ, CODEX_HOME=str(home), TMPDIR=str(temp))
+        script = Path(__file__).with_name("codex_token_guard.py")
+
+        def run(**fields):
+            response = subprocess.run([sys.executable, "-I", str(script)],
+                                      input=json.dumps(dict(event, **fields)),
+                                      capture_output=True, text=True, env=env, timeout=10)
+            check(response.returncode == 0, "Codex token guard is advisory-only")
+            return response.stdout
+
+        check(run() == "", "Codex cumulative input above threshold is insufficient without a peak")
+        state_file = temp / f"marc-codex-guard-{os.getuid()}" / f"{session}.json"
+        check(json.loads(state_file.read_text())["offset"] == path.stat().st_size,
+              "Codex guard checkpoints the consumed rollout prefix")
+        suffix = json.dumps(usage)
+        with path.open("a") as handle:
+            handle.write(suffix[:len(suffix) // 2])
+        check(run() == "", "Codex guard waits for a complete appended JSONL record")
+        with path.open("a") as handle:
+            handle.write(suffix[len(suffix) // 2:] + "\n")
+        config = repo / ".agents" / "team.toml"
+        if guard.tomllib is not None:
+            config.write_text("[token_guard]\ncodex_peak_input_tokens=110000\n")
+            check(run() == "", "per-repo Codex peak override takes precedence")
+            config.write_text("[token_guard]\ncodex_peak_input_tokens=100000\n")
+        advice = json.loads(run())
+        message = advice["systemMessage"]
+        check("2,169,019" in message and "2,081,516" in message and "101,301" in message
+              and "next work-item boundary" in message and "continue" not in advice,
+              "Codex warning reports cumulative input, cache and peak with boundary advice")
+        check(run() == "", "Codex warning appears at most once for a session")
+        auth = home / "auth.json"
+        auth.write_text(json.dumps(usage) + "\n")
+        alternate = "12345678-abcd-1234-abcd-123456789abd"
+        alias = sessions / f"rollout-2026-12-28T12-00-00-{alternate}.jsonl"
+        alias.symlink_to(auth)
+        check(run(session_id=alternate, transcript_path=str(auth)) == ""
+              and run(session_id=alternate, transcript_path=str(alias)) == "",
+              "Codex guard rejects out-of-tree and symlink paths without an advisory")
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as work:
         fixtures = os.path.join(work, "fixtures")
@@ -568,6 +641,8 @@ def main() -> int:
               and "unavailable" in r.stderr,
               f"--harness codex ({label}): exit {want_rc}, empty stdout, "
               f"'unavailable' on stderr")
+
+    test_codex_session_guard()
 
     if _failures:
         print(f"\n{len(_failures)} FAILURE(S):")

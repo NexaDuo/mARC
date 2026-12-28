@@ -15,7 +15,8 @@
     "team-toml-dump",
     "harness-detect",
     "outdated-check",
-    "invariants-card"
+    "invariants-card",
+    "codex-token-guard"
   ],
   "agent_config_source": "agent-configs/codex"
 }
