@@ -2946,6 +2946,14 @@ def test_job_retention():
                   "payload removal failure keeps the terminal job eligible for retry")
         check(retry.name in da.prune_jobs(root)["jobs"],
               "a subsequent prune retries failed payload removal")
+        final_cleanup = make_job(11)
+        with (patch.object(da.os, "rmdir", side_effect=BlockingIOError),
+              patch.object(sys, "stderr", new_callable=io.StringIO) as errors):
+            outcome = da.prune_jobs(root)
+            check(final_cleanup.name in outcome["failed"]
+                  and not final_cleanup.exists()
+                  and "could not prune job" in errors.getvalue(),
+                  "failure after retirement is reported and warned")
         with patch.object(da, "jobs_root", return_value=root):
             check(da.main(["prune", "--older-than", "nan"]) == 2,
                   "prune rejects nonfinite days")

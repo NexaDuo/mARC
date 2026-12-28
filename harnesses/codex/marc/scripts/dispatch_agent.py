@@ -2331,6 +2331,7 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
             # are outside this store's retention contract.
             if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", name):
                 continue
+            mutating = False
             try:
                 with ExitStack() as job:
                     dfd = os.open(name, dir_flags, dir_fd=root_fd)
@@ -2381,6 +2382,7 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                             or result_info.st_mtime_ns != entries["result.json"].st_mtime_ns):
                         continue
                     if not dry_run:
+                        mutating = True
                         # Keep the visible job eligible for retry until all
                         # payload files are gone. Then move just the terminal
                         # result and lock out of the visible namespace together.
@@ -2399,9 +2401,11 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                             raise OSError("retired directory changed during pruning")
                         os.rmdir(retired, dir_fd=root_fd)
                     report["jobs"].append(name)
-            except (FileNotFoundError, NotADirectoryError, BlockingIOError, ValueError, RecursionError):
+            except (ValueError, RecursionError):
                 continue
             except OSError as exc:
+                if not mutating and isinstance(exc, (FileNotFoundError, NotADirectoryError, BlockingIOError)):
+                    continue
                 report["failed"].append(name)
                 print(f"[mARC dispatch] warning: could not prune job {name} ({type(exc).__name__})",
                       file=sys.stderr)
