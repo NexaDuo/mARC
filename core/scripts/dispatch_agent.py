@@ -2798,7 +2798,9 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
             _write_json_atomic(job_dir / "result.json", result)
         else:
             if not _lock_cancel_control(control_fd, time.monotonic() + DEFAULT_CANCEL_TIMEOUT):
-                raise JobStoreError("could not synchronize terminal cancellation state")
+                # An abandoned caller must not be able to discard a ready
+                # result. The result still records actual runner teardown.
+                result["cancel_coordination"] = "unavailable"
             _write_json_atomic(Path(CANCEL_TERMINAL),
                                {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
             _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
@@ -2890,6 +2892,9 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
                 return EXIT_OK, dict(summary, status=status)
             with _cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT) as control_fd:
                 if not _lock_cancel_control(control_fd, deadline):
+                    status = _cancel_result_status(fd, job_id)
+                    if status is not None:
+                        return EXIT_OK, dict(summary, status=status)
                     raise JobStoreError("could not register cancellation while the runner is publishing its result")
                 held = _cancel_lock_held(lock_fd)
                 status = _cancel_result_status(fd, job_id)

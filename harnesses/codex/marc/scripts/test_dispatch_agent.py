@@ -1298,6 +1298,21 @@ for key in""", 1))
             check(caller.returncode == 0 and json.loads(out)["status"] == "succeeded"
                   and not (finishing / da.CANCEL_NAME).exists(),
                   "terminal publication wins before marker creation and needs no cancellation")
+            started_file = tmp / "busy"
+            launch = _cli(["start", "--role", "dev", "--harness", "copilot",
+                           "--prompt", f"sleep=1 pidfile={started_file}"], repo, env)
+            check(launch.returncode == 0, "control-lock fixture runner starts")
+            if launch.returncode == 0:
+                busy = json.loads(launch.stdout)["job_id"]
+                active.append(busy)
+                busy_dir = job_root / busy
+                with (busy_dir / da.CANCEL_CONTROL).open("a") as holder:
+                    da.fcntl.flock(holder, da.fcntl.LOCK_EX)
+                    waited = _cli(["wait", busy, "--timeout", "9"], repo, env)
+                    busy_result = json.loads((busy_dir / "result.json").read_text())
+                check(waited.returncode == 0 and busy_result.get("cancel_coordination") == "unavailable"
+                      and busy_result["status"] == "succeeded" and "stub-report: done" in busy_result["stdout"],
+                      "a stalled control lock cannot discard the runner's full terminal result")
             large = job_root / "20261228-010004-aabbccdd"
             large.mkdir(mode=0o700)
             da._write_json_atomic(large / "job.json", {"job_id": large.name})
