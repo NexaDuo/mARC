@@ -501,11 +501,15 @@ def _state_path(session_key: str, kind: str = "") -> str:
     dirname = f"marc-token-guard-{uid}" if uid is not None else "marc-token-guard-private"
     parent = os.path.realpath(tempfile.gettempdir())
     if uid is not None:
-        # POSIX assumes the temp parent is controlled by the user or root.
-        # A shared writable parent must protect owned entries via the sticky bit.
-        info = os.stat(parent)
-        if info.st_uid not in (0, uid) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
-            raise OSError("unsafe token guard temp parent")
+        # Walk from root to the temp parent. At every step, ownership and
+        # sticky-bit checks protect the next validated directory entry.
+        from pathlib import Path
+
+        for component in (*reversed(Path(parent).parents), Path(parent)):
+            info = component.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid)
+                    or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+                raise OSError("unsafe token guard temp ancestor")
     state_dir = os.path.join(parent, dirname)
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     info = os.lstat(state_dir)

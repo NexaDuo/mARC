@@ -587,12 +587,14 @@ def main() -> int:
                       "unsafe debounce directory receives no writes")
                 with tempfile.TemporaryDirectory(dir=td) as unsafe_parent:
                     os.chmod(unsafe_parent, 0o777)
-                    with patch.object(ts.tempfile, "gettempdir", return_value=unsafe_parent):
+                    nested = os.path.join(unsafe_parent, "private")
+                    os.mkdir(nested, mode=0o700)
+                    with patch.object(ts.tempfile, "gettempdir", return_value=nested):
                         check(ts.should_warn(model=OPUS, count=25, threshold=25,
                                              turn_index=0, session_key="session"),
                               "unsafe shared temp parent preserves the advisory")
-                        check(not os.listdir(unsafe_parent),
-                              "unsafe shared temp parent gets no state directory")
+                        check(not os.listdir(nested),
+                              "private temp parent under an unsafe ancestor gets no state directory")
 
     # --- #386 REV-2: an unsupported harness is a silent no-op hook / CLI exit 2
     for label, argv, want_rc in (
