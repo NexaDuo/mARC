@@ -2906,6 +2906,14 @@ def test_job_retention():
         (unknown / "unrecognized").mkdir()
         malformed = make_job(6)
         (malformed / "result.json").write_text("{")
+        wrong_type = make_job(8)
+        (wrong_type / "job.json").mkdir()
+        contradictory = make_job(9)
+        bogus = contradictory / "result.json"
+        before_mtime = bogus.stat().st_mtime
+        bogus.write_text(json.dumps({"job_id": contradictory.name, "status": "succeeded",
+                                     "success": False, "exit_code": 1}))
+        os.utime(bogus, (before_mtime, before_mtime))
         linked = make_job(7)
         (linked / "lock").unlink()
         external = root / "external-lock"
@@ -2917,8 +2925,9 @@ def test_job_retention():
                   "retention dry-run reports only eligible old jobs")
             check(da.prune_jobs(root)["jobs"] == [old.name] and not old.exists(),
                   "retention removes old terminal jobs")
-        check(all(p.exists() for p in (running, recent, lost, unknown, malformed, linked)),
-              "retention skips running, recent, lost, unexpected and malformed jobs")
+        check(all((p / "spec.json").exists() for p in
+                  (running, recent, lost, unknown, malformed, linked, wrong_type, contradictory)),
+              "retention preserves running, recent, lost, unexpected and malformed jobs")
         with (running / "lock").open("rb") as held:
             da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
             check(da.prune_jobs(root, 0.5, dry_run=True)["jobs"] == [recent.name],

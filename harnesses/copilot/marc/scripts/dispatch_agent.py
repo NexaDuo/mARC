@@ -2358,15 +2358,27 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                     if (not isinstance(result, dict) or result.get("job_id") != name
                             or type(result.get("success")) is not bool
                             or type(result.get("exit_code")) is not int
-                            or result.get("status", _status_of_result(result))
-                                not in ("succeeded", "failed", "timed_out", "usage_limit")):
+                            or result["success"] != (result["exit_code"] == 0)):
+                        continue
+                    terminal = _status_of_result(result)
+                    if result.get("status", terminal) != terminal:
                         continue
                     current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
                     if not os.path.samestat(info, current):
                         continue
-                    entries = set(os.listdir(dfd))
+                    names = set(os.listdir(dfd))
                     known = {"spec.json", "job.json", "runner.log", "result.json", LOCK_NAME}
-                    if entries - known:
+                    if names - known or not {"result.json", LOCK_NAME} <= names:
+                        continue
+                    entries = {filename: os.stat(filename, dir_fd=dfd, follow_symlinks=False)
+                               for filename in names}
+                    if any(not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
+                           or entry.st_uid != os.getuid() or entry.st_mode & 0o022
+                           for entry in entries.values()):
+                        continue
+                    if (not os.path.samestat(locked, entries[LOCK_NAME])
+                            or not os.path.samestat(result_info, entries["result.json"])
+                            or result_info.st_mtime_ns != entries["result.json"].st_mtime_ns):
                         continue
                     if not dry_run:
                         # No recursive removal. Keep result and lock until the
