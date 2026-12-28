@@ -5,6 +5,7 @@
 # result with a Haiku summary or targeted-read advice.
 
 python3 -I - 3<&0 <<'PY'
+import codecs
 import json
 import os
 import queue
@@ -110,11 +111,11 @@ def read_path(inputs):
     return inputs.get('file_path') or inputs.get('path') or inputs.get('AbsolutePath')
 
 
-def bounded_sample(tool, args, max_lines):
+def sample_limit(tool, args, max_lines):
     # Recognize ordinary head/tail sampling within the configured limits.
     # A minus for head means "all but"; a plus for tail means "from here onward".
     count_prefix = '+' if tool == 'head' else '-'
-    has_count = False
+    limit = ('lines', 10) if max_lines >= 10 else None
     options = iter(args)
     for arg in options:
         if arg == '--':
@@ -128,21 +129,21 @@ def bounded_sample(tool, args, max_lines):
         elif re.fullmatch(r'-[0-9]+', arg):
             flag, count = '-n', arg[1:]
         elif tool == 'tail' and re.fullmatch(r'\+[0-9]+', arg):
-            return False
+            return None
         elif arg.startswith('-') and arg not in ('-', '-q', '-v', '--quiet', '--silent', '--verbose'):
-            return False
+            return None
         else:
             continue
         if count.startswith(count_prefix):
             count = count[1:]
         if not re.fullmatch(r'[0-9]+', count):
-            return False
+            return None
         count = count.lstrip('0') or '0'
         cap = str(MAX_PROBE_BYTES if flag in ('-c', '--bytes') else max_lines)
         if (len(count), count) > (len(cap), cap):
-            return False
-        has_count = True
-    return has_count or max_lines >= 10
+            return None
+        limit = ('bytes' if flag in ('-c', '--bytes') else 'lines', int(count))
+    return limit
 
 
 def shell_reads(inputs):
@@ -159,22 +160,24 @@ def shell_reads(inputs):
 def shell_read_paths(commands, max_lines):
     for tool, args in commands:
         sampling = tool in SAMPLE_TOOLS
-        if sampling and bounded_sample(tool, args, max_lines):
+        limit = sample_limit(tool, args, max_lines) if sampling else None
+        if limit and (limit[0] == 'lines' or limit[1] == 0):
             continue
+        sample = (tool, limit[1]) if limit else None
         operands = iter(args)
         for arg in operands:
             if arg == '--':
-                yield from operands
+                yield from ((path, sample) for path in operands)
                 break
             if sampling and arg in COUNT_FLAGS:
                 next(operands, None)
             elif not arg.startswith('-'):
-                yield arg
+                yield arg, sample
 
 
 def project_candidates(paths):
     root = project_root()
-    for path in paths:
+    for path, sample in paths:
         target = os.path.realpath(path)
         try:
             contained = os.path.commonpath((root, target)) == root
@@ -182,19 +185,61 @@ def project_candidates(paths):
             # On Windows a path can name a drive other than the project drive.
             continue
         if contained and os.path.isfile(target):
-            yield target
+            yield target, sample
 
 
-def exceeds_limit(target, max_lines):
+def sample_lines(stream, size, tool, byte_count):
+    offset = max(0, size - byte_count) if tool == 'tail' else 0
+    # Four signature bytes identify BOM-declared Unicode without decoding or
+    # probing another unbounded portion of the file.
+    signature = stream.read(4)
+    stream.seek(offset)
+    data = stream.read(byte_count)
+    encoding = 'utf-8'
+    for bom, codec, width, byte_order in (
+            (codecs.BOM_UTF32_LE, 'utf-32-le', 4, 'little'),
+            (codecs.BOM_UTF32_BE, 'utf-32-be', 4, 'big'),
+            (codecs.BOM_UTF16_LE, 'utf-16-le', 2, 'little'),
+            (codecs.BOM_UTF16_BE, 'utf-16-be', 2, 'big')):
+        if not signature.startswith(bom):
+            continue
+        encoding = codec
+        skip = max(len(bom) - offset, (-offset) % width)
+        data = data[skip:]
+        if width == 2 and offset > len(bom) and len(data) >= 2:
+            if 0xDC00 <= int.from_bytes(data[:2], byte_order) <= 0xDFFF:
+                data = data[2:]
+        break
+    if encoding == 'utf-8' and offset:
+        # A tail can start in a UTF-8 continuation sequence; malformed
+        # interior characters still classify the sample as non-text.
+        skipped = 0
+        while skipped < min(3, len(data)) and 0x80 <= data[skipped] <= 0xBF:
+            skipped += 1
+        data = data[skipped:]
+    try:
+        text = codecs.getincrementaldecoder(encoding)().decode(data, final=offset + byte_count >= size)
+    except UnicodeDecodeError:
+        return None
+    if any((ord(char) < 32 and char not in '\n\r\t\v\f') or 0x7F <= ord(char) <= 0x9F
+           for char in text):
+        return None
+    return len(text.splitlines())
+
+
+def exceeds_limit(target, max_lines, sample=None):
     # The candidate was canonicalized before reviewer checks. Reject any
-    # path that now resolves somewhere else before opening it. The bounded
-    # prefix makes even an unusually long single line safe to probe.
+    # path that now resolves somewhere else before opening it.
     if os.path.realpath(target) != target or not os.path.isfile(target):
         return False
     flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     with os.fdopen(os.open(target, flags), 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
             return False
+        if sample:
+            lines = sample_lines(stream, info.st_size, *sample)
+            return lines is not None and lines > max_lines
         data = stream.read(MAX_PROBE_BYTES + 1)
     prefix = data[:MAX_PROBE_BYTES]
     lines = prefix.count(b'\n')
@@ -205,7 +250,7 @@ def exceeds_limit(target, max_lines):
 
 def pre_tool_use(paths, config):
     max_lines = config['max_read_lines']
-    if any(exceeds_limit(path, max_lines) for path in paths):
+    if any(exceeds_limit(path, max_lines, sample) for path, sample in paths):
         print(json.dumps({'hookSpecificOutput': {
             'hookEventName': 'PreToolUse',
             'permissionDecision': 'deny',
@@ -337,6 +382,8 @@ def post_tool_use(payload, inputs, config):
     max_lines = config['max_read_lines']
     if not isinstance(content, str) or type(lines) is not int or lines <= max_lines:
         return
+    if reviewer_session(payload):
+        return
 
     advice = f'Use targeted reads (limit/offset) or grep for source details ({lines} lines).'
     replacement = f'[mARC] {advice}'
@@ -402,11 +449,11 @@ def main():
             # No allow override: the original Read must pass its permissions
             # and complete before a PostToolUse hook can summarize it.
             return
-        paths = (path,) if tool in READ_TOOLS else shell_read_paths(commands, config['max_read_lines'])
+        paths = ((path, None),) if tool in READ_TOOLS else shell_read_paths(commands, config['max_read_lines'])
         targets = tuple(project_candidates(paths))
         if targets and not reviewer_session(payload):
             pre_tool_use(targets, config)
-    elif config['bulk_reader'] and not reviewer_session(payload):
+    elif config['bulk_reader']:
         post_tool_use(payload, inputs, config)
 
 
