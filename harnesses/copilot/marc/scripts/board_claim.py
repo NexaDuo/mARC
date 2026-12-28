@@ -374,16 +374,21 @@ def do_withdraw(run: Runner, issue_number: int, operator: str, repo: Optional[st
         before.advice = "no live trusted claim for this operator"
         return {"status": before.to_dict(), "actions": []}
 
-    url = post_comment(run, issue_number, repo,
-                       claim_body(WITHDRAW_MARKER, operator, issue_number, "", now))
-    status = evaluate(fetch_comments(run, issue_number, repo), issue_number, operator,
-                      warnings_seen=warnings_seen)
+    body = claim_body(WITHDRAW_MARKER, operator, issue_number, "", now)
+    url = post_comment(run, issue_number, repo, body)
+    comments = fetch_comments(run, issue_number, repo)
+    status = evaluate(comments, issue_number, operator, warnings_seen=warnings_seen)
+    observed = bool(url) and any(
+        comment.url == url and comment.association in TRUSTED_ASSOCIATIONS
+        and comment.body.replace("\r\n", "\n").rstrip() == body.rstrip()
+        for comment in normalize_comments(comments)
+    )
     if status.suspected_forgeries:
         status.decision = "escalate"
         status.advice = "withdrawal posted; surface the suspected marker before proceeding"
-    elif any(c["operator"].casefold() == key for c in status.live_claims):
+    elif not observed or any(c["operator"].casefold() == key for c in status.live_claims):
         status.decision = "withdraw-not-observed"
-        status.advice = "withdrawal posted but this operator still has a live claim"
+        status.advice = "withdrawal not confirmed; the posted trusted marker or a retired claim is missing"
     else:
         status.decision = "withdrawn"
         status.advice = "withdrawal observed; no live claim for this operator"

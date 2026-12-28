@@ -209,10 +209,11 @@ class FakeGh:
             return json.dumps({"comments": self.comments})
         if cmd[:3] == ["gh", "issue", "comment"]:
             body = cmd[cmd.index("--body") + 1]
-            self.comments.append(view_comment(body, idx=len(self.comments)))
+            url = f"https://example.invalid/c{len(self.comments) + len(self.inject) + 1}"
+            self.comments.append(dict(view_comment(body, idx=len(self.comments)), url=url))
             self.comments.extend(self.inject)
             self.inject = []
-            return f"https://example.invalid/c{len(self.comments)}\n"
+            return url + "\n"
         raise AssertionError(f"unexpected command {cmd}")
 
 
@@ -412,6 +413,21 @@ class CliExitCodes(unittest.TestCase):
             rc, out = self.run_cli(a, runner)
             self.assertEqual(rc, 3, out)
             self.assertEqual(sum(c[2] == "comment" for c in runner.calls), count)
+
+    def test_withdraw_requires_the_posted_marker_even_if_claim_disappears(self):
+        class DisappearingThread(FakeGh):
+            def __call__(self, cmd):
+                response = super().__call__(cmd)
+                if cmd[2] == "comment":
+                    self.comments.clear()
+                return response
+
+        operator = "claude-code/sess-2"
+        runner = DisappearingThread([view_comment(claim(operator))])
+        rc, out = self.run_cli(["withdraw", "--issue", "226", "--operator", operator], runner)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(json.loads(out)["status"]["decision"], "withdraw-not-observed")
+        self.assertEqual([c[2] for c in runner.calls], ["view", "comment", "view"])
 
     def test_suspect_diagnostics_bound_fields_and_render_control_characters(self):
         bogus = "x" * 60 + "\x1b" + "x" * 5000

@@ -63,7 +63,7 @@ INVOCATION = re.compile(r'python3(?: -I)? "(.+?)/([A-Za-z0-9_.\-]+\.py)"')
 
 
 FENCE = re.compile(
-    r"(?ms)^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})[^\n]*\n"
+    r"(?ms)^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})(?!(?P=mark))[^\n]*\n"
     r"(?P<body>.*?)^ {0,3}(?P=fence)(?P=mark)*[ \t]*(?=\r?$)"
 )
 
@@ -97,6 +97,10 @@ def guard_self_test(expr: str) -> None:
     alternate = f'  ~~~bash\nS="{expr}"\n  ~~~\n ````bash\npython3 "$S/board.py" x\n ````\n'
     check(any(e != expr for e, _ in resolve_invocations(alternate, expr)),
           "guard keeps indented, tilde and longer backtick blocks separate")
+    shorter = f'````bash\nS="{expr}"\n```\npython3 "$S/board.py" x\n````\n'
+    check(resolve_invocations(shorter, expr) == [(expr, "board.py")],
+          "guard ignores shorter interior fences and accepts the matching closer")
+
 
 
 
