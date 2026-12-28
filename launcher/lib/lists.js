@@ -1,4 +1,3 @@
-const VERSION = /\b(?:v)?([0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]+)?)\b/;
 // Native CLI output is untrusted: print only a VERSION-shaped value.
 export const safeVersion = v => /^v?[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]+)?$/.test(String(v ?? '')) ? String(v).replace(/^v/, '') : 'unknown';
 const stripAnsi = s => s.replace(/\x1b\[[0-9;]*m/g, '');
