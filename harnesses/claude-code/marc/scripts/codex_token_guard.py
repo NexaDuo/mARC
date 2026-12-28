@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -35,9 +36,11 @@ def _rollout(payload, session):
     home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).absolute()
     path = Path(raw)
     for root in (home, home.resolve()):
-        if path.is_relative_to(root / "sessions"):
+        try:
             relative = path.relative_to(root / "sessions")
-            break
+        except ValueError:
+            continue
+        break
     else:
         raise ValueError("rollout outside sessions")
     if ".." in relative.parts or not re.fullmatch(
@@ -137,10 +140,10 @@ def _scan(fd, size, state):
         state["discard"] = True
 
 
-def _update_state(path, fd, info, threshold):
+def _update_state(directory_fd, name, fd, info, threshold):
     fresh = {"file": [info.st_dev, info.st_ino], "offset": 0, "peak": 0}
     try:
-        with _regular(path) as (state_fd, _):
+        with _regular(name, dir_fd=directory_fd) as (state_fd, _):
             state = json.loads(os.read(state_fd, 4096))
     except (FileNotFoundError, ValueError, RecursionError):
         state = fresh
@@ -168,15 +171,19 @@ def _update_state(path, fd, info, threshold):
             "and keep progress and the next step on the board and issues."
         )
         state["warned"] = True
-    # Replace atomically while the separate session lock is held.
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as fh:
-        pending = Path(fh.name)
-        try:
+    # All state operations stay in the checkpoint directory validated by fd.
+    temporary = f".{name}.{secrets.token_hex(8)}"
+    pending = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | OPEN_FLAGS,
+                      0o600, dir_fd=directory_fd)
+    try:
+        with os.fdopen(pending, "w") as fh:
             json.dump(state, fh)
-            fh.close()
-            os.replace(pending, path)
-        finally:
-            pending.unlink(missing_ok=True)
+        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
     if advice:
         print(json.dumps({"systemMessage": advice, "hookSpecificOutput": {
             "hookEventName": "PostToolUse", "additionalContext": advice}}))
@@ -204,15 +211,18 @@ def run_hook(payload):
         return
     directory = Path(tempfile.gettempdir()).resolve() / f"marc-codex-guard-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return
-    with _regular(directory / f"{session}.lock", os.O_RDWR | os.O_CREAT) as (fd, _):
-        if not _lock(fd):
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | OPEN_FLAGS)
+    try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
             return
-        with _rollout(payload, session) as (source_fd, info):
-            _update_state(directory / f"{session}.json", source_fd, info, _session_threshold(payload))
-
+        with _regular(f"{session}.lock", os.O_RDWR | os.O_CREAT, dir_fd=directory_fd) as (fd, _):
+            if not _lock(fd):
+                return
+            with _rollout(payload, session) as (source_fd, info):
+                _update_state(directory_fd, f"{session}.json", source_fd, info, _session_threshold(payload))
+    finally:
+        os.close(directory_fd)
 
 
 def _hook_input(stream):

@@ -269,6 +269,10 @@ def test_codex_session_guard():
             config.write_text("[token_guard]\ncodex_peak_input_tokens=110000\n")
             check(run() == "", "per-repo Codex peak override takes precedence")
             config.write_text("[token_guard]\ncodex_peak_input_tokens=100000\n")
+        from unittest.mock import patch
+        with patch.object(guard, "tomllib", None):
+            check(guard._session_threshold(event) == 100_000,
+                  "the Codex guard uses its default in Python without tomllib")
         advice = json.loads(run())
         message = advice["systemMessage"]
         check("2,169,019" in message and "2,081,516" in message and "101,301" in message
@@ -329,6 +333,12 @@ def test_codex_session_guard():
                     release.join()
             check(process.returncode == 0 and "101,301" in output,
                   "Codex hook waits through lock contention and accepts oversized tool output")
+        moved = state_file.parent.with_name("moved-checkpoint")
+        state_file.parent.rename(moved)
+        state_file.parent.symlink_to(moved, target_is_directory=True)
+        check(run(session_id=alternate, transcript_path=str(path)) == "",
+              "Codex hook refuses a symlinked checkpoint directory")
+
 
 
 
