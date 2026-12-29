@@ -18,7 +18,7 @@ Two consecutive stale refs with no evidence set the schedule to `stalled`.
 
 State lives in `--state-dir` (no default; refused inside a plugin root or the
 ~/.claude/plugins cache; an existing dir must be owned by us and not group/world
-writable; dirs 0700, files 0600, symlinks refused). Stored: the plan (prompt,
+writable; POSIX dirs 0700 and files 0600, Windows private ACL; links refused). Stored: the plan (prompt,
 scope, binding, sha256 of the message template and every bound), refs and states.
 Never stored or printed: transcripts, secrets. `fire` re-checks the hash and
 refuses (`plan_changed`) on mismatch. Test hook: `--now ISO` / MARC_SCHEDULE_NOW.
@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import uuid
@@ -55,6 +56,7 @@ FINAL = {"completed", "resolved", "stale_unconfirmed"}
 RANK = {"enqueued": 0, "unconfirmed": 0, "received": 1, "review_started": 2, "completed": 3}
 MAX_PROMPT = 500
 KEEP_REQUESTS = 50
+_WINDOWS = os.name == "nt"
 
 
 class Refused(Exception):
@@ -85,12 +87,72 @@ def out(obj):
 def check_sid(sid):
     if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
         raise Refused(f"bad schedule id {sid!r}")
+    if _WINDOWS and re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", sid, re.IGNORECASE):
+        raise Refused(f"bad schedule id {sid!r}")
     return sid
 
 
 def is_plugin_root(d):
     """Only a real plugin root (has a manifest), not any dir that holds a scripts/ copy."""
     return any(os.path.exists(os.path.join(d, m)) for m in (".claude-plugin", "plugin.json", "compile.json"))
+
+
+def _is_link(path):
+    """Recognize Windows junctions and other reparse points as well as symlinks."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+_WINDOWS_PRIVATE_DIR = r"""
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$trusted = @($user, 'S-1-5-18', 'S-1-5-32-544')
+$acl = [System.IO.Directory]::GetAccessControl($env:MARC_SCHEDULE_ACL_PATH)
+$descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new(
+    $acl.GetSecurityDescriptorBinaryForm(), 0)
+if ($descriptor.Owner.Value -ne $user -or $null -eq $descriptor.DiscretionaryAcl) { exit 1 }
+# FILE_GENERIC_WRITE data/attribute bits, delete/ACL/owner, and GENERIC_WRITE/ALL.
+$write = 0x500D0156
+foreach ($ace in $descriptor.DiscretionaryAcl) {
+    if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) { exit 1 }
+    if ($ace.AceQualifier -eq 'AccessAllowed' -and ($ace.AccessMask -band $write) -ne 0 `
+        -and $ace.SecurityIdentifier.Value -notin $trusted) { exit 1 }
+}
+exit 0
+"""
+
+
+def _windows_powershell():
+    import ctypes
+
+    directory = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory))
+    if not 0 < length < len(directory):
+        raise Refused("cannot locate Windows PowerShell to verify the state ACL")
+    return Path(directory.value) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def _check_private_dir(path):
+    if _WINDOWS:
+        powershell = _windows_powershell()
+        env = dict(os.environ, MARC_SCHEDULE_ACL_PATH=str(path.absolute()))
+        try:
+            result = subprocess.run(
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PRIVATE_DIR],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Refused(f"cannot verify private Windows state directory {path.name!r}") from error
+        if result.returncode:
+            raise Refused(f"state dir {path.name!r} requires a private Windows ACL")
+        return
+    info = path.stat()
+    if (hasattr(os, "getuid") and info.st_uid != os.getuid()) or info.st_mode & 0o022:
+        raise Refused(f"state dir {path.name!r} must be owned by you and not group/world-writable")
 
 
 def state_dir(args, create=False):
@@ -104,16 +166,15 @@ def state_dir(args, create=False):
     for bad in bads:
         if real == bad or real.startswith(bad + os.sep):
             raise Refused("state dir must be a private workspace, not the plugin tree/cache")
-    if p.is_symlink() or (p / "schedules").is_symlink():
-        raise Refused("state dir or schedules dir is a symlink")
-    for d in (p, p / "schedules"):
-        if d.exists():
-            st = d.stat()
-            if (hasattr(os, "getuid") and st.st_uid != os.getuid()) or st.st_mode & 0o022:
-                raise Refused(f"state dir {d.name!r} must be owned by you and not group/world-writable")
-    if create:
-        p.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (p / "schedules").mkdir(mode=0o700, exist_ok=True)
+    for directory in (p, p / "schedules"):
+        if _is_link(directory):
+            raise Refused("state dir or schedules dir is a symlink or reparse point")
+        if create and not directory.exists():
+            directory.mkdir(mode=0o700, parents=directory == p, exist_ok=True)
+        if directory.exists():
+            if not directory.is_dir() or _is_link(directory):
+                raise Refused("expected a private, non-linked state directory")
+            _check_private_dir(directory)
     return p
 
 
@@ -123,7 +184,7 @@ def sched_path(sd, sid):
 
 def load(sd, sid):
     p = sched_path(sd, sid)
-    if p.is_symlink():
+    if _is_link(p):
         raise Refused(f"state file is a symlink: {sid}")
     if not p.is_file():
         raise Refused(f"unknown schedule {sid}")
@@ -132,10 +193,10 @@ def load(sd, sid):
 
 def save(sd, rec):
     p = sched_path(sd, rec["id"])
-    if p.is_symlink():
+    if _is_link(p):
         raise Refused("state file is a symlink")
     tmp = p.with_name(f"{p.name}.tmp{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(json.dumps(rec, indent=2, sort_keys=True))
@@ -158,6 +219,34 @@ def save(sd, rec):
         pass
 
 
+def _open_lock(path):
+    flags = os.O_RDWR | os.O_CREAT
+    if not _WINDOWS:
+        return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    try:
+        return os.open(path, flags | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+
+    # Existing locks are opened without creation or truncation and checked
+    # before the byte lock. A vanished/replaced pathname cannot create a target.
+    old = path.lstat()
+    if (not stat.S_ISREG(old.st_mode) or old.st_nlink != 1
+            or getattr(old, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise Refused("lock file is not an ordinary private file")
+    fd = os.open(path, os.O_RDWR)
+    try:
+        opened, current = os.fstat(fd), path.lstat()
+        if (opened.st_nlink != 1 or not old.st_ino or not stat.S_ISREG(opened.st_mode)
+                or getattr(current, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not (os.path.samestat(old, opened) and os.path.samestat(opened, current))):
+            raise Refused("lock file changed while opening")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 class Lock:
     """Non-blocking inter-process lock per schedule (flock; msvcrt on Windows)."""
 
@@ -168,17 +257,18 @@ class Lock:
         self.fh = None
 
     def __enter__(self):
-        if self.dir.is_symlink() or not self.dir.is_dir():
+        if _is_link(self.dir) or not self.dir.is_dir():
             raise Refused("unknown schedule (no schedules dir)")
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        self.fh = os.fdopen(fd, "a+")
+        fd = _open_lock(self.path)
+        self.fh = os.fdopen(fd, "r+b")
         try:
-            try:
+            if _WINDOWS:
+                import msvcrt
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
                 import fcntl
                 fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except ImportError:
-                import msvcrt
-                msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             self.fh.close()
             raise Refused("lock_held: another run owns this schedule")

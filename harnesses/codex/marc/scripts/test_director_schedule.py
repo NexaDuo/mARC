@@ -5,7 +5,10 @@ Fake `codex` shim on a temp PATH records every argv; nothing real is contacted,
 no model is called, no daemon or OS schedule is created. The shim stands in for
 Codex, so these tests prove the adapter's logic, NOT real Codex delivery.
 """
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
 import subprocess
@@ -13,6 +16,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parent / "director_schedule.py"
 T0 = "2026-12-03T12:00:00Z"
@@ -45,6 +50,7 @@ exit 9
 """
 
 
+@unittest.skipIf(fcntl is None, "POSIX shell and flock fixtures")
 class Base(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
@@ -837,6 +843,90 @@ class LifecycleTest(Base):
                 os.environ.pop("CODEX_HOME", None)
             else:
                 os.environ["CODEX_HOME"] = old
+
+
+class WindowsStateIO(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        (self.state / "schedules").mkdir(parents=True, mode=0o700)
+
+    def test_save_with_optional_nofollow_flag(self):
+        import director_schedule as ds
+
+        flag = getattr(os, "O_NOFOLLOW", None)
+        if flag is not None:
+            del os.O_NOFOLLOW
+            self.addCleanup(setattr, os, "O_NOFOLLOW", flag)
+        ds.save(self.state, {"id": "s1", "revision": 1})
+        ds.save(self.state, {"id": "s1", "revision": 2})
+        self.assertEqual(ds.load(self.state, "s1")["revision"], 2)
+        self.assertEqual(list((self.state / "schedules").glob("*.tmp*")), [])
+
+    @unittest.skipIf(fcntl is None, "Windows lock emulation uses flock on POSIX")
+    def test_emulated_windows_lock_checks_identity_and_uses_fixed_byte(self):
+        import director_schedule as ds
+
+        def lock_byte(fd, mode, length):
+            self.assertEqual((os.lseek(fd, 0, os.SEEK_CUR), mode, length), (0, 7, 1))
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        lock = self.state / "schedules" / "s1.lock"
+        lock.write_text("legacy bytes")
+        other = self.root / "other"
+        other.write_text("keep")
+        link = self.state / "schedules" / "s2.lock"
+        link.symlink_to(other)
+        with (patch.object(ds, "_WINDOWS", True),
+              patch.dict(sys.modules, {"msvcrt": SimpleNamespace(LK_NBLCK=7, locking=lock_byte)})):
+            with ds.Lock(self.state, "s1"):
+                with self.assertRaisesRegex(ds.Refused, "lock_held"):
+                    with ds.Lock(self.state, "s1"):
+                        self.fail("contended lock was acquired")
+            with ds.Lock(self.state, "s1"):
+                self.assertEqual(lock.read_text(), "legacy bytes")
+            with self.assertRaises(ds.Refused):
+                with ds.Lock(self.state, "s2"):
+                    self.fail("symlinked lock was acquired")
+            with self.assertRaises(ds.Refused):
+                ds.check_sid("NUL")
+        self.assertEqual(other.read_text(), "keep")
+
+    def test_windows_acl_fail_closed_and_keeps_path_out_of_command(self):
+        import director_schedule as ds
+
+        unsafe = self.state / "state with spaces [literal]"
+        with (patch.object(ds, "_WINDOWS", True),
+              patch.object(ds, "_windows_powershell", return_value=Path("powershell.exe")),
+              patch.object(ds.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run):
+            with self.assertRaisesRegex(ds.Refused, "private Windows ACL"):
+                ds._check_private_dir(unsafe)
+            self.assertNotIn(str(unsafe), run.call_args.args[0][-1])
+            self.assertEqual(run.call_args.kwargs["env"]["MARC_SCHEDULE_ACL_PATH"], str(unsafe))
+            run.return_value.returncode = 0
+            ds._check_private_dir(unsafe)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_state_and_lock_reuse(self):
+        import director_schedule as ds
+
+        args = SimpleNamespace(state_dir=str(self.state))
+        self.assertEqual(ds.state_dir(args, create=True), self.state)
+        ds.save(self.state, {"id": "s1", "revision": 1})
+        with ds.Lock(self.state, "s1"):
+            code = ("import director_schedule as ds; from pathlib import Path; import sys; "
+                    "ds.Lock(Path(sys.argv[1]), 's1').__enter__()")
+            contested = subprocess.run(
+                [sys.executable, "-c", code, str(self.state)], cwd=SCRIPT.parent,
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(contested.returncode, 0)
+            self.assertIn("lock_held", contested.stderr)
+        with ds.Lock(self.state, "s1"):
+            ds.save(self.state, {"id": "s1", "revision": 2})
+        self.assertEqual(ds.load(self.state, "s1")["revision"], 2)
 
 
 if __name__ == "__main__":
