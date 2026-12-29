@@ -347,18 +347,45 @@ def which(name: str) -> str:
     raise TaskError(f"{name} not found on PATH")
 
 
+WINDOWS_TREE_TIMEOUT = 5
+WINDOWS_EXIT_TIMEOUT = 2
+
+
+def _finish_windows_timeout(proc: subprocess.Popen) -> bool:
+    """Bound tree cleanup; fall back only through the owned child handle."""
+    if proc.poll() is not None:
+        return False
+    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+    try:
+        result = subprocess.run(
+            [taskkill, "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=WINDOWS_TREE_TIMEOUT,
+        )
+        if result.returncode == 0:
+            proc.wait(timeout=WINDOWS_EXIT_TIMEOUT)
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=WINDOWS_EXIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
-    """Kill the process and everything it started: an npm .cmd shim or a test
-    that spawns a server would otherwise outlive the timeout."""
+    """Clean up the timed-out process tree where the OS permits it."""
     if os.name == "nt":
-        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
-        subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        if not _finish_windows_timeout(proc):
+            print("[task] warning: could not confirm Windows process-tree cleanup", file=sys.stderr)
     else:
         try:
             os.killpg(proc.pid, 9)
         except OSError:
             proc.kill()
-
+        proc.wait()
 
 
 def checked_codex(cwd: Path) -> str:
@@ -371,7 +398,7 @@ def run_to_file(cmd: Union[List[str], str], *, stdin: Optional[Path], out: Path,
                 err: Optional[Path] = None, cwd: Optional[Path] = None, timeout: int,
                 **kw: Any) -> Union[int, str]:
     """Run with output in files (no pipes a grandchild could hold open) and a
-    timeout that kills the whole tree. Returns the exit code or "timeout"."""
+    timeout that attempts tree cleanup. Returns the exit code or "timeout"."""
     if os.name != "nt":
         kw.setdefault("start_new_session", True)
     with open(stdin if stdin else os.devnull, encoding="utf-8") as fin, \
@@ -383,7 +410,6 @@ def run_to_file(cmd: Union[List[str], str], *, stdin: Optional[Path], out: Path,
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_tree(proc)
-            proc.wait()
             return "timeout"
 
 

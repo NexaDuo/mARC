@@ -1492,6 +1492,16 @@ jobs:
           done
           echo "Upgrade path: plugin successfully upgrades from main release to PR version."
 
+  task-pipeline-windows:
+    name: Task pipeline — Windows timeout cleanup
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python core/scripts/test_task_pipeline_windows_timeout.py
+
   launcher-windows:
     name: Launcher — Windows batch stubs
     runs-on: windows-latest
