@@ -168,6 +168,7 @@ export async function installAgy({ run, release, tmpRoot, platform = process.pla
       throw await lockedPluginError(e, { run, platform });
     }
     if (enable) await run('agy', ['plugin', 'enable', 'marc']);
+    return !enable ? installed[0] : null;
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -243,7 +244,7 @@ export function makeOut(log, st, { columns } = {}) {
     },
     row(h, cols, drift, project) {
       const extra = project === undefined ? '' : stripControls(project);
-      if (!st.enabled) return log(cols.join('\t') + (drift ? '\tDRIFT' : '') + (extra ? `\t${extra}` : ''));
+      if (!st.enabled) return log(cols.map(stripControls).join('\t') + (drift ? '\tDRIFT' : '') + (extra ? `\t${extra}` : ''));
       const widths = [7, 10, 7, 8];
       // Every column is painted (so sanitized) and padded on its stripped length.
       const cell = (c, n, role) => p(role, pad(stripControls(c), n));
@@ -287,6 +288,27 @@ function installedRows(h, rows, scope, cwd) {
   // A Claude row with no scope field is a user-scope install.
   return rows.filter(r => (r.scope || 'user') === scope && (scope === 'user' ||
     (typeof r.projectPath === 'string' && path.isAbsolute(r.projectPath) && samePath(r.projectPath, cwd))));
+}
+
+
+function missingInstall(action, h, scope, cwd, home, platform) {
+  const target = h === 'claude' && scope !== 'user'
+    ? ` for ${scope} scope at ${displayProject(cwd, home, platform)}` : '';
+  return new Error(`marc is not listed after ${action}${target}`);
+}
+
+function disabledHint(h, row, out, scope, cwd, home, platform) {
+  out.line(h, 'warn', `${h}: marc is installed but disabled`);
+  if (h === 'claude') {
+    if (scope !== 'user') out.line(h, 'info', `${h}: run this from ${displayProject(cwd, home, platform)}`);
+    out.line(h, 'cmd', `claude plugin enable ${ID} --scope ${scope}`);
+  } else if (h === 'agy' && ['', 'user'].includes(row.scope) && !row.projectPath) {
+    const P = platform === 'win32' ? path.win32 : path.posix;
+    const global = P.join(home, '.gemini', 'config', 'plugins', 'marc');
+    if (typeof row.installPath === 'string' && P.isAbsolute(row.installPath) && !P.relative(global, row.installPath)) {
+      out.line(h, 'cmd', 'agy plugin enable marc');
+    }
+  }
 }
 
 // Compare installed rows with the launcher release. Returns the versions found
@@ -643,7 +665,7 @@ async function forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, plat
     rows = parsePlugins(h, await run(h, listArgs(h)));
     prove(await listed(), rows, 'after the reinstall');
     const after = installedRows(h, rows, opts.scope || 'user', cwd);
-    if (!after.length) throw new Error('marc is not listed after install');
+    if (!after.length) throw missingInstall('install', h, opts.scope || 'user', cwd, home, platform);
     if (leftover.length) out.remedy(h, `${h}: incomplete; run these manually, in the matching project directory for project/local scopes (review first):`, [...new Set(leftover)]);
     return { outcome: report(after), failed };
   } catch (e) {
@@ -728,10 +750,22 @@ export async function main(argv, { release, run = createRunner(), log = console.
     // #498: read, choose and print one harness at a time, so a slow harness never
     // holds back the sections already known.
     for (const p of plan(opts)) {
-      if (opts.command === 'install' && p.harness !== 'agy') {
-        fstate.set(p.harness, await readState(p.harness, { opts, run, cwd, home, platform, release, env }));
+      const h = p.harness;
+      if (opts.command === 'install' && h !== 'agy') {
+        fstate.set(h, await readState(h, { opts, run, cwd, home, platform, release, env }));
+      } else if (opts.command === 'install' && opts.dryRun) {
+        try {
+          fstate.set(h, { mine: parsePlugins(h, await run(h, listArgs(h))) });
+        } catch (error) { fstate.set(h, { action: 'error', error }); }
       }
-      const f = fstate.get(p.harness);
+      const f = fstate.get(h);
+      if (opts.dryRun && f && f.action !== 'error') {
+        const installs = f.mine.map(r => `${safeVersion(r.version)} (${r.enabled === false ? 'disabled' : r.enabled === true ? 'enabled' : 'activation unknown'})`);
+        const scope = h === 'claude' ? ` at ${opts.scope || 'user'} scope` : '';
+        const registration = f.cls?.kind ?? (f.registered === false ? 'absent' : 'ambiguous');
+        const source = h === 'agy' ? '' : `. nexaduo registration: ${registration}`;
+        out.line(h, 'info', `${h}: installed state${scope}: ${installs.join(', ') || 'absent'}${source}`);
+      }
       // #466: choose which stale project/local installs to update. Only the chosen,
       // existing entries are ever written; hints cover the rest.
       if (f?.scoped?.length && ['none', 'update'].includes(f.action)) {
@@ -750,7 +784,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
         if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
         if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
         if (f?.action === 'error') {
-          out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
+          out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read ${h === 'agy' ? 'installed' : 'registration'} state: ${stripControls(f.error.message)}`);
           return;
         }
         const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
@@ -781,7 +815,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
       section();
       if (p.harness === 'claude' && opts.command !== 'doctor' && !replacing('claude')) {
         const scope = opts.scope || 'user';
-        if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
+        if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${displayProject(path.join(cwd, '.claude', settingsFile(scope)), home, platform)} (${scope} scope)`);
       }
     }
     out.flush();
@@ -822,8 +856,11 @@ export async function main(argv, { release, run = createRunner(), log = console.
       let failed = false, outcome, threw = false, detail, notInstalled = false, scopedRan = false;
       const f = fstate.get(h);
       const report = rows => {
-        if (rows.some(r => r.enabled === false)) out.line(h, 'warn', `${h}: marc is installed but disabled`);
         const { found, stale } = versionState(rows, release);
+        if (rows.some(r => r.enabled === false)) {
+          if (!stale && rows.length === 1) disabledHint(h, rows[0], out, opts.scope || 'user', cwd, home, platform);
+          else out.line(h, 'warn', `${h}: marc is installed but disabled`);
+        }
         if (stale) {
           // No registered marketplace: plain install cannot fix it, so name the command that does (#466).
           const fix = f?.registered === false ? `register the marketplace with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\`` : 'run `npx @nexaduo/marc install`';
@@ -838,7 +875,8 @@ export async function main(argv, { release, run = createRunner(), log = console.
           const d = await doctor(h, run, release, out, opts.scope, home, platform, env);
           outcome = d.state === 'FAILED' ? undefined : d.state; failed = d.state === 'FAILED'; detail = d.detail;
         } else if (h === 'agy' && ['install', 'update'].includes(opts.command)) {
-          await installAgy({ run, release, tmpRoot, platform });
+          const disabled = await installAgy({ run, release, tmpRoot, platform });
+          if (disabled) disabledHint(h, disabled, out, 'user', cwd, home, platform);
         } else if (f?.action === 'error') {
           throw f.error;
         } else if (f?.action === 'refuse') {
@@ -859,7 +897,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
           await run(h, plugin, scope === 'user' || h !== 'claude' ? undefined : { cwd });
           const rowsAfter = parsePlugins(h, await run(h, listArgs(h)));
           const after = installedRows(h, rowsAfter, scope, cwd);
-          if (!after.length) throw new Error('marc is not listed after update');
+          if (!after.length) throw missingInstall('update', h, scope, cwd, home, platform);
           outcome = report(after);
           if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home })) {
             manualRemedy(h, out, scope);
@@ -895,7 +933,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
             else out.line(h, 'dim', `${h}: nexaduo already registered from ${SLUG}; skipping add`);
             await run(h, installArgs(h, scope));
             const after = installedRows(h, parsePlugins(h, await run(h, listArgs(h))), scope, cwd);
-            if (!after.length) throw new Error('marc is not listed after install');
+            if (!after.length) throw missingInstall('install', h, scope, cwd, home, platform);
             outcome = report(after);
           }
         } else {
