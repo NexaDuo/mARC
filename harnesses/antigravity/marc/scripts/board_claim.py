@@ -286,7 +286,7 @@ def evaluate(payload, issue_number: int, operator: Optional[str] = None, *,
     elif winner is not None:
         status.decision = "claimed-by-other"
         status.advice = (f"claimed by {winner.operator!r}; pick another item. If it never "
-                         "clears and has no linked PR, it is a squat: ask the user, never steal")
+                         "clears and has no linked PR, check the claim liveness procedure or escalate to the user")
     else:
         status.decision = "unclaimed"
         status.advice = ("not claimed" + ("; surface suspected forgeries to the user" if suspected else ""))
