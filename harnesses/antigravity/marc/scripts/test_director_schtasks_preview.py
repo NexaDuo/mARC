@@ -37,7 +37,8 @@ class SchedulePreviewTests(unittest.TestCase):
     def test_oversized_action_and_non_schedule_options_are_refused(self):
         args = ("s1", "/SC DAILY", "schtasks", "UTC")
         with (patch.object(schedule, "SCRIPT", r"C:\marc\schedule.py"),
-              patch.object(schedule.os, "name", "nt")):
+              patch.object(schedule.os, "name", "nt"),
+              patch.object(schedule, "_windows_preview_shell", return_value=r"C:\Windows\System32\powershell.exe")):
             base = schedule.backend_lines(*args, "x", "binding")["install_argv"][-1]
             boundary = "x" * (262 - len(base))
             exact = schedule.backend_lines(*args, boundary, "binding")["install_argv"][-1]
@@ -70,6 +71,9 @@ class SchedulePreviewTests(unittest.TestCase):
             markers = [r'C:\state & data !caret^ %SystemRoot%\owner\'s.txt',
                        'nested "quoted" action', "O’Brien ‘Alpha’ ‚Beta‛", "非ASCII", ""]
             line = schedule._windows_command_preview([sys.executable, str(probe), *markers])
+            launcher = Path(line.split(" ", 1)[0])
+            self.assertTrue(launcher.is_absolute() and launcher.is_file())
+            self.assertEqual(launcher.name.lower(), "powershell.exe")
             lookup = schedule._windows_command_preview(["where.exe", "cmd.exe"])
 
             def run(shell, command):

@@ -246,6 +246,21 @@ def discover():
 
 
 # ---------------------------------------------------------------- plan
+def _windows_preview_shell():
+    if os.name != "nt":
+        return r"<Windows-system-directory>\WindowsPowerShell\v1.0\powershell.exe"
+    import ctypes
+
+    directory = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory))
+    if not 0 < length < len(directory):
+        raise Refused("cannot locate system Windows PowerShell")
+    path = os.path.join(directory.value, "WindowsPowerShell", "v1.0", "powershell.exe")
+    if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9_.\\-]+", path):
+        raise Refused("system PowerShell path cannot be used safely in a shared cmd/PowerShell preview")
+    return path
+
+
 def _windows_command_preview(argv):
     """Render a printable command that sends literal argv through either Windows shell."""
     # Keep user path characters out of the PowerShell source, including
@@ -264,7 +279,7 @@ def _windows_command_preview(argv):
         "try { $child.WaitForExit(); exit $child.ExitCode } finally { $child.Dispose() }\n"
     )
     token = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {token}"
+    return f"{_windows_preview_shell()} -NoProfile -NonInteractive -EncodedCommand {token}"
 
 
 def backend_lines(sid, spec, backend, tz, sd, binding_path):
