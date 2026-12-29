@@ -54,7 +54,8 @@ def _open_windows_handle(path: Path, *, directory: bool) -> int:
     import ctypes
 
     kernel, attribute_tag = _windows_api()
-    permissions = 0x80 if directory else 0x80000000  # FILE_READ_ATTRIBUTES or GENERIC_READ
+    # Attribute-only opens do not participate in Windows share-mode checks.
+    permissions = 0x81 if directory else 0x80000000  # LIST_DIRECTORY | READ_ATTRIBUTES, or GENERIC_READ
     # Pin the directory against renames while paths below it are in use.
     share = 0x3 if directory else 0x7  # FILE_SHARE_READ | WRITE, and DELETE for record files
     flags = 0x00200000 | (0x02000000 if directory else 0)  # OPEN_REPARSE_POINT | BACKUP_SEMANTICS

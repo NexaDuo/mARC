@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native Windows fixtures for the retained, read-only dispatch usage report."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,15 @@ class WindowsRoleUsageTests(unittest.TestCase):
         _winapi.CreateJunction(str(outside), str(child))
         self.addCleanup(os.unlink, child)
         self.assertEqual(usage.report(self.jobs, 1, now=NOW)["skipped_jobs"], 1)
+
+    def test_directory_cannot_be_renamed_while_reader_holds_it(self):
+        moved = self.state / "moved"
+        with ExitStack() as stack:
+            self.assertEqual(usage._open_directory(stack, self.jobs), self.jobs)
+            with self.assertRaises(PermissionError):
+                self.jobs.rename(moved)
+        self.jobs.rename(moved)
+        self.assertTrue(moved.is_dir())
 
     def test_missing_store_does_not_mask_valid_synchronous_audits(self):
         ident = "20261229-100000-00000007"
