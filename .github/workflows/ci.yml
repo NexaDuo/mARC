@@ -37,6 +37,16 @@ env:
   COPILOT_CLI_VERSION: "1.0.72"
 
 jobs:
+  dispatch-usage-windows:
+    name: Dispatch — Windows role-usage readback
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python core/scripts/test_dispatch_role_usage_windows.py
+
   # ---------------------------------------------------------------------------
   # Tier 1 — structural. Hard gate, no secret, no `claude` install needed except
   # for `plugin validate`.
