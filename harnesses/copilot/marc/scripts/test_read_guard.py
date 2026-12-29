@@ -179,14 +179,14 @@ class ReadGuardTest(unittest.TestCase):
     def test_bounded_shell_samples_are_exempt(self):
         path = shlex.quote(str(self.path))
         samples = ("head", "tail", "head -n 350", "tail -n 20", "head -14",
-                   "tail --lines=20", "head -c 262144", "tail --bytes 500")
+                   "tail --lines=20", "head -c 500", "tail --bytes 500")
         for sample in samples:
             with self.subTest(sample=sample):
                 command = f"{sample} {path}"
                 self.assertEqual(self.run_hook({"tool_name": "Bash", "tool_input": {"command": command}}), {})
         guarded = (f"head -n -2 {path}", f"tail -n +1 {path}", f"tail +1 {path}",
                    f"tail -n 20 {path} --follow", f"head -n 20 {path} --lines=-2",
-                   f"head -n 351 {path}", f"tail -5000 {path}", f"head -c 262145 {path}",
+                   f"head -n 351 {path}", f"tail -5000 {path}", f"head -c 262145 {path}", f"head -c 262144 {path}",
                    f"head -c 1G {path}", f"head -c 1K {path}",
                    f"cat {path} | grep fixture", f"head -n 20 {path}\ncat {path}")
         for command in guarded:
@@ -195,6 +195,47 @@ class ReadGuardTest(unittest.TestCase):
                     {"tool_name": "Bash", "tool_input": {"command": command}},
                 ))
         self.assertFalse(self.calls.exists())
+
+    def test_text_byte_samples_apply_both_caps_to_only_the_requested_end(self):
+        self.set_config("[token_guard]\nmax_read_lines = 10\n")
+        path = shlex.quote(str(self.path))
+
+        def read(sample):
+            return self.run_hook({"tool_name": "Bash", "tool_input": {"command": f"{sample} {path}"}})
+
+        self.path.write_bytes(b"x\n" * 40 + b"a" * 40)
+        self.assert_deny(read("head -c 30"))
+        self.assertEqual(read("tail --bytes=30"), {})
+        self.path.write_bytes(b"a" * 40 + b"x\r\n" * 40)
+        self.assertEqual(read("head --bytes 40"), {})
+        self.assert_deny(read("tail -c 33"))
+        self.assertEqual(read("tail -c 30"), {})
+        self.path.write_bytes(("é\n" * 40).encode("utf-8"))
+        self.assert_deny(read("head -c 32"))
+        self.assert_deny(read("tail -c 32"))
+        for encoding, count in (("utf-16", 45), ("utf-32", 89)):
+            self.path.write_bytes(("x\n" * 40).encode(encoding))
+            self.assert_deny(read(f"head -c {count}"))
+            self.assert_deny(read(f"tail -c {count}"))
+        self.path.write_bytes(b"\x00\xff\n" * 90)
+        for sample in ("head -c 100", "tail --bytes=100"):
+            with self.subTest(sample=sample):
+                self.assertEqual(read(sample), {})
+        self.assertFalse(self.calls.exists())
+
+    def test_oversized_numeric_byte_sample_is_not_cleared_by_sparse_prefix(self):
+        path = shlex.quote(str(self.path))
+        self.path.write_bytes(b"x" * (256 * 1024) + b"\n" + b"y\n" * 400)
+        for sample in ("tail -c 262145", "tail --bytes=100000000000000000001",
+                       "tail -n 1000 -c 262145", "head -c 262145"):
+            with self.subTest(sample=sample):
+                self.assert_deny(self.run_hook({"tool_name": "Bash",
+                    "tool_input": {"command": f"{sample} {path}"}}))
+        self.assertEqual(self.run_hook({"tool_name": "Bash",
+            "tool_input": {"command": f"tail -c 262145 -n 2 {path}"}}), {})
+        self.path.write_bytes(b"\x00\xff" * 20)
+        self.assertEqual(self.run_hook({"tool_name": "Bash",
+            "tool_input": {"command": f"tail -c 262145 {path}"}}), {})
 
     def test_shell_line_exemptions_respect_nondefault_limit(self):
         self.set_config("[token_guard]\nmax_read_lines = 9\n")
@@ -296,6 +337,18 @@ class ReadGuardTest(unittest.TestCase):
             with self.subTest(tool=tool, inputs=inputs):
                 self.assertEqual(self.run_hook({"tool_name": tool, "tool_input": inputs}), {})
         self.assertFalse(ps_calls.exists())
+
+    def test_post_lookup_runs_only_for_an_eligible_summary_and_honors_reviewer(self):
+        ps_calls = self.scratch / "ps.log"
+        self.write_executable("ps", f"#!/bin/sh\ntouch {shlex.quote(str(ps_calls))}\necho 'claude --agent rev -p review'\n")
+        external = self.scratch / "external.txt"
+        external.write_text(CONTENT, encoding="utf-8")
+        self.assertEqual(self.run_hook(self.post(external)), {})
+        self.assertEqual(self.run_hook(self.post(content="short", totalLines=1, numLines=1)), {})
+        self.assertFalse(ps_calls.exists())
+        self.assertEqual(self.run_hook(self.post()), {})
+        self.assertTrue(ps_calls.exists())
+        self.assertFalse(self.calls.exists())
 
     def test_default_direct_read_defers_to_harness_without_process_probe(self):
         ps_calls = self.scratch / "ps.log"
