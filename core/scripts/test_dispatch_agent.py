@@ -3043,6 +3043,16 @@ def test_dispatch_run_audit():
                                             "success": True})
     check(unknown_counts.get("tool_calls") == 1 and "test_invocations" not in unknown_counts,
           "an unclassified command does not produce a zero test count")
+    for command, expected in (("pytest", 1), ("cd project && pytest", None),
+                              ("pytest --collect-only", None)):
+        failed_command = dict(events[5], item=dict(events[5]["item"], command=command,
+                                                   status="failed", exit_code=1))
+        failed_stream = "\n".join(json.dumps(event) for event in (events[0], failed_command, events[-1]))
+        failed_counts = da._run_audit_metrics({"harness": "codex", "stdout": failed_stream,
+                                               "success": True})
+        check(failed_counts.get("tool_calls") == 1
+              and failed_counts.get("test_invocations") == expected,
+              f"failed command records a test only when recognized: {command}")
     claude_usage = {"input_tokens": 10, "cache_read_input_tokens": 20,
                     "cache_creation_input_tokens": 70}
     claude = {"harness": "claude-code", "usage": claude_usage}

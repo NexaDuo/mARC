@@ -33,8 +33,9 @@ With `[telemetry] enabled = true` in the checkout, writer dispatches record
 a compact per-run audit in the clone's mARC `usage/` directory. Detached
 runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
 The runner publishes the terminal job result before writing the best-effort
-audit. Job pruning does not remove these opt-in ledger entries. Audit files have their own read limit and contain only usage metadata
-and the outcome. Use `dispatch_role_usage.py --runs`
+audit. A runner interrupted before publication can leave no audit. Job pruning
+does not remove these opt-in ledger entries. Audit files have their own read
+limit and contain only usage metadata and the outcome. Use `dispatch_role_usage.py --runs`
 with the normal report window for both kinds. Token and command counters
 without structured evidence are unavailable. Antigravity JSON exposes token
 counts but no tool or test events. Codex test counts are a lower bound from

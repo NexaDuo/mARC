@@ -2100,6 +2100,8 @@ def _is_test_invocation(command: str) -> bool:
     if not argv or any(char in command for char in ";&|<>$`\n"):
         return False
     program, args = os.path.basename(argv[0]), argv[1:]
+    if {"-h", "--help", "--version", "--collect-only", "--co", "--show-only", "-N"}.intersection(args):
+        return False
     if program in ("pytest", "ctest"):
         return True
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", program):
@@ -2187,11 +2189,11 @@ def _run_audit_metrics(result: dict) -> dict:
                     status == "completed" and (not isinstance(command, str) or type(code) is not int)):
                 intact = False
                 continue
-            if status == "completed" and code not in (126, 127):
-                if _is_test_invocation(command):
-                    tests.add(ident)
-                else:
-                    unclassified_command = True
+            if (isinstance(command, str) and type(code) is int
+                    and code not in (126, 127) and _is_test_invocation(command)):
+                tests.add(ident)
+            else:
+                unclassified_command = True
         tools.add(ident)
     if intact and completed and not pending and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
