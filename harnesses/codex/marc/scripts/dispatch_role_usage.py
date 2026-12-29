@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import os
 from pathlib import Path
 import stat
@@ -14,7 +15,7 @@ import time
 sys.dont_write_bytecode = True  # Reading a job store must not change the installed bundle.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dispatch_agent import (  # noqa: E402
-    CANONICAL_ROLES, LOCK_NAME, _num_only, _status_of_result, _valid_job_id,
+    CANONICAL_ROLES, LOCK_NAME, READ_ONLY_ROLES, _AUDIT_COUNTS, _num_only, _status_of_result, _valid_job_id,
     fcntl, jobs_root,
 )
 
@@ -126,7 +127,62 @@ def add_job(roles: dict, role: str, harness: str, status: str, usage: dict) -> N
             metric["total"] = None if isinstance(total, float) and not math.isfinite(total) else total
 
 
-def report(store: Path, days: int, now: float | None = None) -> dict:
+def audit_summary(record, key, ident):
+    """Whitelist per-run output, including on read from an old or edited store."""
+    if (not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", ident)
+            or not isinstance(record, dict) or record.get(key) != ident
+            or record.get("step") != "dispatch"):
+        return None
+    started = record.get("started_at")
+    if type(started) not in (int, float) or not 0 <= started < 2 ** 63:
+        return None
+    role, harness = record.get("role"), record.get("harness")
+    if (not isinstance(role, str) or role not in CANONICAL_ROLES.values() or role in READ_ONLY_ROLES
+            or not isinstance(harness, str) or harness not in HARNESSES):
+        return None
+    summary = {key: ident, "started_at": started, "role": role, "harness": harness}
+    for metric in sorted(_AUDIT_COUNTS | {"cache_share", "seconds", "exit"}):
+        value = record.get(metric)
+        if (type(value) not in (int, float) or abs(value) >= 2 ** 63 or not math.isfinite(value)
+                or (metric != "exit" and value < 0) or (metric == "cache_share" and value > 1)):
+            value = None
+        summary[metric] = value
+    summary["usage"] = ("available" if any(summary[k] is not None
+                                            for k in ("input_tokens", "output_tokens", "cached_input_tokens"))
+                        else "unavailable")
+    return summary
+
+
+def collect_run_audits(store: Path, cutoff: float, now: float, out: dict) -> None:
+    try:
+        fd = os.open(store.parent / "usage", DIR_FLAGS)
+    except FileNotFoundError:
+        out["run_audit_status"] = "missing"
+        return
+    except OSError:
+        out["run_audit_status"] = "unreadable"
+        return
+    try:
+        for name in os.listdir(fd):
+            stem, suffix = os.path.splitext(name)
+            key = "job_id" if stem.startswith("job-") else "run_id"
+            ident = stem.removeprefix("job-")
+            if suffix == ".json" and _valid_job_id(ident):
+                raw, _ = read_record(fd, name, MAX_META_BYTES)
+                row = audit_summary(raw, key, ident)
+                if row is None:
+                    out["skipped_audits"] += 1
+                elif cutoff <= row["started_at"] <= now:
+                    out["runs"].append(row)
+        out["runs"].sort(key=lambda row: (row["started_at"], row.get("job_id", row.get("run_id"))))
+        out["run_audit_status"] = "ok"
+    except OSError:
+        out["run_audit_status"] = "unreadable"
+    finally:
+        os.close(fd)
+
+
+def report(store: Path, days: int, now: float | None = None, *, include_runs: bool = False) -> dict:
     now = time.time() if now is None else now
     cutoff = now - days * 86400
     out = {"store_status": "ok", "window_days": days, "from_epoch": cutoff,
@@ -134,6 +190,10 @@ def report(store: Path, days: int, now: float | None = None) -> dict:
     if (fcntl is None or os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd
             or not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0)):
         return dict(out, store_status="unsupported")
+    if include_runs:
+        out["runs"] = []
+        out["skipped_audits"] = 0
+        collect_run_audits(store, cutoff, now, out)
     try:
         root = os.open(store, DIR_FLAGS)
     except FileNotFoundError:
@@ -182,16 +242,19 @@ def report(store: Path, days: int, now: float | None = None) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--runs", action="store_true", help="include opt-in per-run dispatch audits")
     parser.add_argument("--store", type=Path, help="default: current clone's detached job store")
     args = parser.parse_args(argv)
     if args.days <= 0:
         parser.error("--days must be positive")
     try:
-        result = report(args.store.expanduser() if args.store else jobs_root(), args.days)
+        result = report(args.store.expanduser() if args.store else jobs_root(), args.days,
+                        include_runs=args.runs)
     except OverflowError:
         parser.error("--days is outside the representable range")
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
-    return 0 if result["store_status"] == "ok" else 1
+    states = (result["store_status"], result.get("run_audit_status"))
+    return 0 if "ok" in states and "unreadable" not in states else 1
 
 
 if __name__ == "__main__":

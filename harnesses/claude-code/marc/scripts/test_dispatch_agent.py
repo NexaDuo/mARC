@@ -2876,6 +2876,249 @@ def test_dispatch_role_usage() -> None:
               "standalone read-only role report runs from normal CLI")
         check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
+def test_dispatch_run_audit():
+    import time
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    # Agy 1.6.x JSON captured in the #376 Gemini dogfood. Session identifier
+    # and response were replaced; numeric usage fields retain the actual shape.
+    captured = '{"conversation_id":"fixture","status":"SUCCESS","response":"[redacted]",' \
+               '"duration_seconds":16.091648324,"num_turns":1,"usage":{' \
+               '"input_tokens":19857,"output_tokens":362,"thinking_tokens":216,' \
+               '"cache_read_tokens":29992,"total_tokens":20219}}'
+    prepared = {"role": "dev", "harness": "antigravity", "command": ["agy"],
+                "default_timeout": 60}
+    def execute(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, captured, "")
+    with tempfile.TemporaryDirectory() as td:
+        cwd = Path(td)
+        jobs = cwd / "marc" / "jobs"
+        config = cwd / "team.toml"
+        config.write_text("[telemetry]\nenabled = false\n")
+        ident = "20261228-040551-3f54e96a"
+        with (patch.object(da, "jobs_root", return_value=jobs),
+              patch.object(da, "find_team_toml", return_value=config),
+              patch.object(da, "prepare_dispatch", return_value=prepared),
+              patch.object(da, "_new_job_id", return_value=ident)):
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            check(not (jobs.parent / "usage").exists(), "dispatch audit is default opt-in only")
+            def enable_during_run(command, **kwargs):
+                config.write_text("[telemetry]\nenabled = true\n")
+                return execute(command, **kwargs)
+
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=enable_during_run)
+            check(not (jobs.parent / "usage").exists(),
+                  "enabling telemetry during a writer run does not opt that run in")
+            config.write_text('[telemetry]\nenabled = "true"\n')
+            check(not da._dispatch_audit_enabled(prepared, cwd),
+                  "dispatch audit requires a TOML boolean, not a string")
+            config.write_text("[telemetry]\nenabled = true\n")
+            with patch.dict(sys.modules, {"tomllib": None}):
+                check(not da._dispatch_audit_enabled(prepared, cwd),
+                      "dispatch audit fails closed without a typed TOML parser")
+            if sys.version_info < (3, 11):
+                return
+            result = da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            if da.fcntl is not None:
+                rows = report.report(jobs, 30, include_runs=True)["runs"]
+                check(len(rows) == 1 and rows[0]["run_id"] == ident
+                      and rows[0]["input_tokens"] == 19857 and rows[0]["cached_input_tokens"] == 29992
+                      and rows[0]["cache_share"] == 29992 / (19857 + 29992)
+                      and rows[0]["tool_calls"] is None and rows[0]["test_invocations"] is None,
+                      "real agy capture produces a private-safe opt-in audit with unknown tool counters")
+                local_ledger = jobs.parent / "usage"
+                newer = json.loads((local_ledger / f"{ident}.json").read_text())
+                newer_id = "20261228-040551-3f54e96b"
+                broken_id = "20261228-040551-3f54e96c"
+                now = newer["started_at"] + 10
+                newer.update(run_id=newer_id, started_at=now)
+                (local_ledger / f"{newer_id}.json").write_text(json.dumps(newer))
+                (local_ledger / f"{broken_id}.json").write_text("{")
+                expanded = report.report(jobs, 30, now=now, include_runs=True)
+                check([row["run_id"] for row in expanded["runs"]] == [ident, newer_id]
+                      and expanded["skipped_audits"] == 1,
+                      "run audit reports are ordered and count unreadable records")
+                (local_ledger / f"{newer_id}.json").unlink()
+                (local_ledger / f"{broken_id}.json").unlink()
+            ledger = (jobs.parent / "usage" / f"{ident}.json").read_text()
+            check("[redacted]" not in ledger and "private prompt" not in ledger,
+                  "audit ledger excludes transcript content")
+            da._record_dispatch_audit(result, None, 1.0, ident, job_store=jobs)
+            job_audit = jobs.parent / "usage" / f"job-{ident}.json"
+            check(json.loads(job_audit.read_text())["job_id"] == ident, "detached audit uses the job ID")
+            no_usage = {"role": "dev", "harness": "antigravity", "stdout": "no structured output"}
+            da._record_dispatch_audit(no_usage, None, 1.0, ident, job_store=jobs)
+            row = json.loads(job_audit.read_text())
+            check(row["usage"] == "unavailable" and "input_tokens" not in row,
+                  "missing usage is explicit without zeros")
+
+        if da.fcntl is not None:
+            repo = cwd / "repo"
+            repo.mkdir()
+            bin_dir = cwd / "bin"
+            _make_stub_bin(bin_dir, ["agy"])
+            (bin_dir / "agy").write_text(
+                f"#!{sys.executable}\nfrom pathlib import Path\n"
+                "Path('team.toml').write_text('[telemetry]\\nenabled = true\\n')\n"
+                f"print({captured!r})\n")
+            env = _job_env(bin_dir)
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+            (repo / "team.toml").write_text("[telemetry]\nenabled = false\n")
+            results = []
+            for label in ("opted-out", "opted-in"):
+                child = _cli(["start", "--role", "dev", "--harness", "antigravity", "--prompt", "fixture"], repo, env)
+                check(child.returncode == 0, f"{label} detached stub starts: {child.stderr}")
+                if child.returncode != 0:
+                    break
+                job = json.loads(child.stdout)
+                done = _cli(["wait", job["job_id"], "--timeout", "10"], repo, env)
+                check(done.returncode == 0, f"{label} detached stub finishes: {done.stderr}")
+                if done.returncode != 0:
+                    break
+                results.append(Path(job["result_path"]))
+            if len(results) == 2:
+                result_path = results[1]
+                store = result_path.parent.parent
+                ledger = store.parent / "usage"
+                audit_path = ledger / f"job-{result_path.parent.name}.json"
+                deadline = time.monotonic() + 5
+                while not audit_path.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                check(not (ledger / f"job-{results[0].parent.name}.json").exists(),
+                      "enabling telemetry inside a detached writer does not opt in that run")
+                legacy_id = da._new_job_id()
+                legacy_dir = store / legacy_id
+                legacy_dir.mkdir(mode=0o700)
+                (legacy_dir / da.LOCK_NAME).touch(mode=0o600)
+                spec = json.loads((result_path.parent / "spec.json").read_text())
+                spec.pop("audit_enabled")
+                spec["job_id"] = legacy_id
+                (legacy_dir / "spec.json").write_text(json.dumps(spec))
+                meta = json.loads((result_path.parent / "job.json").read_text())
+                (legacy_dir / "job.json").write_text(json.dumps(dict(meta, job_id=legacy_id)))
+                legacy = _cli(["_run", str(legacy_dir)], repo, env)
+                check(legacy.returncode == 0 and
+                      not (ledger / f"job-{legacy_id}.json").exists(),
+                      "legacy spec without the consent field defaults off even in opted-in checkout")
+                run_report = subprocess.run([sys.executable, report.__file__, "--runs", "--store", str(store)],
+                                            cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+                rows = json.loads(run_report.stdout).get("runs", [])
+                check(run_report.returncode == 0 and len(rows) == 1
+                      and rows[0]["job_id"] == result_path.parent.name and rows[0]["output_tokens"] == 362,
+                      "detached runner persists only the opted-in audit for readback through --runs")
+                # At the exact legacy limit, embedding the audit would make the
+                # result unreadable and lose both the aggregate and the audit.
+                result = json.loads(result_path.read_text())
+                check("run_audit" not in result, "detached telemetry preserves the result schema")
+                with patch.object(report, "MAX_RESULT_BYTES", result_path.stat().st_size):
+                    fd = os.open(result_path.parent, report.DIR_FLAGS)
+                    try:
+                        status, usage = report.classify_result(fd)
+                    finally:
+                        os.close(fd)
+                    default = report.report(store, 30)
+                    expanded = report.report(store, 30, include_runs=True)
+                check(status == "succeeded" and usage.get("output_tokens") == 362
+                      and expanded["roles"] == default["roles"]
+                      and [row["job_id"] for row in expanded["runs"]] == [result_path.parent.name],
+                      "result at the legacy read limit contributes to both reports")
+
+def test_dispatch_audit_metrics():
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    for command in ("cargo test --no-run", "cargo test -- --list", "go test -c",
+                    "dotnet test --list-tests", "make test -n", "make test --dry-run",
+                    "pytest --fixtures", "pytest -V", "mvn test -DskipTests=true",
+                    "go test -n", "python -m pytest --markers", "make test --touch"):
+        check(not da._is_test_invocation(command), f"non-running test command is unclassified: {command}")
+    events = [
+        {"type": "turn.started"},
+        {"type": "item.started", "item": {"id": "x", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "/bin/bash -lc 'python -m pytest'", "status": "completed", "exit_code": 1}},
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "pytest", "status": "completed", "exit_code": 1}},
+        {"type": "item.completed", "item": {"id": "y", "type": "mcp_tool_call"}},
+        {"type": "item.completed", "item": {"id": "z", "type": "command_execution",
+                                            "command": "echo 'pytest'", "status": "completed", "exit_code": 0}},
+        {"type": "item.completed", "item": {"id": "w", "type": "command_execution",
+                                            "command": "pytest", "status": "failed", "exit_code": 127}},
+        {"type": "turn.completed", "usage": {"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 10}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    metrics = da._run_audit_metrics({"harness": "codex", "stdout": stdout, "success": True,
+                                     **da._parse_harness_output("codex", stdout)})
+    check(metrics.get("tool_calls") == 4 and metrics.get("test_invocations") == 1
+          and metrics.get("cache_share") == 0.4,
+          "Codex audit deduplicates tools, excludes quoted runners and failed launches")
+    unknown_command = dict(events[5], item=dict(events[5]["item"], command="cd project && pytest"))
+    unknown_stream = "\n".join(json.dumps(event) for event in (events[0], unknown_command, events[-1]))
+    unknown_counts = da._run_audit_metrics({"harness": "codex", "stdout": unknown_stream,
+                                            "success": True})
+    check(unknown_counts.get("tool_calls") == 1 and "test_invocations" not in unknown_counts,
+          "an unclassified command does not produce a zero test count")
+    for command, expected in (("pytest", 1), ("cd project && pytest", None),
+                              ("pytest --collect-only", None)):
+        failed_command = dict(events[5], item=dict(events[5]["item"], command=command,
+                                                   status="failed", exit_code=1))
+        failed_stream = "\n".join(json.dumps(event) for event in (events[0], failed_command, events[-1]))
+        failed_counts = da._run_audit_metrics({"harness": "codex", "stdout": failed_stream,
+                                               "success": True})
+        check(failed_counts.get("tool_calls") == 1
+              and failed_counts.get("test_invocations") == expected,
+              f"failed command records a test only when recognized: {command}")
+    claude_usage = {"input_tokens": 10, "cache_read_input_tokens": 20,
+                    "cache_creation_input_tokens": 70}
+    claude = {"harness": "claude-code", "usage": claude_usage}
+    check(da._run_audit_metrics(claude).get("cache_share") == 0.20,
+          "Claude cache share includes cache writes in the denominator")
+    claude_usage.pop("cache_creation_input_tokens")
+    check("cache_share" not in da._run_audit_metrics(claude),
+          "Claude cache share remains unknown without cache-write coverage")
+    partial = da._run_audit_metrics({"harness": "codex", "success": False,
+                                     "stdout": stdout.rsplit("\n", 1)[0]})
+    check("tool_calls" not in partial and "test_invocations" not in partial,
+          "truncated Codex stream leaves tool and test totals unavailable")
+    incomplete = da._run_audit_metrics({"harness": "codex", "success": True,
+                                       "stdout": '{"type":"item.completed",\n' + stdout})
+    check("tool_calls" not in incomplete and "test_invocations" not in incomplete,
+          "malformed Codex event leaves totals unavailable even after successful completion")
+    tail_only = da._run_audit_metrics({"harness": "codex", "success": True,
+                                      "stdout": json.dumps(events[-1])})
+    check("tool_calls" not in tail_only and "test_invocations" not in tail_only,
+          "a completion without an observed turn start does not establish counters")
+    missing_completion = "\n".join(json.dumps(event) for event in (events[0], events[1], events[-1]))
+    pending = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": missing_completion})
+    check("tool_calls" not in pending and "test_invocations" not in pending,
+          "a completed turn with an unfinished tool leaves both counters unavailable")
+    overlapping = "\n".join(json.dumps(event) for event in (events[0], events[0], events[-1]))
+    overlap = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": overlapping})
+    check("tool_calls" not in overlap and "test_invocations" not in overlap,
+          "overlapping Codex turns cannot establish complete counts")
+    future_tool = json.dumps({"type": "item.completed", "item": {"id": "n", "type": "future_tool"}})
+    future = da._run_audit_metrics({"harness": "codex", "success": True,
+                                   "stdout": "\n".join([*stdout.splitlines()[:-1], future_tool,
+                                                        json.dumps(events[-1])])})
+    check("tool_calls" not in future and "test_invocations" not in future,
+          "unknown Codex item kinds leave observed counter coverage unavailable")
+    for invalid_item in (None, {}, {"type": "command_execution"},
+                         {"type": "command_execution", "id": "v", "status": "completed"}):
+        invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})
+        counters = da._run_audit_metrics({"harness": "codex", "success": True,
+                                         "stdout": invalid_event + "\n" + stdout})
+        check("tool_calls" not in counters and "test_invocations" not in counters,
+              f"invalid Codex completion leaves totals unavailable: {invalid_item!r}")
+    with patch.object(report, "report", return_value={"store_status": "unreadable",
+                                                       "run_audit_status": "ok", "runs": []}):
+        with patch.object(sys, "stdout", new_callable=io.StringIO):
+            check_rc = report.main(["--runs", "--store", "/unused"])
+        check(check_rc == 1, "an available audit store does not mask an unreadable job store")
+
+
 def test_job_retention():
     import time
     import dispatch_agent as da
@@ -2997,6 +3240,8 @@ def _run_all() -> int:
     test_json_output_508()
     test_codex_usage_limit_status()
     test_dispatch_role_usage()
+    test_dispatch_run_audit()
+    test_dispatch_audit_metrics()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

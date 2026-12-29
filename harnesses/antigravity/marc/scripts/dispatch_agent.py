@@ -1551,7 +1551,13 @@ def dispatch(
         return result
     if timeout is None:
         timeout = result["default_timeout"]
-    return execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    cwd = Path.cwd()
+    audit_enabled = _dispatch_audit_enabled(result, cwd)
+    started = time.time()
+    result = execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    if audit_enabled:
+        _record_dispatch_audit(result, cwd, started, _new_job_id())
+    return result
 
 
 def codex_quota_preflight(env: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
@@ -2081,6 +2087,179 @@ def codex_limit_message(text: str) -> Optional[str]:
     return "Codex usage limit (reset time unavailable)" if saw_limit else None
 
 
+def _is_test_invocation(command: str) -> bool:
+    """Recognize a direct runner or the literal command in a shell -c wrapper."""
+    try:
+        argv = shlex.split(command)
+        if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+            command = argv[2]
+            argv = shlex.split(command)
+    except ValueError:
+        return False
+    # Compound and dynamically constructed shell commands are unclassified.
+    if not argv or any(char in command for char in ";&|<>$`\n"):
+        return False
+    program, args = os.path.basename(argv[0]), argv[1:]
+    # Match the canonical invocation only. Additional arguments can change
+    # execution into listing, compilation, or a dry run in runner-specific ways.
+    if program in ("pytest", "ctest"):
+        return not args
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", program):
+        return args in (["-m", "pytest"], ["-m", "unittest"])
+    if program == "node":
+        return args == ["--test"]
+    return program in ("go", "cargo", "dotnet", "mvn", "make", "npm", "pnpm", "yarn") and args == ["test"]
+
+
+_AUDIT_COUNTS = frozenset({"input_tokens", "cached_input_tokens", "output_tokens",
+                           "tool_calls", "test_invocations"})
+
+
+def _run_audit_metrics(result: dict) -> dict:
+    usage = {k: v for k, v in _num_only(result.get("usage")).items() if v >= 0}
+    metrics = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+    for key in ("cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens"):
+        if key in usage:
+            metrics["cached_input_tokens"] = usage[key]
+            break
+    total = metrics.get("input_tokens")
+    cached = metrics.get("cached_input_tokens")
+    harness = result.get("harness")
+    if total is not None and cached is not None:
+        denominator = None
+        if harness == "codex":
+            denominator = total
+        elif harness == "antigravity":
+            denominator = total + cached
+        elif harness == "claude-code" and "cache_creation_input_tokens" in usage:
+            denominator = total + cached + usage["cache_creation_input_tokens"]
+        if denominator is not None and 0 < denominator and cached <= denominator and math.isfinite(denominator):
+            metrics["cache_share"] = cached / denominator
+    if result.get("harness") != "codex":
+        return metrics
+    tools = set()
+    tests = set()
+    pending = set()
+    started = completed = False
+    unclassified_command = False
+    intact = True
+    for line in (result.get("stdout") or "").splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            intact = False
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            intact = False
+            continue
+        if event["type"] == "turn.started":
+            intact = intact and not started
+            started, completed = True, False
+        elif event["type"] in ("turn.failed", "turn.completed"):
+            intact = intact and started and not pending
+            completed = event["type"] == "turn.completed"
+            started = False
+        event_type = event["type"]
+        if event_type not in ("item.started", "item.updated", "item.completed"):
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            intact = False
+            continue
+        kind = item["type"]
+        if kind in ("agent_message", "reasoning", "todo_list", "error"):
+            continue
+        if kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
+            intact = False
+            continue
+        intact = intact and started
+        ident = item.get("id")
+        if not isinstance(ident, str) or not ident:
+            intact = False
+            continue
+        if event_type != "item.completed":
+            pending.add((kind, ident))
+            continue
+        pending.discard((kind, ident))
+        if kind == "command_execution":
+            command, status, code = item.get("command"), item.get("status"), item.get("exit_code")
+            if status not in ("completed", "failed") or (
+                    status == "completed" and (not isinstance(command, str) or type(code) is not int)):
+                intact = False
+                continue
+            if (isinstance(command, str) and type(code) is int
+                    and code not in (126, 127) and _is_test_invocation(command)):
+                tests.add(ident)
+            else:
+                unclassified_command = True
+        tools.add(ident)
+    if intact and completed and not pending and result.get("success") is True:
+        metrics["tool_calls"] = len(tools)
+        # Positive values are estimated counts of recognized commands.
+        # No identified test among unclassified commands does not establish zero.
+        if tests or not unclassified_command:
+            metrics["test_invocations"] = len(tests)
+    return metrics
+
+
+def _dispatch_audit_enabled(prepared: dict, cwd: Path) -> bool:
+    """Capture checkout telemetry consent before executing an external writer."""
+    role = prepared.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    if not role or role in READ_ONLY_ROLES or prepared.get("harness") not in ("codex", "claude-code", "antigravity"):
+        return False
+    try:
+        # Consent is a typed TOML boolean. The general routing fallback strips
+        # quotes and cannot distinguish the boolean true from the string "true".
+        import tomllib
+        path = find_team_toml(start_dir=cwd)
+        if path is None:
+            return False
+        with path.open("rb") as stream:
+            config = tomllib.load(stream).get("telemetry")
+    except (ImportError, OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("enabled") is True
+
+
+def _record_dispatch_audit(result: dict, cwd: Optional[Path], started: float, run_id: str,
+                           *, job_store: Optional[Path] = None) -> None:
+    """Record only allowlisted run metadata for an opted-in external writer."""
+    role = result.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    harness = result.get("harness")
+    if not role or role in READ_ONLY_ROLES or harness not in ("codex", "claude-code", "antigravity"):
+        return
+    try:
+        metrics = _run_audit_metrics(result)
+        row = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+            "started_at": started,
+            "job_id" if job_store is not None else "run_id": run_id,
+            "step": "dispatch",
+            "harness": harness,
+            "role": role,
+            "seconds": result.get("duration_sec"),
+            "exit": result.get("exit_code"),
+            "usage": "available" if any(key.endswith("_tokens") for key in metrics) else "unavailable",
+            **metrics,
+        }
+        store = job_store if job_store is not None else jobs_root(cwd)
+        directory = store.parent / "usage"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (
+            hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+        ):
+            raise OSError("unsafe dispatch audit directory")
+        name = f"job-{run_id}.json" if job_store is not None else f"{run_id}.json"
+        _write_json_atomic(directory / name, row)
+    except (OSError, ValueError, OverflowError):
+        print("[mARC dispatch] warning: dispatch audit unavailable", file=sys.stderr)
+
+
 def execute_prepared(
     result: Dict[str, Any],
     timeout: Optional[float] = None,
@@ -2472,6 +2651,7 @@ def start_job(
             "cwd": str(workdir),
             "prompt": prompt,
             "prepared": prepared,
+            "audit_enabled": _dispatch_audit_enabled(prepared, workdir),
         })
         meta = {
             "job_id": job_id,
@@ -2698,6 +2878,7 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
 
     spec = _read_json(job_dir / "spec.json") or {}
     prepared: Any = spec.get("prepared")
+    audit_enabled = spec.get("audit_enabled") is True
     try:
         prepared = _validate_spec(spec)
         result = execute_prepared(prepared, timeout=float(spec.get("timeout", 300.0)),
@@ -2710,6 +2891,11 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
     result["job_id"] = spec.get("job_id", job_dir.name)
     result["status"] = _status_of_result(result)
     _write_json_atomic(job_dir / "result.json", result)
+    if audit_enabled:
+        meta = _read_json(job_dir / "job.json") or {}
+        started = meta.get("started_at")
+        if type(started) in (int, float) and 0 <= started < _INT_CAP:
+            _record_dispatch_audit(result, None, started, job_dir.name, job_store=root)
     return EXIT_OK
 
 
