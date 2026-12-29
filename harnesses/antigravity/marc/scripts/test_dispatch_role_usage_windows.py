@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -26,11 +27,11 @@ class WindowsRoleUsageTests(unittest.TestCase):
         self.ledger = self.state / "usage"
         self.ledger.mkdir()
 
-    def make_job(self, number, result=None):
+    def make_job(self, number, result=None, *, started_at=NOW):
         job = self.jobs / f"20261229-100000-{number:08x}"
         job.mkdir()
         (job / "job.json").write_text(json.dumps({
-            "started_at": NOW, "role": "dev", "harness": "codex",
+            "started_at": started_at, "role": "dev", "harness": "codex",
         }))
         if result is not None:
             (job / "result.json").write_text(json.dumps(result))
@@ -86,11 +87,41 @@ class WindowsRoleUsageTests(unittest.TestCase):
     def test_directory_cannot_be_renamed_while_reader_holds_it(self):
         moved = self.state / "moved"
         with ExitStack() as stack:
-            self.assertEqual(usage._open_directory(stack, self.jobs), self.jobs)
+            self.assertTrue(usage._open_directory(stack, self.jobs).samefile(self.jobs))
             with self.assertRaises(PermissionError):
                 self.jobs.rename(moved)
         self.jobs.rename(moved)
         self.assertTrue(moved.is_dir())
+
+    def test_directory_path_is_resolved_from_the_held_handle(self):
+        import _winapi
+
+        alias = self.state / "ancestor-alias"
+        target = self.state / "actual-parent"
+        target.mkdir()
+        folder = target / "jobs"
+        folder.mkdir()
+        _winapi.CreateJunction(str(target), str(alias))
+        self.addCleanup(os.unlink, alias)
+        with ExitStack() as stack:
+            pinned = usage._open_directory(stack, alias / "jobs")
+            self.assertTrue(pinned.samefile(folder))
+            self.assertNotIn(alias.name, pinned.parts)
+
+    def test_usage_junction_and_directory_record_are_refused(self):
+        import _winapi
+
+        outside = self.state / "outside"
+        outside.mkdir()
+        self.ledger.rmdir()
+        _winapi.CreateJunction(str(outside), str(self.ledger))
+        self.addCleanup(os.unlink, self.ledger)
+        job = self.make_job(1)
+        (job / "result.json").mkdir()
+        result = usage.report(self.jobs, 1, now=NOW, include_runs=True)
+        self.assertEqual(result["run_audit_status"], "unreadable")
+        self.assertEqual(result["runs"], [])
+        self.assertEqual(result["roles"]["dev"]["statuses"], {"unknown": 1})
 
     def test_missing_store_does_not_mask_valid_synchronous_audits(self):
         ident = "20261229-100000-00000007"
@@ -101,7 +132,8 @@ class WindowsRoleUsageTests(unittest.TestCase):
         self.assertEqual(result["runs"][0]["run_id"], ident)
 
     def test_cli_leaves_store_unchanged(self):
-        job = self.make_job(1, {"success": True, "usage": {"output_tokens": 5}})
+        job = self.make_job(1, {"success": True, "usage": {"output_tokens": 5}},
+                            started_at=time.time() - 60)
         before = {path: path.read_bytes() for path in job.iterdir()}
         script = Path(usage.__file__)
         completed = subprocess.run(
@@ -109,7 +141,11 @@ class WindowsRoleUsageTests(unittest.TestCase):
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout)["store_status"], "ok")
+        report = json.loads(completed.stdout)
+        self.assertEqual(report["store_status"], "ok")
+        role = report["roles"]["dev"]
+        self.assertEqual(role["statuses"], {"succeeded": 1})
+        self.assertEqual(role["by_harness"]["codex"]["metrics"]["output_tokens"]["total"], 5)
         self.assertEqual({path: path.read_bytes() for path in job.iterdir()}, before)
 
 

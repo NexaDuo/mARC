@@ -45,6 +45,9 @@ def _windows_api():
     kernel.GetFileInformationByHandleEx.argtypes = (
         wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(AttributeTag), wintypes.DWORD)
     kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel.GetFinalPathNameByHandleW.argtypes = (
+        wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    kernel.GetFinalPathNameByHandleW.restype = wintypes.DWORD
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
     return kernel, AttributeTag
@@ -80,11 +83,21 @@ def _open_windows_handle(path: Path, *, directory: bool) -> int:
 
 def _open_directory(stack: ExitStack, path: str | Path, parent: int | Path | None = None) -> int | Path:
     if os.name == "nt":
+        import ctypes
+
         absolute = parent / path if isinstance(parent, Path) else Path(path).absolute()
         handle = _open_windows_handle(absolute, directory=True)
         kernel, _ = _windows_api()
         stack.callback(kernel.CloseHandle, handle)
-        return absolute
+        # Use the kernel's normalized name, not a spelling through an alias
+        # in an ancestor of the directory we have pinned against renames.
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = kernel.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
+        if not length:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if length >= len(buffer):
+            raise OSError("resolved Windows directory path is too long")
+        return Path(buffer.value)
     fd = os.open(path, DIR_FLAGS, dir_fd=parent)
     stack.callback(os.close, fd)
     return fd
