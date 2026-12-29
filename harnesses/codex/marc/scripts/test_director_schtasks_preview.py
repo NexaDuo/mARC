@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -29,11 +30,19 @@ class SchedulePreviewTests(unittest.TestCase):
         self.assertIn("local time", preview["note"])
         encoded = preview["install"].split()[-1]
         payload = base64.b64decode(encoded).decode("utf-16-le")
-        self.assertIn(subprocess.list2cmdline(create[1:]), payload)
+        encoded_arguments = re.findall(r"FromBase64String\('([A-Za-z0-9+/=]+)'\)", payload)
+        self.assertEqual([base64.b64decode(value).decode("utf-16-le") for value in encoded_arguments],
+                         [create[0], subprocess.list2cmdline(create[1:])])
 
     def test_oversized_action_and_non_schedule_options_are_refused(self):
-        with self.assertRaisesRegex(schedule.Refused, "262 characters"):
-            schedule.backend_lines("s1", "/SC DAILY", "schtasks", "UTC", "x" * 270, "binding")
+        with patch.object(schedule, "SCRIPT", r"C:\marc\schedule.py"):
+            args = ("s1", "/SC DAILY", "schtasks", "UTC")
+            base = schedule.backend_lines(*args, "x", "binding")["install_argv"][-1]
+            boundary = "x" * (262 - len(base))
+            exact = schedule.backend_lines(*args, boundary, "binding")["install_argv"][-1]
+            self.assertEqual(len(exact.encode("utf-16-le")) // 2, 261)
+            with self.assertRaisesRegex(schedule.Refused, "261 UTF-16 code units"):
+                schedule.backend_lines(*args, boundary + "x", "binding")
         for extra in ("/TR alt", "-s remote"):
             with self.assertRaisesRegex(schedule.Refused, "only scheduling options"):
                 schedule.backend_lines("s1", f"/SC DAILY {extra}", "schtasks", "UTC", "state", "binding")
@@ -47,7 +56,7 @@ class SchedulePreviewTests(unittest.TestCase):
                 encoding="utf-8",
             )
             markers = [r'C:\state & data !caret^ %SystemRoot%\owner\'s.txt',
-                       'nested "quoted" action', "非ASCII", ""]
+                       'nested "quoted" action', "O’Brien ‘Alpha’ ‚Beta‛", "非ASCII", ""]
             line = schedule._windows_command_preview([sys.executable, str(probe), *markers])
             for shell in (["cmd.exe", "/d", "/v:on", "/c"],
                           ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]):

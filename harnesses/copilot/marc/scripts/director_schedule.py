@@ -248,15 +248,17 @@ def discover():
 # ---------------------------------------------------------------- plan
 def _windows_command_preview(argv):
     """Render a printable command that sends literal argv through either Windows shell."""
-    exe = argv[0].replace("'", "''")
-    args = subprocess.list2cmdline(argv[1:]).replace("'", "''")
+    # Keep user path characters out of the PowerShell source, including
+    # Unicode quote characters that PowerShell treats as string delimiters.
+    exe = base64.b64encode(argv[0].encode("utf-16-le")).decode("ascii")
+    args = base64.b64encode(subprocess.list2cmdline(argv[1:]).encode("utf-16-le")).decode("ascii")
     script = (
         "$ErrorActionPreference = 'Stop'\n"
         "$start = New-Object System.Diagnostics.ProcessStartInfo\n"
-        f"$exe = '{exe}'\n"
+        f"$exe = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{exe}'))\n"
         "$start.FileName = if ([IO.Path]::IsPathRooted($exe)) { $exe } "
         "else { [IO.Path]::Combine([Environment]::SystemDirectory, $exe) }\n"
-        f"$start.Arguments = '{args}'\n"
+        f"$start.Arguments = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{args}'))\n"
         "$start.UseShellExecute = $false\n"
         "$child = [Diagnostics.Process]::Start($start)\n"
         "try { $child.WaitForExit(); exit $child.ExitCode } finally { $child.Dispose() }\n"
@@ -286,8 +288,8 @@ def backend_lines(sid, spec, backend, tz, sd, binding_path):
         raise Refused("schtasks backend spec accepts only scheduling options")
     python = os.path.abspath(sys.executable) if os.name == "nt" else "python.exe"
     cmd = subprocess.list2cmdline([python, *argv[1:]])
-    if len(cmd.encode("utf-16-le")) // 2 > 262:
-        raise Refused("schtasks /TR exceeds 262 characters; use shorter native paths")
+    if len(cmd.encode("utf-16-le")) // 2 > 261:
+        raise Refused("schtasks /TR exceeds 261 UTF-16 code units; use shorter native paths")
     install_argv = ["schtasks.exe", "/Create", "/TN", f"marc-review-{sid}", *spec_args, "/TR", cmd]
     remove_argv = ["schtasks.exe", "/Delete", "/TN", f"marc-review-{sid}", "/F"]
     note = "schtasks uses the Windows machine's local time."
