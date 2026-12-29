@@ -27,6 +27,9 @@ reason. Token/cost totals are observed values by harness with
 per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
+On native Windows the report reads safe retained job and audit files. Jobs
+without a readable terminal result have unknown liveness until a Windows
+runner protocol is available.
 (origin: #396 · 2026-12-18)
 
 On Python 3.11+, a TOML boolean `[telemetry] enabled = true` in the checkout
