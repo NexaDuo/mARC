@@ -24,6 +24,7 @@ Never stored or printed: transcripts, secrets. `fire` re-checks the hash and
 refuses (`plan_changed`) on mismatch. Test hook: `--now ISO` / MARC_SCHEDULE_NOW.
 """
 import argparse
+import base64
 import hashlib
 import datetime as dt
 import json
@@ -245,9 +246,27 @@ def discover():
 
 
 # ---------------------------------------------------------------- plan
+def _windows_command_preview(argv):
+    """Render a printable command that sends literal argv through either Windows shell."""
+    exe = argv[0].replace("'", "''")
+    args = subprocess.list2cmdline(argv[1:]).replace("'", "''")
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "$start = New-Object System.Diagnostics.ProcessStartInfo\n"
+        f"$exe = '{exe}'\n"
+        "$start.FileName = if ([IO.Path]::IsPathRooted($exe)) { $exe } "
+        "else { [IO.Path]::Combine([Environment]::SystemDirectory, $exe) }\n"
+        f"$start.Arguments = '{args}'\n"
+        "$start.UseShellExecute = $false\n"
+        "$child = [Diagnostics.Process]::Start($start)\n"
+        "try { $child.WaitForExit(); exit $child.ExitCode } finally { $child.Dispose() }\n"
+    )
+    token = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {token}"
+
+
 def backend_lines(sid, spec, backend, tz, sd, binding_path):
-    """Printed only, never executed. POSIX quoting via shlex; the Windows line uses
-    list2cmdline plus escaped quotes (best effort, untested here)."""
+    """Render a schedule without executing or installing it."""
     if not SPEC_RE[backend].fullmatch(spec or ""):
         raise Refused(f"backend spec has characters not allowed for {backend}")
     argv = ["python3", SCRIPT, "fire", "--schedule", sid, "--state-dir", str(sd), "--binding", binding_path]
@@ -260,10 +279,22 @@ def backend_lines(sid, spec, backend, tz, sd, binding_path):
         return {"install": f"systemd-run --user --unit=marc-review-{sid} "
                            f"--on-calendar={shlex.quote(spec + ' ' + tz)} {cmd}",
                 "remove": f"systemctl --user stop marc-review-{sid}.timer"}
-    cmd = subprocess.list2cmdline(["python3"] + argv[1:]).replace('"', '\\"')
-    return {"install": f'schtasks /Create /TN marc-review-{sid} {spec} /TR "{cmd}"  '
-                       f"(runs in the machine's local time; schtasks has no timezone option)",
-            "remove": f"schtasks /Delete /TN marc-review-{sid} /F"}
+    schedule_flags = {"/sc", "/mo", "/d", "/m", "/i", "/st", "/ri", "/et",
+                      "/du", "/k", "/sd", "/ed", "/delay"}
+    spec_args = spec.split()
+    if any(arg.startswith(("/", "-")) and arg.lower() not in schedule_flags for arg in spec_args):
+        raise Refused("schtasks backend spec accepts only scheduling options")
+    python = os.path.abspath(sys.executable) if os.name == "nt" else "python.exe"
+    cmd = subprocess.list2cmdline([python, *argv[1:]])
+    if len(cmd.encode("utf-16-le")) // 2 > 262:
+        raise Refused("schtasks /TR exceeds 262 characters; use shorter native paths")
+    install_argv = ["schtasks.exe", "/Create", "/TN", f"marc-review-{sid}", *spec_args, "/TR", cmd]
+    remove_argv = ["schtasks.exe", "/Delete", "/TN", f"marc-review-{sid}", "/F"]
+    note = "schtasks uses the Windows machine's local time."
+    if os.name != "nt":
+        note += " Reprint on native Windows before use to bind the local interpreter and paths."
+    return {"install": _windows_command_preview(install_argv), "remove": _windows_command_preview(remove_argv),
+            "install_argv": install_argv, "remove_argv": remove_argv, "note": note}
 
 
 def check_path(name, s):
@@ -353,10 +384,15 @@ def cmd_plan(args):
             raise Refused(f"schedule {sid} already exists")
         state_dir(args, create=True)
         save(sd, rec)
-    out({"schedule": rec, "written": bool(args.write), "backend": args.backend,
-         "os_entry_install_after_opt_in": lines["install"], "os_entry_remove": lines["remove"],
-         "installed": False, "print_only": True,
-         "note": "print only; nothing was installed. Re-print after a plugin update (script path may change)."})
+    preview = {"schedule": rec, "written": bool(args.write), "backend": args.backend,
+               "os_entry_install_after_opt_in": lines["install"], "os_entry_remove": lines["remove"],
+               "installed": False, "print_only": True,
+               "note": "print only; nothing was installed. Re-print after a plugin update (script path may change)."}
+    if "install_argv" in lines:
+        preview["os_entry_install_argv"] = lines["install_argv"]
+        preview["os_entry_remove_argv"] = lines["remove_argv"]
+        preview["note"] += " " + lines["note"]
+    out(preview)
     return 0
 
 
