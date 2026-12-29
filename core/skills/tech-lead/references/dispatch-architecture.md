@@ -29,8 +29,8 @@ the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
 (origin: #396 · 2026-12-18)
 
-With `[telemetry] enabled = true` in the checkout, writer dispatches record
-a compact per-run audit in the clone's mARC `usage/` directory. Detached
+On Python 3.11+ with `[telemetry] enabled = true` in the checkout, writer
+dispatches record a compact per-run audit in the clone's mARC `usage/` directory. Detached
 runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
 The runner publishes the terminal job result before writing the best-effort
 audit. A runner interrupted before publication can leave no audit. Job pruning

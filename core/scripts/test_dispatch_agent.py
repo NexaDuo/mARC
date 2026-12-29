@@ -2911,7 +2911,15 @@ def test_dispatch_run_audit():
             da.dispatch("dev", "private prompt", "antigravity", runner_fn=enable_during_run)
             check(not (jobs.parent / "usage").exists(),
                   "enabling telemetry during a writer run does not opt that run in")
+            config.write_text('[telemetry]\nenabled = "true"\n')
+            check(not da._dispatch_audit_enabled(prepared, cwd),
+                  "dispatch audit requires a TOML boolean, not a string")
             config.write_text("[telemetry]\nenabled = true\n")
+            with patch.dict(sys.modules, {"tomllib": None}):
+                check(not da._dispatch_audit_enabled(prepared, cwd),
+                      "dispatch audit fails closed without a typed TOML parser")
+            if sys.version_info < (3, 11):
+                return
             result = da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
             if da.fcntl is not None:
                 rows = report.report(jobs, 30, include_runs=True)["runs"]

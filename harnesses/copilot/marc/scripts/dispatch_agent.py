@@ -2211,8 +2211,15 @@ def _dispatch_audit_enabled(prepared: dict, cwd: Path) -> bool:
     if not role or role in READ_ONLY_ROLES or prepared.get("harness") not in ("codex", "claude-code", "antigravity"):
         return False
     try:
-        config = parse_toml(find_team_toml(start_dir=cwd)).get("telemetry")
-    except (OSError, ValueError):
+        # Consent is a typed TOML boolean. The general routing fallback strips
+        # quotes and cannot distinguish the boolean true from the string "true".
+        import tomllib
+        path = find_team_toml(start_dir=cwd)
+        if path is None:
+            return False
+        with path.open("rb") as stream:
+            config = tomllib.load(stream).get("telemetry")
+    except (ImportError, OSError, ValueError):
         return False
     return isinstance(config, dict) and config.get("enabled") is True
 
@@ -2882,11 +2889,12 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
                       success=False, error=str(e), duration_sec=0.0)
     result["job_id"] = spec.get("job_id", job_dir.name)
     result["status"] = _status_of_result(result)
-    meta = _read_json(job_dir / "job.json") or {}
-    started = meta.get("started_at")
     _write_json_atomic(job_dir / "result.json", result)
-    if audit_enabled and type(started) in (int, float) and 0 <= started < _INT_CAP:
-        _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
+    if audit_enabled:
+        meta = _read_json(job_dir / "job.json") or {}
+        started = meta.get("started_at")
+        if type(started) in (int, float) and 0 <= started < _INT_CAP:
+            _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
     return EXIT_OK
 
 
