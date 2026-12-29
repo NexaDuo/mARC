@@ -51,3 +51,15 @@ choice, never a default. Codex refuses escalation under some approval policies
   its tokens or tool calls, and a long job still costs one `wait` turn per
   timeout window. (origin: #352 · 2026-10-14)
 <!-- /rules:origin-required -->
+
+**Job retention (#356).** Each `start` opportunistically prunes known
+terminal job directories with an unlocked job lock and a result older than
+seven days. Running, lost and unverifiable jobs stay in the store. Retain
+published evidence in the tracker and save any needed local result before
+its retention window closes. Local retention does not change published
+reviews or evidence. Run `dispatch_agent.py prune --dry-run` to list eligible
+job IDs without deleting them, or `dispatch_agent.py prune --older-than DAYS`
+to apply a different retention period to the current store. A retention
+failure warns on stderr and does not stop dispatch. If final cleanup fails
+after the job is removed from the visible store, a hidden retirement directory
+can retain the terminal result or lock for manual inspection.
