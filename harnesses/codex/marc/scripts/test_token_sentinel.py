@@ -558,6 +558,58 @@ def main() -> int:
                 check(ts.analyze(mp, include_subagents=True)[0]["output_tokens"] == 0,
                       "FIFO swap between lstat and open rejected without blocking")
 
+    # #76: manual reports require an explicit input, and oversized JSONL is skipped.
+    manual = subprocess.run([sys.executable, SENTINEL, "--harness", "claude-code"],
+                            capture_output=True, text=True)
+    check(manual.returncode == 2 and not manual.stdout and "explicit" in manual.stderr,
+          "manual diagnostics require an explicit session path")
+    with tempfile.TemporaryDirectory() as td:
+        transcript = os.path.join(td, "bounded.jsonl")
+        with open(transcript, "wb") as fh:
+            fh.write(b"x" * 140000 + b"\n")
+            fh.write(b'{"type":"user","message":{"content":"after"}}\n')
+        with patch.object(ts, "MAX_TRANSCRIPT_LINE_CHARS", 128):
+            check([turn["prompt"] for turn in ts.analyze(transcript)] == ["after"],
+                  "oversized record discarded without losing the next record")
+        with open(transcript, "wb") as fh:
+            fh.write(b'{"type":"user","message":{"content":"one"}}\r'
+                     b'{"type":"user","message":{"content":"two"}}\r')
+        check([turn["prompt"] for turn in ts.analyze(transcript)] == ["one", "two"],
+              "bounded reader preserves universal newline handling")
+        with open(transcript, "wb") as fh:
+            fh.write(b"1234\r\n12345\n1234")
+        with patch.object(ts, "MAX_TRANSCRIPT_LINE_CHARS", 4):
+            check(list(ts.transcript_lines(transcript)) == ["1234\n", "1234"],
+                  "record cap is independent of line termination")
+        with patch.object(ts.tempfile, "gettempdir", return_value=td):
+            state = ts._state_path("session")
+            if hasattr(os, "getuid"):
+                check(os.stat(os.path.dirname(state)).st_mode & 0o777 == 0o700,
+                      "debounce directory is private per uid")
+                os.chmod(os.path.dirname(state), 0o755)
+                check(ts.should_warn(model=OPUS, count=25, threshold=25,
+                                     turn_index=0, session_key="session"),
+                      "runaway warning survives an unsafe debounce directory")
+                check(ts.should_warn_switch(session_key="session", turn_index=0,
+                                            from_model=OPUS, to_model=SONNET),
+                      "switch warning survives an unsafe debounce directory")
+                check(not os.listdir(os.path.dirname(state)),
+                      "unsafe debounce directory receives no writes")
+                os.chmod(os.path.dirname(state), 0o500)
+                check(ts.should_warn(model=OPUS, count=25, threshold=25,
+                                     turn_index=0, session_key="session"),
+                      "read-only debounce directory preserves warnings")
+                with tempfile.TemporaryDirectory(dir=td) as unsafe_parent:
+                    os.chmod(unsafe_parent, 0o777)
+                    nested = os.path.join(unsafe_parent, "private")
+                    os.mkdir(nested, mode=0o700)
+                    with patch.object(ts.tempfile, "gettempdir", return_value=nested):
+                        check(ts.should_warn(model=OPUS, count=25, threshold=25,
+                                             turn_index=0, session_key="session"),
+                              "unsafe shared temp parent preserves the advisory")
+                        check(not os.listdir(nested),
+                              "private temp parent under an unsafe ancestor gets no state directory")
+
     # --- #386 REV-2: an unsupported harness is a silent no-op hook / CLI exit 2
     for label, argv, want_rc in (
             ("hook", ["--hook", "--harness", "codex"], 0),
