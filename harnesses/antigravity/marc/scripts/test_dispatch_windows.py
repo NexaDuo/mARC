@@ -1,0 +1,143 @@
+"""Native Windows integration tests using disposable Python children."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import dispatch_agent as dispatch
+import dispatch_role_usage as usage
+
+
+@unittest.skipUnless(os.name == "nt", "native Windows Job Objects and file locking required")
+class WindowsDispatch(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.store = self.root / "state" / "marc" / "jobs"
+        self.env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root / "state"))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.launcher = self.root / "runner_fixture.py"
+        self.heartbeat = self.root / "child-pids.json"
+        self.respawn = self.root / "spawn.py"
+        self.respawn.write_text(
+            "import json, os, pathlib, subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]), encoding='utf-8')\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        self.write_launcher()
+
+    def write_launcher(self, refuse_attach=False):
+        self.launcher.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(dispatch.__file__).parent)!r})\n"
+            "import dispatch_agent as agent\n"
+            "import dispatch_windows as windows\n"
+            "agent._validate_spec = lambda spec: spec['prepared']\n"
+            + ("def refuse(*args): raise OSError('injected assignment refusal')\nwindows.attach = refuse\n"
+               if refuse_attach else "")
+            + "raise SystemExit(agent.main())\n",
+            encoding="utf-8",
+        )
+
+    def start(self, *args, timeout=15):
+        prepared = {"command": [sys.executable, *args], "role": "dev", "harness": "claude-code"}
+        with patch.object(dispatch, "__file__", str(self.launcher)):
+            return dispatch._start_windows_job(self.store, self.root, prepared, "inert test", timeout)
+
+    def handles_for_fixture(self):
+        from ctypes import WinDLL, WinError, get_last_error, wintypes
+        import _winapi
+
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                pids = json.loads(self.heartbeat.read_text(encoding="utf-8"))
+                break
+            except (OSError, ValueError):
+                if time.monotonic() >= deadline:
+                    self.fail("disposable child and descendant never started")
+                time.sleep(0.025)
+        kernel = WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handles = []
+        for pid in pids:
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE, test-owned children only
+            if not handle:
+                raise WinError(get_last_error())
+            self.addCleanup(_winapi.CloseHandle, handle)
+            handles.append(handle)
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_TIMEOUT)
+        return handles
+
+    def test_native_start_and_wait_read_result(self):
+        code, job = self.start("-c", "print('from contained python')")
+        self.assertEqual(code, 0)
+        code, summaries = dispatch.wait_jobs([job["job_id"]], timeout=10, root=self.store)
+        self.assertEqual(code, 0, summaries)
+        result = json.loads(Path(job["result_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(result["stdout"].strip(), "from contained python")
+        self.assertEqual(summaries[0]["status"], "succeeded")
+
+    def test_cancel_confirms_tree_exit_and_preserves_unrelated_sibling(self):
+        import _winapi
+
+        sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            _, job = self.start(str(self.respawn), str(self.heartbeat))
+            handles = self.handles_for_fixture()
+            code, states = dispatch.wait_jobs([job["job_id"]], timeout=0, root=self.store)
+            self.assertEqual(code, dispatch.EXIT_STILL_RUNNING, states)
+            self.assertEqual(states[0]["status"], "running")
+            code, final = dispatch.cancel_job(job["job_id"], timeout=10, root=self.store)
+            self.assertEqual((code, final["status"]), (dispatch.EXIT_OK, "cancelled"), final)
+            for handle in handles:
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_OBJECT_0)
+            self.assertIsNone(sibling.poll())
+        finally:
+            sibling.terminate()
+            sibling.wait(timeout=5)
+
+    def test_timeout_confirms_tree_exit(self):
+        import _winapi
+
+        _, job = self.start(str(self.respawn), str(self.heartbeat), timeout=4)
+        handles = self.handles_for_fixture()
+        code, states = dispatch.wait_jobs([job["job_id"]], timeout=12, root=self.store)
+        self.assertEqual(code, 1, states)
+        self.assertEqual(states[0]["status"], "timed_out", states)
+        for handle in handles:
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_OBJECT_0)
+
+    def test_attachment_refusal_never_runs_the_payload(self):
+        self.write_launcher(refuse_attach=True)
+        with self.assertRaisesRegex(dispatch.JobStoreError, "containment refused"):
+            self.start(str(self.respawn), str(self.heartbeat))
+        self.assertFalse(self.heartbeat.exists())
+        result_path, = self.store.glob("*/result.json")
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        self.assertIn("injected assignment refusal", result["error"])
+        self.assertEqual(result["status"], "failed")
+
+    def test_wait_reads_legacy_terminal_without_inferring_liveness_from_pid(self):
+        legacy = self.store / "legacy"
+        legacy.mkdir(parents=True)
+        (legacy / "job.json").write_text(json.dumps({"job_id": "legacy", "pid": os.getpid()}), encoding="utf-8")
+        self.assertEqual(dispatch.job_summary("legacy", self.store)["status"], "unknown")
+        self.assertEqual(usage.classify_result(legacy), ("unknown", {}))
+        (legacy / "result.json").write_text('{"success":true,"exit_code":0}', encoding="utf-8")
+        self.assertEqual(dispatch.job_summary("legacy", self.store)["status"], "succeeded")
+        self.assertEqual(usage.classify_result(legacy), ("succeeded", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

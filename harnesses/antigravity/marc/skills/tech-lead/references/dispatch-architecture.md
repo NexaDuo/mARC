@@ -27,9 +27,16 @@ reason. Token/cost totals are observed values by harness with
 per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
-On native Windows the report reads safe retained job and audit files. Jobs
-without a readable terminal result have unknown liveness until a Windows
-runner protocol is available.
+On native Windows, `start`, `wait` and `cancel` use byte-range file locks.
+The launcher waits for the runner to assign an isolated Python bootstrap to
+an unnamed Job Object before releasing it to start the harness. The runner
+refuses startup if containment is unavailable, uses a native harness `.exe`
+and never falls back to a batch shim or a stored PID. Only the runner can
+confirm cancellation after the job is empty. Legacy Windows records remain
+readable, with unknown liveness when the terminal result is missing.
+Manual pruning remains POSIX-only. The Job Object contains ordinary child
+process creation. It is not a sandbox or a boundary against work delegated to
+external services. (origin: #583 · 2026-12-29)
 (origin: #396 · 2026-12-18)
 
 On Python 3.11+, a TOML boolean `[telemetry] enabled = true` in the checkout

@@ -34,8 +34,8 @@ Detached jobs (#352): start a dispatch without blocking, then wait with one call
     The full dispatch() result JSON is written atomically to result_path, under
     $(git rev-parse --git-common-dir)/marc/jobs/<job_id>/ (outside every working tree),
     or ${XDG_STATE_HOME:-~/.local/state}/marc/jobs/ outside a git repository.
-    Liveness is an flock the runner holds for its lifetime, not a pid lookup, so a
-    `wait` in another PID namespace (e.g. a sandbox) still sees a live job as running.
+    Liveness is a file lock held by the runner. POSIX uses flock and native Windows
+    uses byte-range locks and a runner-owned Job Object. Windows batches are refused.
 
 Task pipeline (#361): one task end to end, without the operator in the loop:
     python3 dispatch_agent.py task <name> <branch> --prompt P --title T --body B --commit-msg M
@@ -2820,7 +2820,8 @@ def start_job(
     Raises JobStoreError when the job store cannot be created (e.g. a read-only
     git dir inside a sandbox).
     """
-    _require_flock()
+    if os.name != "nt":
+        _require_flock()
     workdir = (cwd or Path.cwd()).resolve()
     prepared = prepare_dispatch(role=role, prompt=prompt, harness=harness, team_toml=team_toml,
                                 cwd=workdir)
@@ -2839,6 +2840,8 @@ def start_job(
     if timeout is None:
         timeout = prepared["default_timeout"]
     root = jobs_root(workdir)
+    if os.name == "nt":
+        return _start_windows_job(root, workdir, prepared, prompt, timeout)
     job_id = _new_job_id()
     job_dir = root / job_id
     result_path = job_dir / "result.json"
@@ -3153,6 +3156,8 @@ def _validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
 def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
     """Detached runner body: validate, execute, write result.json atomically, then release the lock."""
     global _PRCTL
+    if os.name == "nt":
+        return _run_windows_job(job_dir_arg)
     try:
         _require_flock()
         job_dir = Path(job_dir_arg).resolve()
@@ -3233,6 +3238,10 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
 
 def job_summary(job_id: str, root: Path) -> Dict[str, Any]:
     """Compact status for one job: never includes command/stdout (#352)."""
+    if os.name == "nt":
+        with contextlib.ExitStack() as stack:
+            folder = _windows_job_directory(stack, root, job_id)
+            return _windows_job_summary(job_id, root, folder)
     job_dir = root / job_id
     result_path = job_dir / "result.json"
     result = _read_json(result_path)
@@ -3274,7 +3283,8 @@ def wait_jobs(
     was cancelled or was lost (other jobs may still be running: check the status lines); 75
     timeout reached with job(s) still running and none failed.
     """
-    _require_flock()
+    if os.name != "nt":
+        _require_flock()
     root = root or jobs_root()
     deadline = time.monotonic() + max(0.0, timeout)
     interval = 0.1
@@ -3303,6 +3313,8 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
     if not math.isfinite(timeout) or timeout < 0:
         raise JobStoreError("cancel timeout must be finite and non-negative")
     root = root or jobs_root()
+    if os.name == "nt":
+        return _cancel_windows_job(job_id, timeout, root)
     fd = _cancel_directory(root, job_id)
     summary = {"job_id": job_id, "result_path": str(root / job_id / "result.json")}
     try:
@@ -3350,6 +3362,248 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
                 time.sleep(min(CANCEL_POLL, remaining))
     finally:
         os.close(fd)
+
+def _windows_job_directory(stack, root: Path, job_id: str, *, private=False):
+    from dispatch_windows import directory
+
+    if not _valid_job_id(job_id):
+        raise JobStoreError("invalid job id")
+    store = directory(stack, root, private=private)
+    return directory(stack, job_id, store, private=private)
+
+
+def _start_windows_job(root, workdir, prepared, prompt, timeout):
+    from dispatch_role_usage import read_record
+    from dispatch_windows import START_BYTE, RUNNER_BYTE, START_TIMEOUT, PROTOCOL
+    from dispatch_windows import byte_lock, directory, executable, lock_file, lock_held
+
+    if not math.isfinite(timeout) or timeout < 0:
+        raise JobStoreError("dispatch timeout must be finite and non-negative")
+    job_id = _new_job_id()
+    job_dir = root / job_id
+    result_path = job_dir / "result.json"
+    created = False
+    proc = None
+    try:
+        executable(prepared["command"][0])
+        root.parent.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.ExitStack() as stack:
+            root.parent.mkdir(mode=0o700, exist_ok=True)
+            base = directory(stack, root.parent, private=True)
+            (base / root.name).mkdir(mode=0o700, exist_ok=True)
+            store = directory(stack, root.name, base, private=True)
+            (store / job_id).mkdir(mode=0o700)
+            created = True
+            folder = directory(stack, job_id, store, private=True)
+            (folder / LOCK_NAME).touch(exist_ok=False)
+            fd = stack.enter_context(lock_file(folder))
+            if not stack.enter_context(byte_lock(fd, START_BYTE, exclusive=True)):
+                raise OSError("could not acquire the launch lock")
+            _write_json_atomic(folder / "spec.json", {
+                "job_id": job_id, "timeout": timeout, "cwd": str(workdir), "prompt": prompt,
+                "prepared": prepared, "audit_enabled": _dispatch_audit_enabled(prepared, workdir),
+            })
+            meta = {
+                "job_id": job_id, "pid": None, "role": prepared["role"], "harness": prepared["harness"],
+                "result_path": str(result_path), "started_at": time.time(), "timeout": timeout,
+                "runner_protocol": PROTOCOL,
+            }
+            _write_json_atomic(folder / "job.json", meta)
+            with (folder / "runner.log").open("xb") as log:
+                proc = subprocess.Popen(
+                    [sys.executable, "-E", "-s", "-S", os.path.abspath(__file__), "_run", str(job_dir)],
+                    cwd=workdir, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, bufsize=0,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            with proc.stdin as gate:
+                deadline = time.monotonic() + START_TIMEOUT
+                while not lock_held(folder, RUNNER_BYTE, 1):
+                    if proc.poll() is not None or time.monotonic() >= deadline:
+                        raise OSError("Windows runner did not acquire its lock before the startup deadline")
+                    time.sleep(0.05)
+                gate.write(b"1")
+                while True:
+                    ready, _ = read_record(folder, "contained.json", 4096)
+                    if ready == {"job_id": job_id} and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        raise OSError("Windows containment refused before execution; inspect the job result and log")
+                    if time.monotonic() >= deadline:
+                        raise OSError("Windows runner did not confirm containment before the startup deadline")
+                    time.sleep(0.05)
+                gate.write(b"1")
+            # Informational only, and the runner may already have finished.
+            meta["pid"] = proc.pid
+            try:
+                _write_json_atomic(folder / "job.json", meta)
+            except OSError:
+                pass
+    except OSError as error:
+        if proc is None and created:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        raise JobStoreError(f"Windows job {job_id}: {error}") from error
+
+    summary = {k: meta[k] for k in ("job_id", "pid", "role", "harness", "result_path")}
+    if "codex_quota" in prepared:
+        summary["codex_quota"] = prepared["codex_quota"]
+    return EXIT_OK, summary
+
+
+def _run_windows_job(job_dir_arg):
+    from dispatch_role_usage import MAX_META_BYTES, _open_record, read_record
+    from dispatch_windows import PROTOCOL, RUNNER_BYTE, byte_lock, lock_file, run_contained
+
+    root = jobs_root()
+    path = Path(job_dir_arg)
+    if path.parent != root:
+        print("[mARC dispatch] Error: runner path is outside the job store", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        with contextlib.ExitStack() as stack:
+            folder = _windows_job_directory(stack, root, path.name, private=True)
+            fd = stack.enter_context(lock_file(folder))
+            if not stack.enter_context(byte_lock(fd, RUNNER_BYTE, exclusive=True)):
+                raise OSError("job already has a live runner")
+            _, existing_state = read_record(folder, "result.json", MAX_CANCEL_RESULT_BYTES)
+            if existing_state != "missing":
+                raise OSError("job already has a result or has an unreadable result")
+            if sys.stdin.buffer.read(1) != b"1":
+                raise OSError("launcher did not authorize Windows runner startup")
+            spec, _ = read_record(folder, "spec.json", 1024 * 1024)
+            meta, _ = read_record(folder, "job.json", MAX_META_BYTES)
+            prepared = spec.get("prepared") if spec else None
+            try:
+                if (not spec or spec.get("job_id") != path.name or spec.get("cwd") != str(Path.cwd())
+                        or not meta or meta.get("job_id") != path.name or meta.get("runner_protocol") != PROTOCOL):
+                    raise JobStoreError("Windows job metadata does not match the runner")
+                timeout = float(spec["timeout"])
+                if not math.isfinite(timeout) or timeout < 0:
+                    raise JobStoreError("dispatch timeout must be finite and non-negative")
+                prepared = _validate_spec(spec)
+
+                def ready():
+                    _write_json_atomic(folder / "contained.json", {"job_id": path.name})
+                    if sys.stdin.buffer.read(1) != b"1":
+                        raise OSError("launcher closed the Windows containment gate")
+
+                def cancellation_requested():
+                    try:
+                        fd = _open_record(folder, CANCEL_NAME)
+                    except FileNotFoundError:
+                        return False
+                    try:
+                        info = os.fstat(fd)
+                        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0
+                    finally:
+                        os.close(fd)
+
+                result = execute_prepared(prepared, timeout=timeout, runner_fn=partial(
+                    run_contained, cancelled=cancellation_requested, cancellation_error=_RunnerCancelled, ready=ready,
+                ))
+            except Exception as error:
+                result = dict(prepared if isinstance(prepared, dict) else {}, exit_code=1, success=False,
+                              stdout="", stderr=str(error), error=str(error), duration_sec=0.0)
+            result.update(job_id=path.name, status=_status_of_result(result))
+            _write_json_atomic(folder / CANCEL_TERMINAL, {
+                key: result[key] for key in ("job_id", "status", "exit_code", "duration_sec")
+            } | ({"retry_at": result.get("retry_at")} if result["status"] == "usage_limit" else {}))
+            _write_json_atomic(folder / "result.json", result)
+            if spec and spec.get("audit_enabled") is True and meta:
+                started = meta.get("started_at")
+                if type(started) in (int, float) and 0 <= started < _INT_CAP:
+                    _record_dispatch_audit(result, None, started, path.name, job_store=root)
+    except (OSError, JobStoreError) as error:
+        print(f"[mARC dispatch] Error: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    return EXIT_OK
+
+
+def _windows_job_summary(job_id, root, folder):
+    from dispatch_role_usage import MAX_META_BYTES, TERMINAL, _open_record, read_record
+    from dispatch_windows import PROTOCOL, lock_held
+
+    summary = dict(job_id=job_id, status="unknown", exit_code=None, duration_sec=None,
+                   result_path=str(root / job_id / "result.json"))
+    result, state = read_record(folder, "result.json", MAX_CANCEL_RESULT_BYTES)
+    if state == "missing":
+        meta, _ = read_record(folder, "job.json", MAX_META_BYTES)
+        if not meta or meta.get("job_id") != job_id or meta.get("runner_protocol") != PROTOCOL:
+            return summary
+        try:
+            if lock_held(folder):
+                started = meta.get("started_at")
+                elapsed = round(time.time() - started, 3) if type(started) in (int, float) and 0 <= started < _INT_CAP else None
+                return dict(summary, status="running", duration_sec=elapsed)
+        except OSError:
+            return summary
+        result, state = read_record(folder, "result.json", MAX_CANCEL_RESULT_BYTES)
+        if state == "missing":
+            return dict(summary, status="lost")
+    if result is None and state == "unavailable":
+        # The compact status is committed only when the full result exists.
+        # A legacy result can lack the status record entirely.
+        compact, _ = read_record(folder, CANCEL_TERMINAL, 4096)
+        if compact and compact.get("job_id") == job_id:
+            try:
+                fd = _open_record(folder, "result.json")
+                try:
+                    info = os.fstat(fd)
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > MAX_CANCEL_RESULT_BYTES:
+                        result = compact
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+    if result is None:
+        return summary
+    status = result.get("status")
+    if not isinstance(status, str) or status not in TERMINAL:
+        if type(result.get("success")) is not bool:
+            return summary
+        status = _status_of_result(result)
+    summary.update(status=status, exit_code=result.get("exit_code"), duration_sec=result.get("duration_sec"))
+    if status == "usage_limit":
+        summary["retry_at"] = result.get("retry_at")
+    return summary
+
+
+def _cancel_windows_job(job_id, timeout, root):
+    from dispatch_role_usage import MAX_META_BYTES, TERMINAL, _open_record, read_record
+    from dispatch_windows import PROTOCOL, POLL
+
+    with contextlib.ExitStack() as stack:
+        folder = _windows_job_directory(stack, root, job_id, private=True)
+        summary = _windows_job_summary(job_id, root, folder)
+        if summary["status"] in TERMINAL:
+            return EXIT_OK, summary
+        meta, _ = read_record(folder, "job.json", MAX_META_BYTES)
+        if not meta or meta.get("job_id") != job_id or meta.get("runner_protocol") != PROTOCOL:
+            return EXIT_FAILED, dict(summary, message="no verified Windows runner for this job")
+        if summary["status"] != "running":
+            return EXIT_FAILED, summary
+        path = folder / CANCEL_NAME
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            fd = _open_record(folder, CANCEL_NAME)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 0:
+                raise JobStoreError("unsafe cancellation request")
+        finally:
+            os.close(fd)
+        deadline = time.monotonic() + timeout
+        while True:
+            summary = _windows_job_summary(job_id, root, folder)
+            if summary["status"] == "cancelled":
+                return EXIT_OK, summary
+            if summary["status"] != "running":
+                return EXIT_FAILED, dict(summary, message="runner did not confirm cancellation")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return EXIT_STILL_RUNNING, dict(summary, status="cancel_pending", request_registered=True)
+            time.sleep(min(POLL, remaining))
+
 
 def _compact(data: Dict[str, Any]) -> str:
     return json.dumps(data, separators=(",", ":"))
@@ -3419,7 +3673,8 @@ def _main_wait(argv: List[str]) -> int:
                              "Default: <git-common-dir>/marc/jobs of the current directory")
     args = parser.parse_args(argv)
     try:
-        _require_flock()
+        if os.name != "nt":
+            _require_flock()
         root = Path(args.store).expanduser().resolve() if args.store else jobs_root()
         for j in args.job_ids:
             if not _valid_job_id(j) or not (root / j).is_dir():
