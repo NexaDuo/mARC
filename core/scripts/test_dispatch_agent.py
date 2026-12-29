@@ -2920,6 +2920,20 @@ def test_dispatch_run_audit():
                       and rows[0]["cache_share"] == 29992 / (19857 + 29992)
                       and rows[0]["tool_calls"] is None and rows[0]["test_invocations"] is None,
                       "real agy capture produces a private-safe opt-in audit with unknown tool counters")
+                local_ledger = jobs.parent / "usage"
+                newer = json.loads((local_ledger / f"{ident}.json").read_text())
+                newer_id = "20261228-040551-3f54e96b"
+                broken_id = "20261228-040551-3f54e96c"
+                now = newer["started_at"] + 10
+                newer.update(run_id=newer_id, started_at=now)
+                (local_ledger / f"{newer_id}.json").write_text(json.dumps(newer))
+                (local_ledger / f"{broken_id}.json").write_text("{")
+                expanded = report.report(jobs, 30, now=now, include_runs=True)
+                check([row["run_id"] for row in expanded["runs"]] == [ident, newer_id]
+                      and expanded["skipped_audits"] == 1,
+                      "run audit reports are ordered and count unreadable records")
+                (local_ledger / f"{newer_id}.json").unlink()
+                (local_ledger / f"{broken_id}.json").unlink()
             ledger = (jobs.parent / "usage" / f"{ident}.json").read_text()
             check("[redacted]" not in ledger and "private prompt" not in ledger,
                   "audit ledger excludes transcript content")
@@ -3023,6 +3037,20 @@ def test_dispatch_run_audit():
     check(metrics.get("tool_calls") == 4 and metrics.get("test_invocations") == 1
           and metrics.get("cache_share") == 0.4,
           "Codex audit deduplicates tools, excludes quoted runners and failed launches")
+    unknown_command = dict(events[5], item=dict(events[5]["item"], command="cd project && pytest"))
+    unknown_stream = "\n".join(json.dumps(event) for event in (events[0], unknown_command, events[-1]))
+    unknown_counts = da._run_audit_metrics({"harness": "codex", "stdout": unknown_stream,
+                                            "success": True})
+    check(unknown_counts.get("tool_calls") == 1 and "test_invocations" not in unknown_counts,
+          "an unclassified command does not produce a zero test count")
+    claude_usage = {"input_tokens": 10, "cache_read_input_tokens": 20,
+                    "cache_creation_input_tokens": 70}
+    claude = {"harness": "claude-code", "usage": claude_usage}
+    check(da._run_audit_metrics(claude).get("cache_share") == 0.20,
+          "Claude cache share includes cache writes in the denominator")
+    claude_usage.pop("cache_creation_input_tokens")
+    check("cache_share" not in da._run_audit_metrics(claude),
+          "Claude cache share remains unknown without cache-write coverage")
     partial = da._run_audit_metrics({"harness": "codex", "success": False,
                                      "stdout": stdout.rsplit("\n", 1)[0]})
     check("tool_calls" not in partial and "test_invocations" not in partial,

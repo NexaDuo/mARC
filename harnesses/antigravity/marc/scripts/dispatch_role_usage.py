@@ -127,14 +127,14 @@ def add_job(roles: dict, role: str, harness: str, status: str, usage: dict) -> N
             metric["total"] = None if isinstance(total, float) and not math.isfinite(total) else total
 
 
-def audit_summary(record, key, ident, cutoff, now):
+def audit_summary(record, key, ident):
     """Whitelist per-run output, including on read from an old or edited store."""
     if (not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", ident)
             or not isinstance(record, dict) or record.get(key) != ident
             or record.get("step") != "dispatch"):
         return None
     started = record.get("started_at")
-    if type(started) not in (int, float) or not cutoff <= started <= now:
+    if type(started) not in (int, float) or not 0 <= started < 2 ** 63:
         return None
     role, harness = record.get("role"), record.get("harness")
     if (not isinstance(role, str) or role not in CANONICAL_ROLES.values() or role in READ_ONLY_ROLES
@@ -169,9 +169,12 @@ def collect_run_audits(store: Path, cutoff: float, now: float, out: dict) -> Non
             ident = stem.removeprefix("job-")
             if suffix == ".json" and _valid_job_id(ident):
                 raw, _ = read_record(fd, name, MAX_META_BYTES)
-                row = audit_summary(raw, key, ident, cutoff, now)
-                if row is not None:
+                row = audit_summary(raw, key, ident)
+                if row is None:
+                    out["skipped_audits"] += 1
+                elif cutoff <= row["started_at"] <= now:
                     out["runs"].append(row)
+        out["runs"].sort(key=lambda row: (row["started_at"], row.get("job_id", row.get("run_id"))))
         out["run_audit_status"] = "ok"
     except OSError:
         out["run_audit_status"] = "unreadable"
@@ -189,6 +192,7 @@ def report(store: Path, days: int, now: float | None = None, *, include_runs: bo
         return dict(out, store_status="unsupported")
     if include_runs:
         out["runs"] = []
+        out["skipped_audits"] = 0
         collect_run_audits(store, cutoff, now, out)
     try:
         root = os.open(store, DIR_FLAGS)

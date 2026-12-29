@@ -2122,10 +2122,16 @@ def _run_audit_metrics(result: dict) -> dict:
             break
     total = metrics.get("input_tokens")
     cached = metrics.get("cached_input_tokens")
-    if total is not None and cached is not None and result.get("harness") in ("codex", "claude-code", "antigravity"):
-        # Codex input includes cache reads. Claude and agy publish those separately.
-        denominator = total if result.get("harness") == "codex" else total + cached
-        if 0 < denominator and cached <= denominator and math.isfinite(denominator):
+    harness = result.get("harness")
+    if total is not None and cached is not None:
+        denominator = None
+        if harness == "codex":
+            denominator = total
+        elif harness == "antigravity":
+            denominator = total + cached
+        elif harness == "claude-code" and "cache_creation_input_tokens" in usage:
+            denominator = total + cached + usage["cache_creation_input_tokens"]
+        if denominator is not None and 0 < denominator and cached <= denominator and math.isfinite(denominator):
             metrics["cache_share"] = cached / denominator
     if result.get("harness") != "codex":
         return metrics
@@ -2133,6 +2139,7 @@ def _run_audit_metrics(result: dict) -> dict:
     tests = set()
     pending = set()
     started = completed = False
+    unclassified_command = False
     intact = True
     for line in (result.get("stdout") or "").splitlines():
         if not line.strip():
@@ -2180,12 +2187,18 @@ def _run_audit_metrics(result: dict) -> dict:
                     status == "completed" and (not isinstance(command, str) or type(code) is not int)):
                 intact = False
                 continue
-            if status == "completed" and code not in (126, 127) and _is_test_invocation(command):
-                tests.add(ident)
+            if status == "completed" and code not in (126, 127):
+                if _is_test_invocation(command):
+                    tests.add(ident)
+                else:
+                    unclassified_command = True
         tools.add(ident)
     if intact and completed and not pending and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
-        metrics["test_invocations"] = len(tests)
+        # Positive values are counts of recognized commands, a lower bound.
+        # No identified test among unclassified commands does not establish zero.
+        if tests or not unclassified_command:
+            metrics["test_invocations"] = len(tests)
     return metrics
 
 
