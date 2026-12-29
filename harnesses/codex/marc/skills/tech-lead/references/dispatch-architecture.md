@@ -27,6 +27,8 @@ reason. Token/cost totals are observed values by harness with
 per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
+(origin: #396 · 2026-12-18)
+
 On native Windows, `start`, `wait` and `cancel` use byte-range file locks.
 The launcher waits for the runner to assign an isolated Python bootstrap to
 an unnamed Job Object before releasing it to start the harness. The runner
@@ -37,7 +39,6 @@ readable, with unknown liveness when the terminal result is missing.
 Manual pruning remains POSIX-only. The Job Object contains ordinary child
 process creation. It is not a sandbox or a boundary against work delegated to
 external services. (origin: #583 · 2026-12-29)
-(origin: #396 · 2026-12-18)
 
 On Python 3.11+, a TOML boolean `[telemetry] enabled = true` in the checkout
 opts writers into a per-run audit in the clone's mARC `usage/` directory.

@@ -23,7 +23,7 @@ Detached jobs (#352): start a dispatch without blocking, then wait with one call
          #323 read-only guard run before anything is spawned (refusal exits 2, no job).
     python3 dispatch_agent.py wait <job_id>... [--timeout S] [--any] [--store DIR]
       -> silent while blocking; then one JSON line per job: job_id, status
-         (succeeded|failed|timed_out|usage_limit|cancelled|running|lost), exit_code, duration_sec, result_path.
+         (succeeded|failed|timed_out|usage_limit|cancelled|running|lost|unknown), exit_code, duration_sec, result_path.
          usage_limit includes retry_at when Codex supplies it.
          Exit 0 all succeeded; 1 any failed/timed_out/usage_limit/cancelled/lost (others may still be
          running); 2 usage error, unknown job id or unusable job store; 75 timeout
@@ -3280,7 +3280,7 @@ def wait_jobs(
 
     Exit code: 0 all waited jobs succeeded (with --any: at least one finished,
     and every finished one succeeded); 1 any finished job failed, timed out, hit a usage limit,
-    was cancelled or was lost (other jobs may still be running: check the status lines); 75
+    was cancelled, lost or unknown (other jobs may still be running: check the status lines); 75
     timeout reached with job(s) still running and none failed.
     """
     if os.name != "nt":

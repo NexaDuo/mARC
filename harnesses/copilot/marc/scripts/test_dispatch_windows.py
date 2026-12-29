@@ -85,13 +85,18 @@ class WindowsDispatch(unittest.TestCase):
         return handles
 
     def test_native_start_and_wait_read_result(self):
-        code, job = self.start("-c", "print('from contained python')")
+        code, job = self.start("-c", "print('from contained python'); print('second line')")
         self.assertEqual(code, 0)
         code, summaries = dispatch.wait_jobs([job["job_id"]], timeout=10, root=self.store)
         self.assertEqual(code, 0, summaries)
         result = json.loads(Path(job["result_path"]).read_text(encoding="utf-8"))
-        self.assertEqual(result["stdout"].strip(), "from contained python")
+        self.assertEqual(result["stdout"], "from contained python\nsecond line\n")
         self.assertEqual(summaries[0]["status"], "succeeded")
+
+    def test_native_exit_code_keeps_its_full_dword(self):
+        _, job = self.start("-c", "import ctypes; ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(0xE0010001))")
+        code, (state,) = dispatch.wait_jobs([job["job_id"]], timeout=10, root=self.store)
+        self.assertEqual((code, state["exit_code"]), (dispatch.EXIT_FAILED, 0xE0010001), state)
 
     def test_cancel_confirms_tree_exit_and_preserves_unrelated_sibling(self):
         import _winapi
@@ -227,6 +232,8 @@ class WindowsDispatch(unittest.TestCase):
         (legacy / "job.json").write_text(json.dumps({"job_id": "legacy", "pid": os.getpid()}), encoding="utf-8")
         self.assertEqual(dispatch.job_summary("legacy", self.store)["status"], "unknown")
         self.assertEqual(usage.classify_result(legacy), ("unknown", {}))
+        code, (state,) = dispatch.wait_jobs(["legacy"], timeout=0, root=self.store)
+        self.assertEqual((code, state["status"]), (dispatch.EXIT_FAILED, "unknown"))
         (legacy / "result.json").write_text('{"success":true,"exit_code":0}', encoding="utf-8")
         self.assertEqual(dispatch.job_summary("legacy", self.store)["status"], "succeeded")
         self.assertEqual(usage.classify_result(legacy), ("succeeded", {}))

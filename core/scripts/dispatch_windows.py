@@ -25,7 +25,9 @@ POLL = 0.1
 _BOOTSTRAP = """import subprocess, sys
 if sys.stdin.buffer.read(1) != b'1':
     sys.exit(2)
-sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))
+code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL)
+# Keep the same DWORD bit pattern when CPython passes the code as a signed int.
+sys.exit(code if code < 2**31 else code - 2**32)
 """
 
 
@@ -204,7 +206,13 @@ def base_python() -> str:
     return executable(os.path.realpath(path))
 
 
+def output_text(value: bytes) -> str:
+    return value.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def run_contained(cmd, *, capture_output, text, timeout, cancelled, cancellation_error, ready, env=None):
+    if not capture_output or not text:
+        raise ValueError("Windows detached runner requires captured text output")
     target = executable(cmd[0])
     with job_object() as job:
         if cancelled():
@@ -236,15 +244,14 @@ def run_contained(cmd, *, capture_output, text, timeout, cancelled, cancellation
                 drain_job(job)
                 output = process.communicate(timeout=CLEANUP_TIMEOUT)
             except (OSError, subprocess.TimeoutExpired) as error:
-                raise cancellation_error(*output, spawned=True,
+                raise cancellation_error(*(output_text(part) for part in output), spawned=True,
                                          failure="Windows Job Object teardown could not be confirmed") from error
+            stdout, stderr = map(output_text, output)
             if reason == "cancel":
-                raise cancellation_error(*output, spawned=True)
+                raise cancellation_error(stdout, stderr, spawned=True)
             if reason == "timeout":
-                raise subprocess.TimeoutExpired(cmd, timeout, output=output[0], stderr=output[1])
-            return subprocess.CompletedProcess(
-                cmd, process.returncode, *(part.decode("utf-8", errors="replace") for part in output),
-            )
+                raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+            return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
         finally:
             if process.stdin is not None:
                 process.stdin.close()  # Without the gate byte, bootstrap exits on EOF.
