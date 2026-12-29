@@ -94,7 +94,7 @@ def _open_directory(stack: ExitStack, path: str | Path, parent: int | Path | Non
         buffer = ctypes.create_unicode_buffer(32768)
         length = kernel.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
         if not length:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise OSError("could not resolve opened Windows directory") from ctypes.WinError(ctypes.get_last_error())
         if length >= len(buffer):
             raise OSError("resolved Windows directory path is too long")
         return Path(buffer.value)

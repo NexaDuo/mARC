@@ -123,6 +123,19 @@ class WindowsRoleUsageTests(unittest.TestCase):
         self.assertEqual(result["runs"], [])
         self.assertEqual(result["roles"]["dev"]["statuses"], {"unknown": 1})
 
+    def test_existing_store_path_lookup_failure_is_unreadable(self):
+        import ctypes
+
+        def unresolved(*args):
+            ctypes.set_last_error(3)  # ERROR_PATH_NOT_FOUND after successful open
+            return 0
+
+        kernel, _ = usage._windows_api()
+        with patch.object(kernel, "GetFinalPathNameByHandleW", side_effect=unresolved):
+            result = usage.report(self.jobs, 1, now=NOW, include_runs=True)
+        self.assertEqual(result["store_status"], "unreadable")
+        self.assertEqual(result["run_audit_status"], "unreadable")
+
     def test_missing_store_does_not_mask_valid_synchronous_audits(self):
         ident = "20261229-100000-00000007"
         row = {"run_id": ident, "step": "dispatch", "started_at": NOW, "role": "dev", "harness": "codex"}
