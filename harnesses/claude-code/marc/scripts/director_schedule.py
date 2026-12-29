@@ -215,10 +215,10 @@ def _replace_state(tmp, path):
             os.replace(tmp, path)
             return
         except PermissionError as error:
-            if not _WINDOWS or getattr(error, "winerror", None) not in (32, 33):
+            if not _WINDOWS or getattr(error, "winerror", None) not in (5, 32, 33):
                 raise
             if attempt == 4:
-                raise Refused("state file remained busy during atomic replacement") from error
+                raise Refused("state file remained busy or inaccessible during atomic replacement") from error
             time.sleep(0.05)
 
 
