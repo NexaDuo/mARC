@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink, chmod, lstat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink, chmod, lstat, rename } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { rmSync, readFileSync } from 'node:fs';
@@ -1496,18 +1496,57 @@ test('--force plan display: credentials redacted, controls stripped, query/fragm
   assert.ok(long.length < 400);
 });
 
-test('--force Claude project scope reinstalls with cwd = the project; a relative or missing path is skipped with a warning', async t => {
+test('--force Claude project scope reinstalls with cwd = the project; a relative path is skipped with a warning', async t => {
   const dir = await temp(t);
   const plugins = [{ id: 'marc@nexaduo', version: '26.11.14', scope: 'project', projectPath: dir, enabled: true },
-    { id: 'marc@nexaduo', version: '26.11.14', scope: 'local', projectPath: 'relative/dir', enabled: true },
-    { id: 'marc@nexaduo', version: '26.11.14', scope: 'local', projectPath: path.join(dir, 'gone'), enabled: true }];
+    { id: 'marc@nexaduo', version: '26.11.14', scope: 'local', projectPath: 'relative/dir', enabled: true }];
   const r = await force(['install', '--force', '--yes', '--harness', 'claude', '--scope', 'project'], { claude: { markets: [FOREIGN.claude], plugins } }, {}, { cwd: dir, platform: process.platform });
   const installs = r.calls.filter(([, a]) => a[1] === 'install');
   assert.equal(installs.length, 1);
   assert.deepEqual(installs[0][2], { cwd: dir });
   assert.ok(r.logs.some(s => s.includes('skipped local scope at relative/dir: invalid project path')), r.logs.join('\n'));
-  assert.ok(r.logs.some(s => s.includes('gone: ENOENT')), r.logs.join('\n'));
   assert.equal(r.code, 1, 'a skipped scope is a failure');
+});
+
+test('#470: --force refuses marketplace removal with an unavailable scoped entry', async t => {
+  const dir = await temp(t), gone = path.join(dir, 'gone');
+  const plugins = [...OLD, claudeRow('local', gone, '26.11.14')];
+  for (const mode of ['--dry-run', '--yes']) {
+    const r = await force(['install', '--force', mode, '--harness', 'claude'],
+      { claude: { markets: [FOREIGN.claude], plugins } }, {}, { cwd: dir, home: dir, platform: process.platform });
+    assert.equal(r.code, mode === '--dry-run' ? 0 : 1);
+    assert.ok(LIST_ONLY(r));
+    assert.ok(r.logs.some(l => l.includes('skipped local scope at ~/gone') &&
+      l.includes('claude plugin uninstall marc@nexaduo --scope local')));
+    assert.ok(r.logs.some(l => l.includes('Registration preserved')));
+    assert.ok(!r.logs.some(l => l.startsWith('claude plugin marketplace remove')));
+  }
+});
+
+test('#470: without a marketplace, a missing-only project is reported and --all-scopes retains exit 1', async t => {
+  const dir = await temp(t), gone = path.join(dir, 'gone');
+  const plugins = [claudeRow('user'), claudeRow('project', gone, '26.11.14')];
+  const r = await force(['install', '--all-scopes', '--yes', '--harness', 'claude'], { claude: { markets: [], plugins } },
+    {}, { cwd: dir, home: dir, platform: process.platform });
+  assert.equal(r.code, 1, r.logs.join('\n'));
+  assert.ok(LIST_ONLY(r));
+  assert.ok(r.logs.some(l => l.includes('skipped project scope at ~/gone')));
+  assert.ok(r.logs.some(l => l.includes('--all-scopes updated nothing')));
+});
+
+test('#470: --force rechecks the directory before marketplace removal', async t => {
+  const dir = await temp(t), project = path.join(dir, 'project');
+  await mkdir(project);
+  const plugins = [...OLD, claudeRow('project', project, '26.11.14')];
+  const r = await force(['install', '--force', '--harness', 'claude'],
+    { claude: { markets: [FOREIGN.claude], plugins } }, {},
+    { cwd: dir, home: dir, platform: process.platform, isTTY: true, confirm: async () => {
+      await rename(project, path.join(dir, 'renamed'));
+      return true;
+    } });
+  assert.equal(r.code, 1);
+  assert.ok(LIST_ONLY(r));
+  assert.ok(r.logs.some(l => l.includes('became unavailable after the plan')));
 });
 
 test('--force Copilot reinstall uses plugin install', async () => {
@@ -2185,7 +2224,9 @@ test('#466 round 1 (REV-1): a missing-dir row is never pointed at --all-scopes; 
   assert.equal(before.code, 1);
   assert.ok(before.text.some(l => l.includes('no longer exists') && l.includes('#470')), before.text.join('|'));
   assert.ok(!before.text.some(l => l.includes('--all-scopes')), 'a missing row is not pointed at --all-scopes');
-  assert.ok(!before.text.some(l => /mkdir|uninstall/.test(l)), 'no manual remedy is printed');
+  assert.ok(before.text.some(l => l.includes('Once the original checkout is available') &&
+    l.includes('claude plugin uninstall marc@nexaduo --scope project')));
+  assert.ok(!before.text.some(l => /mkdir|marketplace remove/.test(l)));
   const calls = [], logs = [];
   const run = async (h, a, o) => { calls.push([h, a, o]); return a[1] === 'marketplace' ? JSON.stringify(marketFixtures.claude) : a[1] === 'list' ? list : ''; };
   assert.equal(await main(['install', '--all-scopes', '--yes', '--harness', 'claude'], { release, run, log: x => logs.push(x), isTTY: false, env: {}, stdoutIsTTY: false, home: dir, cwd: dir, platform: process.platform }), 0, logs.join('\n'));
