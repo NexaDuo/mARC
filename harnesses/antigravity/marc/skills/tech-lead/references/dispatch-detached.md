@@ -10,6 +10,16 @@ Write the spec to a session scratch dir outside the working tree, mode `0600`, a
 pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
 spec file inside the tree can be committed by accident.
 
+**Codex executable checks.** New jobs pin the checked absolute executable and its file identity.
+When a legacy queued job names bare `codex`, the runner resolves it on PATH,
+checks it and launches the resulting absolute path. The runner rechecks the
+path and available file identity immediately before launch. This check assumes
+the trusted installation is stable while the OS opens the executable.
+Group-writable paths use local
+`SYS_GID_MAX` and `GID_MIN` limits in `/etc/login.defs` when available.
+Root and the current user's primary group are the fallback. (origin: #414 · 2026-12-28)
+
+
 Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out`, `cancelled` or
 was `lost` (its runner died without a result), or reported `usage_limit`; `2` usage error, unknown job id or
 an unusable job store; `75` the wait timed out and the job is still `running`.
@@ -65,3 +75,15 @@ the cancellation command's bound. (origin: #496 · 2026-12-28)
   its tokens or tool calls, and a long job still costs one `wait` turn per
   timeout window. (origin: #352 · 2026-10-14)
 <!-- /rules:origin-required -->
+
+**Job retention (#356).** Each `start` opportunistically prunes known
+terminal job directories with an unlocked job lock and a result older than
+seven days. Running, lost and unverifiable jobs stay in the store. Retain
+published evidence in the tracker and save any needed local result before
+its retention window closes. Local retention does not change published
+reviews or evidence. Run `dispatch_agent.py prune --dry-run` to list eligible
+job IDs without deleting them, or `dispatch_agent.py prune --older-than DAYS`
+to apply a different retention period to the current store. A retention
+failure warns on stderr and does not stop dispatch. If final cleanup fails
+after the job is removed from the visible store, a hidden retirement directory
+can retain the terminal result or lock for manual inspection.

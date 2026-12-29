@@ -9,6 +9,10 @@ S="$(codex plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = o
 `<subcommand>`: `worktrees --branch <branch>` (before any mutating dispatch),
 `claim --issue <N> --operator <harness>/<session-id>`, `claim-status --issue
 <N> [--operator …]`, `withdraw --issue <N> --operator …`.
+Manual withdrawal requires a live trusted claim with the supplied operator ID.
+Exit 0 confirms withdrawal, 1 reports that it did not take effect, and 3 flags
+a suspect marker. The shared GitHub login cannot authenticate that ID.
+
 Exit codes: `0` you own it / branch free, `1` taken or lost (pick another
 item), `2` error (stop, don't guess), `3` **escalate to the user**: a suspected
 forged marker or a dead worktree, with the remedy printed. Add `--json` for
@@ -46,18 +50,63 @@ the full resolution (live/retired claims, suspected forgeries, reasons).
   is neither a claim nor a squat.** Surface the printed remedy (`git worktree
   prune` / `git worktree remove --force <path>`) and let the user choose; never
   run it yourself. (origin: #214 · 2026-08-25)
-- **Stale claims are reclaimed by a human, never by a timer.** A live trusted
-  claim with no linked PR that never clears is a squat: escalate, don't steal.
-  A forged claim is not a squat, and a bare human assignee is ordinary triage.
-  (origin: #206 · 2026-08-25) (origin: #213 · 2026-08-25)
+- **Claim age never authorizes recovery.** A trusted claim that never clears
+  and has no linked PR is a squat. Follow the [claim liveness procedure](#claim-liveness)
+  for a positively identified local session. A forged claim is not a squat,
+  and a bare human assignee is ordinary triage.
+  (origin: #206 · 2026-08-25) (origin: #213 · 2026-08-25) (origin: #225 · 2026-12-21)
 - **Isolation extends to the operators themselves:** each mutating operator
   takes its own worktree, never a shared branch or tree, and an in-repo
   worktree dir goes in the committed `.gitignore`, not `.git/info/exclude`.
   (origin: #206 · 2026-08-25) (origin: #214 · 2026-08-25)
+- **Coordinate with protocol-less peers through the board.** Treat board Status
+  as a scheduling signal when some peers may not post or read claim markers.
+  Reconcile before overlapping work. An item already in progress or blocked
+  without a valid claim still has no verified owner; keep it out of the ready
+  queue and resolve any conflict through normal board triage. Current operators
+  still claim ready work and honor existing claims. Worktree checks still
+  protect checkouts before mutation. They carry no evidence of a peer's
+  protocol version or ownership of an issue. (origin: #222 · 2026-12-21)
 - **Update every harness on a clone together.** An older install cannot see a
   `marc:` claim and may double-claim. A live, trusted legacy claim from another
   operator prints a warning without changing the decision or exit code.
   (origin: #419 · 2026-11-25)
+<!-- /rules:origin-required -->
+
+#### Claim liveness
+
+<!-- rules:origin-required -->
+- **Probe the exact claimant before any recovery.** Start with the trusted
+  claim URL and the claimant's full operator token. Use an approved local
+  session binding to establish the claimant's harness, session ID, machine,
+  process domain and repository. A shared login, PID, checkout, old timestamp
+  or matching session string alone does not establish that binding.
+  (origin: #225 · 2026-12-21)
+- **Classify the observed session.** Alive requires a live process/session
+  verified against that binding, for example an active session lock whose
+  harness semantics and owner were verified. Absent requires positive evidence
+  that the exact bound session has exited or stopped, such as terminal harness
+  status or a verified process identity that is gone, with no running
+  replacement for that session. A never-seen or deleted lock, an idle session,
+  a missing record, unverifiable process identity, cross-machine/domain data,
+  or an unavailable or failed probe leaves liveness unknown. Use read-only
+  probes and give the observation time. (origin: #225 · 2026-12-21)
+- **Recover only when the exact claimant is confirmed absent.** Preserve all
+  existing work. Hold and escalate if the evidence is uncertain, a competitor
+  appears, scope excludes the item, or there is ownership ambiguity. Immediately before posting, reverify absence and check the
+  latest comments and claim status. The active trusted claim must still
+  match both the original comment URL and the full operator token. Abort if
+  either changed or if a newer claim for that token appeared. Retire only that claim via a trusted withdrawal naming its exact
+  operator token, with an explicit public-safe notice in the same comment.
+  Cite the original comment, absence evidence, observation time and the
+  recovering operator token. The notice makes clear who is acting and why.
+  The existing claim commands do not verify process liveness. The operator
+  verifies the probe and posts the audited withdrawal explicitly. Re-read
+  the board, then use the normal claim and tie-break flow. Confirm
+  ownership before work starts and post the outcome, including if a race
+  prevented takeover. Never treat the withdrawal as a completed takeover.
+  An alive or unknown claimant keeps its claim; unresolved cases go to the
+  owner. (origin: #225 · 2026-12-21)
 <!-- /rules:origin-required -->
 
 #### Board reconciliation and branch freshness

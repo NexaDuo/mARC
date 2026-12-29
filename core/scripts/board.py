@@ -1108,7 +1108,7 @@ def _cmd_withdraw(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     _emit(out, args.json)
-    return 0
+    return 0 if out["status"]["decision"] == "withdrawn" else claim_exit_code(out["status"])
 
 
 def _cmd_worktrees(args: argparse.Namespace) -> int:

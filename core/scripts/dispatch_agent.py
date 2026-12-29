@@ -946,18 +946,46 @@ def _toml_basic_string(text: str) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _system_gid_max(path: str = "/etc/login.defs") -> Optional[int]:
+    """Local login.defs system-group ceiling, bounded by the first ordinary GID."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as handle:
+            text = handle.read(65_537)
+    except OSError:
+        return None
+    if len(text) > 65_536:
+        return None
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        fields = line.partition("#")[0].split()
+        if fields and fields[0] in ("SYS_GID_MAX", "GID_MIN"):
+            if len(fields) != 2 or not re.fullmatch(r"[0-9]{1,10}", fields[1]):
+                return None
+            value = int(fields[1])
+            if not 0 < value < (1 << 32):
+                return None
+            values[fields[0]] = value
+    bounds = [values["SYS_GID_MAX"]] if "SYS_GID_MAX" in values else []
+    if "GID_MIN" in values:
+        bounds.append(values["GID_MIN"] - 1)
+    return min(bounds) if bounds else None
+
+
 def _binary_hazard(which_path: str, top: str, common: Optional[str],
                    stat_fn: Callable[[str], Any] = os.stat,
-                   ids: Optional[Tuple[Optional[int], Optional[int]]] = None) -> Optional[str]:
+                   ids: Optional[Tuple[Optional[int], Optional[int]]] = None,
+                   gid_max_fn: Callable[[], Optional[int]] = _system_gid_max) -> Optional[str]:
     """Why a PATH hit must not be trusted at session start, or None (#409): inside the
     checkout or its git dir, in a world-writable directory, in a group-writable directory
-    (unless owned by root/you and grouped to gid 0, a system gid < 1000 or your primary gid),
-    or owned by neither you nor root. `stat_fn`/`ids=(uid, gid)` are injectable for tests."""
+    (unless owned by root/you and grouped to gid 0, a local login.defs system
+    group or your primary gid), or owned by neither you nor root."""
     try:
         real = os.path.realpath(which_path)
     except OSError:
         return "cannot be inspected"
-    if _is_within(real, top) or _is_within(os.path.realpath(os.path.dirname(which_path) or os.sep), top):
+    checkout_roots = {top, _main_checkout(top, common)}
+    if any(_is_within(real, root) or _is_within(os.path.realpath(os.path.dirname(which_path) or os.sep), root)
+           for root in checkout_roots):
         return "resolves inside the checkout"
     if common and _is_within(real, common):
         return "resolves inside the git directory"
@@ -975,10 +1003,19 @@ def _binary_hazard(which_path: str, top: str, common: Optional[str],
                 return f"sits in a world-writable directory ({d})"
             if me is not None and st.st_uid not in (0, me):
                 return f"sits in a directory owned by another user ({d})"
-            if st.st_mode & 0o020 and not (st.st_gid < 1000 or st.st_gid == my_gid):
-                return f"sits in a group-writable directory of a non-system group ({d})"
-        if me is not None and stat_fn(real).st_uid not in (0, me):
+            if st.st_mode & 0o020 and st.st_gid not in (0, my_gid):
+                system_max = gid_max_fn()
+                if system_max is None or not 0 < st.st_gid <= system_max:
+                    return f"sits in a group-writable directory of a non-system group ({d})"
+        executable = stat_fn(real)
+        if me is not None and executable.st_uid not in (0, me):
             return "is owned by another user"
+        if executable.st_mode & 0o002:
+            return "executable is world-writable"
+        if executable.st_mode & 0o020 and executable.st_gid not in (0, my_gid):
+            system_max = gid_max_fn()
+            if system_max is None or not 0 < executable.st_gid <= system_max:
+                return "executable is group-writable by a non-system group"
     except OSError:
         return "cannot be inspected"
     return None
@@ -1006,13 +1043,14 @@ def probe_harnesses(
                                  "auth": "unknown", "version": None}
         hit = which_fn(binary)
         if hit:
-            hazard = _binary_hazard(hit, top, common)
+            exec_path, hazard = (_checked_codex_path(hit, cwd) if harness == "codex"
+                                 else (hit, _binary_hazard(hit, top, common)))
             entry["status"] = "untrusted-path" if hazard else "present"
             entry["path"] = hit
             if hazard:
                 entry["reason"] = hazard
-            elif probe and run_fn is not None:
-                entry["version"] = _probe_version(hit, run_fn, env)
+            elif probe and run_fn is not None and exec_path:
+                entry["version"] = _probe_version(exec_path, run_fn, env)
         entry["read_only_roles"] = harness == READ_ONLY_PREFERRED_HARNESS
         entry["writer_roles"] = (harness == native
                                  or (harness == "codex" and entry["status"] == "present"))
@@ -1109,6 +1147,11 @@ def resolve_default_timeout(harness: Optional[str], role: str, cwd: Optional[str
     return DEFAULT_TIMEOUT
 
 
+CODEX_SANDBOX_GUIDANCE = (
+    'If a tool returns "Access denied" or "blocked by policy", report the sandbox denial '
+    'and stop that action. Do not investigate, probe the environment, or seek a bypass.'
+)
+CODEX_NATIVE_WRITER_TEST_GUIDANCE = "Run only the tests authorized by the task specification."
 CODEX_OUTPUT_DISCIPLINE = (
     "Read targeted symbols and short line ranges with available unfiltered tools. "
     "Keep command output short and summarize test failures."
@@ -1221,7 +1264,8 @@ def build_harness_command(
         if widen["network_access"]:
             widen_args += ["-c", "sandbox_workspace_write.network_access=true"]
         return [codex_bin, "exec", "--json", "--worktree", "--sandbox", "workspace-write", *widen_args,
-                *pin_args, f"Act as the mARC {mapped_agent} specialist. {CODEX_OUTPUT_DISCIPLINE} {prompt}"]
+                *pin_args, f"Act as the mARC {mapped_agent} specialist. {CODEX_OUTPUT_DISCIPLINE} "
+                           f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}"]
     else:
         raise ValueError(f"Unsupported harness: {harness!r}")
 
@@ -1468,28 +1512,32 @@ def resolve_route(
 
 
 def _checked_codex_path(hit: Any, cwd: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """(absolute exec path, hazard) for a codex PATH hit (#409 SEC-1).
-
-    A relative PATH entry yields a relative hit that Popen would resolve against the
-    child's cwd (the checkout), so resolve it here and check the absolute path; callers
-    then exec that same path, leaving no check/launch gap. Non-string hits (test stubs)
-    are not checkable and pass through as (None, None).
-    """
-    if not isinstance(hit, str):
-        return None, None
+    """Resolve and validate the exact executable to invoke, never a bare fallback."""
+    if not isinstance(hit, str) or not hit:
+        return None, "no executable found on PATH"
     try:
-        lexical = os.path.abspath(hit)
+        # Keep lexical symlink and '..' components until the hazard check.
+        lexical = hit if os.path.isabs(hit) else os.path.join(os.getcwd(), hit)
         real = os.path.realpath(lexical)
+        if not os.path.isfile(real) or (os.name != "nt" and not os.access(real, os.X_OK)):
+            return None, "resolved path is missing or not an executable regular file"
     except (OSError, ValueError):
-        return None, "cannot be resolved to an absolute path"
-    if not os.path.exists(real):
-        # Nothing to execute there: launching the absolute path fails with ENOENT, which is
-        # safe, and it never falls back to a bare-name PATH lookup.
-        return lexical, None
+        return None, "cannot be resolved to an absolute executable path"
     top, common = _checkout_facts(cwd)
     why = _binary_hazard(lexical, top, common) or _binary_hazard(real, top, common)
     return (None, why) if why else (real, None)
 
+
+
+def _codex_identity(path: str) -> Optional[List[int]]:
+    """Metadata snapshot for the pinned executable across dispatch boundaries."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 def _codex_hazard_fn(cwd: Optional[str]) -> Callable[[Any], Optional[str]]:
     """Same trust check the probe uses, applied to the codex PATH hit at dispatch time (#409 SEC-1)."""
@@ -1555,7 +1603,13 @@ def dispatch(
         return result
     if timeout is None:
         timeout = result["default_timeout"]
-    return execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    cwd = Path.cwd()
+    audit_enabled = _dispatch_audit_enabled(result, cwd)
+    started = time.time()
+    result = execute_prepared(result, timeout=timeout, runner_fn=runner_fn)
+    if audit_enabled:
+        _record_dispatch_audit(result, cwd, started, _new_job_id())
+    return result
 
 
 def codex_quota_preflight(env: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
@@ -1650,14 +1704,18 @@ def prepare_dispatch(
                 f"codex read-only opt-in for '{role}' comes from {toml_path}, not from the team.toml "
                 f"discovered from the checkout; refusing (#351)")
         codex_bin = "codex"
+        identity = None
         if resolved_harness == "codex":
             # Exec the exact absolute path that was trust-checked (#409 SEC-1), never a
             # bare name a later PATH lookup (or the checkout cwd) could resolve elsewhere.
             hit = which_fn("codex")
             checked, why = _checked_codex_path(hit, str(cwd) if cwd else None)
-            if why:
-                raise ReadOnlyRoutingError(f"codex binary is untrusted at launch ({why}); refusing (#409)")
-            codex_bin = checked or "codex"
+            if checked is None:
+                raise ReadOnlyRoutingError(f"codex executable unavailable or untrusted at launch ({why}); refusing (#414)")
+            identity = _codex_identity(checked)
+            if identity is None:
+                raise ReadOnlyRoutingError("codex executable disappeared before preparation; refusing (#414)")
+            codex_bin = checked
         cmd = build_harness_command(resolved_harness, role, prompt,
                                     codex_opt_in=opt_in, cwd=str(cwd) if cwd else None,
                                     codex_bin=codex_bin)
@@ -1699,6 +1757,8 @@ def prepare_dispatch(
         "default_timeout": default_timeout,
         "dry_run": dry_run,
     }
+    if identity is not None:
+        result["codex_executable_identity"] = identity
     if codex_writer:
         # Make any sandbox widening visible to the dispatcher (#401); never silent.
         result["codex_writable_dirs"] = widen["writable_dirs"]
@@ -2085,6 +2145,179 @@ def codex_limit_message(text: str) -> Optional[str]:
     return "Codex usage limit (reset time unavailable)" if saw_limit else None
 
 
+def _is_test_invocation(command: str) -> bool:
+    """Recognize a direct runner or the literal command in a shell -c wrapper."""
+    try:
+        argv = shlex.split(command)
+        if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+            command = argv[2]
+            argv = shlex.split(command)
+    except ValueError:
+        return False
+    # Compound and dynamically constructed shell commands are unclassified.
+    if not argv or any(char in command for char in ";&|<>$`\n"):
+        return False
+    program, args = os.path.basename(argv[0]), argv[1:]
+    # Match the canonical invocation only. Additional arguments can change
+    # execution into listing, compilation, or a dry run in runner-specific ways.
+    if program in ("pytest", "ctest"):
+        return not args
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", program):
+        return args in (["-m", "pytest"], ["-m", "unittest"])
+    if program == "node":
+        return args == ["--test"]
+    return program in ("go", "cargo", "dotnet", "mvn", "make", "npm", "pnpm", "yarn") and args == ["test"]
+
+
+_AUDIT_COUNTS = frozenset({"input_tokens", "cached_input_tokens", "output_tokens",
+                           "tool_calls", "test_invocations"})
+
+
+def _run_audit_metrics(result: dict) -> dict:
+    usage = {k: v for k, v in _num_only(result.get("usage")).items() if v >= 0}
+    metrics = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+    for key in ("cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens"):
+        if key in usage:
+            metrics["cached_input_tokens"] = usage[key]
+            break
+    total = metrics.get("input_tokens")
+    cached = metrics.get("cached_input_tokens")
+    harness = result.get("harness")
+    if total is not None and cached is not None:
+        denominator = None
+        if harness == "codex":
+            denominator = total
+        elif harness == "antigravity":
+            denominator = total + cached
+        elif harness == "claude-code" and "cache_creation_input_tokens" in usage:
+            denominator = total + cached + usage["cache_creation_input_tokens"]
+        if denominator is not None and 0 < denominator and cached <= denominator and math.isfinite(denominator):
+            metrics["cache_share"] = cached / denominator
+    if result.get("harness") != "codex":
+        return metrics
+    tools = set()
+    tests = set()
+    pending = set()
+    started = completed = False
+    unclassified_command = False
+    intact = True
+    for line in (result.get("stdout") or "").splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            intact = False
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            intact = False
+            continue
+        if event["type"] == "turn.started":
+            intact = intact and not started
+            started, completed = True, False
+        elif event["type"] in ("turn.failed", "turn.completed"):
+            intact = intact and started and not pending
+            completed = event["type"] == "turn.completed"
+            started = False
+        event_type = event["type"]
+        if event_type not in ("item.started", "item.updated", "item.completed"):
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            intact = False
+            continue
+        kind = item["type"]
+        if kind in ("agent_message", "reasoning", "todo_list", "error"):
+            continue
+        if kind not in ("command_execution", "mcp_tool_call", "web_search", "file_change"):
+            intact = False
+            continue
+        intact = intact and started
+        ident = item.get("id")
+        if not isinstance(ident, str) or not ident:
+            intact = False
+            continue
+        if event_type != "item.completed":
+            pending.add((kind, ident))
+            continue
+        pending.discard((kind, ident))
+        if kind == "command_execution":
+            command, status, code = item.get("command"), item.get("status"), item.get("exit_code")
+            if status not in ("completed", "failed") or (
+                    status == "completed" and (not isinstance(command, str) or type(code) is not int)):
+                intact = False
+                continue
+            if (isinstance(command, str) and type(code) is int
+                    and code not in (126, 127) and _is_test_invocation(command)):
+                tests.add(ident)
+            else:
+                unclassified_command = True
+        tools.add(ident)
+    if intact and completed and not pending and result.get("success") is True:
+        metrics["tool_calls"] = len(tools)
+        # Positive values are estimated counts of recognized commands.
+        # No identified test among unclassified commands does not establish zero.
+        if tests or not unclassified_command:
+            metrics["test_invocations"] = len(tests)
+    return metrics
+
+
+def _dispatch_audit_enabled(prepared: dict, cwd: Path) -> bool:
+    """Capture checkout telemetry consent before executing an external writer."""
+    role = prepared.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    if not role or role in READ_ONLY_ROLES or prepared.get("harness") not in ("codex", "claude-code", "antigravity"):
+        return False
+    try:
+        # Consent is a typed TOML boolean. The general routing fallback strips
+        # quotes and cannot distinguish the boolean true from the string "true".
+        import tomllib
+        path = find_team_toml(start_dir=cwd)
+        if path is None:
+            return False
+        with path.open("rb") as stream:
+            config = tomllib.load(stream).get("telemetry")
+    except (ImportError, OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("enabled") is True
+
+
+def _record_dispatch_audit(result: dict, cwd: Optional[Path], started: float, run_id: str,
+                           *, job_store: Optional[Path] = None) -> None:
+    """Record only allowlisted run metadata for an opted-in external writer."""
+    role = result.get("role")
+    role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
+    harness = result.get("harness")
+    if not role or role in READ_ONLY_ROLES or harness not in ("codex", "claude-code", "antigravity"):
+        return
+    try:
+        metrics = _run_audit_metrics(result)
+        row = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+            "started_at": started,
+            "job_id" if job_store is not None else "run_id": run_id,
+            "step": "dispatch",
+            "harness": harness,
+            "role": role,
+            "seconds": result.get("duration_sec"),
+            "exit": result.get("exit_code"),
+            "usage": "available" if any(key.endswith("_tokens") for key in metrics) else "unavailable",
+            **metrics,
+        }
+        store = job_store if job_store is not None else jobs_root(cwd)
+        directory = store.parent / "usage"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (
+            hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+        ):
+            raise OSError("unsafe dispatch audit directory")
+        name = f"job-{run_id}.json" if job_store is not None else f"{run_id}.json"
+        _write_json_atomic(directory / name, row)
+    except (OSError, ValueError, OverflowError):
+        print("[mARC dispatch] warning: dispatch audit unavailable", file=sys.stderr)
+
+
 def execute_prepared(
     result: Dict[str, Any],
     timeout: Optional[float] = None,
@@ -2111,6 +2344,16 @@ def execute_prepared(
         launch_kwargs["env"] = dict(os.environ, MARC_REVIEWER="1")
     start_time = time.time()
     try:
+        if result.get("harness") == "codex":
+            first = cmd[0] if isinstance(cmd, list) and cmd else None
+            if not isinstance(first, str) or not os.path.isabs(first):
+                raise ReadOnlyRoutingError("Codex launch requires a checked absolute executable (#414)")
+            checked, why = _checked_codex_path(first, None)
+            if checked != first:
+                raise ReadOnlyRoutingError(f"Codex executable changed or became untrusted ({why or 'path changed'})")
+            identity = _codex_identity(first)
+            if identity is None or result.get("codex_executable_identity", identity) != identity:
+                raise ReadOnlyRoutingError("pinned Codex executable changed after preparation; refusing (#414)")
         proc = runner_fn(
             cmd,
             capture_output=True,
@@ -2221,6 +2464,8 @@ MAX_CANCEL_RESULT_BYTES = 32 * 1024 * 1024
 DEFAULT_CANCEL_TIMEOUT = 5.0
 CANCEL_POLL = 0.25
 CANCEL_GRACE = 0.5
+DEFAULT_JOB_RETENTION_DAYS = 7
+_MAX_PRUNE_RESULT_BYTES = 32 * 1024 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
@@ -2448,6 +2693,120 @@ def _status_of_result(result: Dict[str, Any]) -> str:
     return "failed"
 
 
+def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
+               *, dry_run: bool = False) -> dict:
+    """Prune old, verified terminal jobs from an owned store (#356)."""
+    if not math.isfinite(older_than) or older_than <= 0:
+        raise ValueError("retention must be a positive finite number of days")
+    report = {"dry_run": dry_run, "jobs": [], "failed": []}
+    if fcntl is None or not _O_NOFOLLOW or not hasattr(os, "O_DIRECTORY"):
+        raise JobStoreError("prune needs POSIX flock and descriptor-relative no-follow removal")
+    cutoff = time.time() - older_than * 86400
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | _O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NONBLOCK | _O_NOFOLLOW
+    try:
+        root_fd = os.open(root, dir_flags)
+    except FileNotFoundError:
+        return report
+    with contextlib.ExitStack() as store:
+        store.callback(os.close, root_fd)
+        root_info = os.fstat(root_fd)
+        if root_info.st_uid != os.getuid() or root_info.st_mode & 0o022:
+            raise JobStoreError("prune requires a job store owned by the current user")
+        for name in os.listdir(root_fd):
+            # Only consider IDs generated by start(). Staging and unrelated files
+            # are outside this store's retention contract.
+            if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", name):
+                continue
+            mutating = False
+            try:
+                with contextlib.ExitStack() as job:
+                    dfd = os.open(name, dir_flags, dir_fd=root_fd)
+                    job.callback(os.close, dfd)
+                    info = os.fstat(dfd)
+                    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                        continue
+                    lock_fd = os.open(LOCK_NAME, file_flags, dir_fd=dfd)
+                    job.callback(os.close, lock_fd)
+                    locked = os.fstat(lock_fd)
+                    if not stat.S_ISREG(locked.st_mode) or locked.st_nlink != 1:
+                        continue
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fd = os.open("result.json", file_flags, dir_fd=dfd)
+                    with os.fdopen(fd, "rb") as stream:
+                        result_info = os.fstat(stream.fileno())
+                        if (not stat.S_ISREG(result_info.st_mode) or result_info.st_nlink != 1
+                                or result_info.st_mtime >= cutoff
+                                or result_info.st_size > _MAX_PRUNE_RESULT_BYTES):
+                            continue
+                        data = stream.read(_MAX_PRUNE_RESULT_BYTES + 1)
+                    if len(data) > _MAX_PRUNE_RESULT_BYTES:
+                        continue
+                    result = json.loads(data)
+                    if (not isinstance(result, dict) or result.get("job_id") != name
+                            or type(result.get("success")) is not bool
+                            or type(result.get("exit_code")) is not int
+                            or result["success"] != (result["exit_code"] == 0)):
+                        continue
+                    terminal = _status_of_result(result)
+                    if result.get("status", terminal) != terminal:
+                        continue
+                    current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                    if not os.path.samestat(info, current):
+                        continue
+                    names = set(os.listdir(dfd))
+                    payload = ("spec.json", "job.json", "runner.log",
+                               CANCEL_NAME, CANCEL_CONTROL, CANCEL_TERMINAL)
+                    known = {*payload, "result.json", LOCK_NAME}
+                    if names - known or not {"result.json", LOCK_NAME} <= names:
+                        continue
+                    entries = {filename: os.stat(filename, dir_fd=dfd, follow_symlinks=False)
+                               for filename in names}
+                    if any(not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
+                           or entry.st_uid != os.getuid() or entry.st_mode & 0o022
+                           for entry in entries.values()):
+                        continue
+                    if (not os.path.samestat(locked, entries[LOCK_NAME])
+                            or not os.path.samestat(result_info, entries["result.json"])
+                            or result_info.st_mtime_ns != entries["result.json"].st_mtime_ns):
+                        continue
+                    if CANCEL_CONTROL in entries:
+                        control = os.open(CANCEL_CONTROL, file_flags, dir_fd=dfd)
+                        job.callback(os.close, control)
+                        if not os.path.samestat(os.fstat(control), entries[CANCEL_CONTROL]):
+                            continue
+                        fcntl.flock(control, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if not dry_run:
+                        mutating = True
+                        # Keep the visible job eligible for retry until all
+                        # payload files are gone. Then move just the terminal
+                        # result and lock out of the visible namespace together.
+                        for filename in payload:
+                            if filename in entries:
+                                os.unlink(filename, dir_fd=dfd)
+                        current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                        if not os.path.samestat(info, current):
+                            raise OSError("job directory changed during pruning")
+                        retired = f".retired-{name}-{os.urandom(8).hex()}"
+                        os.rename(name, retired, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                        os.unlink(LOCK_NAME, dir_fd=dfd)
+                        os.unlink("result.json", dir_fd=dfd)
+                        current = os.stat(retired, dir_fd=root_fd, follow_symlinks=False)
+                        if not os.path.samestat(info, current):
+                            raise OSError("retired directory changed during pruning")
+                        os.rmdir(retired, dir_fd=root_fd)
+                    report["jobs"].append(name)
+            except (ValueError, RecursionError):
+                continue
+            except OSError as exc:
+                if not mutating and isinstance(exc, (FileNotFoundError, NotADirectoryError, BlockingIOError)):
+                    continue
+                report["failed"].append(name)
+                print(f"[mARC dispatch] warning: could not prune job {name} ({type(exc).__name__})",
+                      file=sys.stderr)
+    return report
+
+
 def start_job(
     role: str,
     prompt: str,
@@ -2490,6 +2849,11 @@ def start_job(
         root.parent.parent.mkdir(parents=True, exist_ok=True)
         for d in (root.parent, root):
             d.mkdir(mode=0o700, exist_ok=True)
+        try:
+            prune_jobs(root)
+        except (JobStoreError, OSError) as exc:
+            print(f"[mARC dispatch] warning: job retention unavailable ({type(exc).__name__})",
+                  file=sys.stderr)
         # Build the job in a staging dir (invisible to wait), lock it, then
         # publish it with one rename: wait never sees a half-created job.
         staging = root / f".tmp-{job_id}"
@@ -2503,6 +2867,7 @@ def start_job(
             "cwd": str(workdir),
             "prompt": prompt,
             "prepared": prepared,
+            "audit_enabled": _dispatch_audit_enabled(prepared, workdir),
         })
         meta = {
             "job_id": job_id,
@@ -2720,18 +3085,40 @@ def _validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ReadOnlyRoutingError(
             f"job spec routes read-only role '{role}' to '{harness}'; refusing (issue #323)")
     codex_bin = "codex"
+    argv = prepared.get("command")
     if harness == "codex":
-        argv = prepared.get("command")
-        first = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else "codex"
-        if first != "codex":  # absolute, trust-checked path pinned at prepare time (#409)
-            checked, why = _checked_codex_path(first, cwd)
-            if why or checked != first or not os.path.isabs(first):
-                raise RuntimeError(f"job spec codex binary is untrusted or changed ({why or first}); refusing (#409)")
-            codex_bin = first
+        if not isinstance(argv, list) or not argv or not isinstance(argv[0], str):
+            raise ReadOnlyRoutingError("job spec has no Codex executable; refusing (#414)")
+        first = argv[0]
+        if first == "codex":
+            hit = shutil.which("codex")
+        elif os.path.isabs(first):
+            hit = first
+        else:
+            raise ReadOnlyRoutingError("job spec Codex executable must be absolute; refusing (#414)")
+        checked, why = _checked_codex_path(hit, cwd)
+        if checked is None or (first != "codex" and checked != first):
+            source = "legacy job" if first == "codex" else "job spec"
+            raise ReadOnlyRoutingError(
+                f"{source} Codex executable unavailable, untrusted or changed "
+                f"({why or 'path changed'}); refusing (#414)")
+        identity = _codex_identity(checked)
+        if identity is None or prepared.get("codex_executable_identity", identity) != identity:
+            raise ReadOnlyRoutingError("pinned Codex executable changed after preparation; refusing (#414)")
+        # Compare the original argv for legacy jobs, then replace only its
+        # executable. All other parameters still must match current routing.
+        codex_bin = first
     expected = build_harness_command(str(harness), role, prompt, codex_opt_in=opt_in, cwd=cwd,
                                      codex_bin=codex_bin)
-    if prepared.get("command") != expected:
+    if argv != expected:
         raise RuntimeError("job spec command does not match the routed harness command")
+    if harness == "codex":
+        if codex_bin == "codex":
+            command = [checked, *expected[1:]]
+            return dict(prepared, command=command, command_str=shlex.join(command),
+                        codex_executable_identity=identity)
+        if "codex_executable_identity" not in prepared:
+            return dict(prepared, codex_executable_identity=identity)
     return prepared
 
 
@@ -2804,6 +3191,12 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
             _write_json_atomic(Path(CANCEL_TERMINAL),
                                {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
             _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
+    audit_enabled = spec.get("audit_enabled") is True
+    if audit_enabled:
+        meta = _read_json(job_dir / "job.json") or {}
+        started = meta.get("started_at")
+        if type(started) in (int, float) and 0 <= started < _INT_CAP:
+            _record_dispatch_audit(result, None, started, job_dir.name, job_store=root)
     return EXIT_OK
 
 
@@ -2962,6 +3355,21 @@ def _main_start(argv: List[str]) -> int:
     return code
 
 
+def _main_prune(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="dispatch_agent.py prune")
+    parser.add_argument("--older-than", type=float, default=DEFAULT_JOB_RETENTION_DAYS,
+                        metavar="DAYS", help="retention in days (default: 7)")
+    parser.add_argument("--dry-run", action="store_true", help="list eligible job IDs without deleting")
+    args = parser.parse_args(argv)
+    try:
+        report = prune_jobs(jobs_root(), args.older_than, dry_run=args.dry_run)
+    except (OSError, ValueError, JobStoreError) as exc:
+        print(f"[mARC dispatch] Error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(_compact(report))
+    return EXIT_FAILED if report["failed"] else EXIT_OK
+
+
 def _main_wait(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="dispatch_agent.py wait",
@@ -3061,6 +3469,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         argv = sys.argv[1:]
     if argv and argv[0] == "start":
         return _main_start(argv[1:])
+    if argv and argv[0] == "prune":
+        return _main_prune(argv[1:])
     if argv and argv[0] == "wait":
         return _main_wait(argv[1:])
     if argv and argv[0] == "cancel":

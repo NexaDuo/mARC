@@ -168,6 +168,7 @@ export async function installAgy({ run, release, tmpRoot, platform = process.pla
       throw await lockedPluginError(e, { run, platform });
     }
     if (enable) await run('agy', ['plugin', 'enable', 'marc']);
+    return !enable ? installed[0] : null;
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -243,7 +244,7 @@ export function makeOut(log, st, { columns } = {}) {
     },
     row(h, cols, drift, project) {
       const extra = project === undefined ? '' : stripControls(project);
-      if (!st.enabled) return log(cols.join('\t') + (drift ? '\tDRIFT' : '') + (extra ? `\t${extra}` : ''));
+      if (!st.enabled) return log(cols.map(stripControls).join('\t') + (drift ? '\tDRIFT' : '') + (extra ? `\t${extra}` : ''));
       const widths = [7, 10, 7, 8];
       // Every column is painted (so sanitized) and padded on its stripped length.
       const cell = (c, n, role) => p(role, pad(stripControls(c), n));
@@ -289,6 +290,27 @@ function installedRows(h, rows, scope, cwd) {
     (typeof r.projectPath === 'string' && path.isAbsolute(r.projectPath) && samePath(r.projectPath, cwd))));
 }
 
+
+function missingInstall(action, h, scope, cwd, home, platform) {
+  const target = h === 'claude' && scope !== 'user'
+    ? ` for ${scope} scope at ${displayProject(cwd, home, platform)}` : '';
+  return new Error(`marc is not listed after ${action}${target}`);
+}
+
+function disabledHint(h, row, out, scope, cwd, home, platform) {
+  out.line(h, 'warn', `${h}: marc is installed but disabled`);
+  if (h === 'claude') {
+    if (scope !== 'user') out.line(h, 'info', `${h}: run this from ${displayProject(cwd, home, platform)}`);
+    out.line(h, 'cmd', `claude plugin enable ${ID} --scope ${scope}`);
+  } else if (h === 'agy' && ['', 'user'].includes(row.scope) && !row.projectPath) {
+    const P = platform === 'win32' ? path.win32 : path.posix;
+    const global = P.join(home, '.gemini', 'config', 'plugins', 'marc');
+    if (typeof row.installPath === 'string' && P.isAbsolute(row.installPath) && !P.relative(global, row.installPath)) {
+      out.line(h, 'cmd', 'agy plugin enable marc');
+    }
+  }
+}
+
 // Compare installed rows with the launcher release. Returns the versions found
 // and whether any of them differs.
 function versionState(rows, release) {
@@ -315,6 +337,13 @@ export function displayProject(projectPath, home, platform = process.platform) {
   return clean;
 }
 
+function reportScopedDirectory(out, row, home, platform) {
+  const where = displayProject(row.projectPath, home, platform);
+  const reason = row.missing ? 'project directory no longer exists' : 'project directory cannot be inspected';
+  out.line('claude', 'warn', `claude: skipped ${row.scope} scope at ${where}: ${reason} (#470). ` +
+    `Once the original checkout is available, run \`claude plugin uninstall ${ID} --scope ${row.scope}\` from that directory. Otherwise leave the entry in place.`);
+}
+
 // Returns { state: OK|STALE|FAILED, detail }. STALE: the only problems are a
 // version mismatch and/or a catalog that tracks main. Anything else is FAILED.
 async function doctor(h, run, release, out, scope, home, platform, env = process.env) {
@@ -328,6 +357,8 @@ async function doctor(h, run, release, out, scope, home, platform, env = process
     if (!row.version || !String(row.version).trim()) { out.line(h, 'warn', `${h}: version unreported`); failed = true; }
     else stale ||= !match;
   }
+  const scoped = h === 'claude' ? await scopedDirectories(rows) : [];
+  for (const row of scoped.filter(r => !r.exists)) reportScopedDirectory(out, row, home, platform);
   if (h !== 'agy') {
     const markets = enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rows);
     const warnings = marketplaceWarnings(markets, h);
@@ -360,29 +391,21 @@ async function doctor(h, run, release, out, scope, home, platform, env = process
     return { state: 'FAILED', detail };
   }
   if (stale) {
-    // Plain install converges the user scope only; --all-scopes also reaches project/local rows whose
-    // directory exists. A row whose directory is gone can never be fixed by install (#466/#470): it is
-    // reported apart (diagnosis only, removal tracked in #470), so doctor never points at a command that leaves it STALE.
-    const staleScoped = h === 'claude' ? rows.filter(r => ['project', 'local'].includes(r.scope) && !sameVersion(r.version, release)) : [];
-    const missing = [], existing = [], noPath = [];
-    const hasPath = r => typeof r.projectPath === 'string' && path.isAbsolute(r.projectPath);
-    for (const r of staleScoped) {
-      if (!hasPath(r)) { noPath.push(r); continue; }
-      let ok = false;
-      try { ok = (await stat(r.projectPath)).isDirectory(); } catch { /* missing */ }
-      (ok ? existing : missing).push(r);
-    }
+    const staleKeys = new Set(rows.filter(r => STALE_ROW(r, release)).map(scopedKey));
+    const scopedStale = scoped.filter(r => staleKeys.has(r.key));
+    const missing = scopedStale.filter(r => !r.exists);
+    const existing = scopedStale.filter(r => r.exists);
+    const known = new Set(scoped.map(r => r.key));
+    const noPath = h === 'claude' ? rows.filter(r => ['project', 'local'].includes(r.scope) &&
+      STALE_ROW(r, release) && !known.has(scopedKey(r))) : [];
     const userStale = rows.some(r => (!r.scope || r.scope === 'user') && !sameVersion(r.version, release));
     const needInstall = userStale || catalogStale || (!missing.length && !existing.length && !noPath.length);
     const fixes = [];
     if (existing.length) fixes.push(scope ? `npx @nexaduo/marc install --scope ${scope}` : 'npx @nexaduo/marc install --all-scopes');
     else if (needInstall) fixes.push('npx @nexaduo/marc install');
     if (fixes.length) out.line(h, 'warn', `${h}: out of date; run \`${fixes[0]}\`${existing.length && !scope ? ' (or `npx @nexaduo/marc install` in a terminal to choose the projects)' : scope && existing.length ? ' from that directory' : ''}`);
-    for (const r of missing) {
-      out.line(h, 'warn', `${h}: ${r.scope} scope at ${displayProject(r.projectPath, home, platform)} is out of date, but the project directory no longer exists; registry entry removal is tracked in #470`);
-    }
     for (const r of noPath) out.line(h, 'warn', `${h}: ${r.scope} scope entry is out of date, but the project path was not reported by the harness; install cannot update it`);
-    const note = [missing.length ? `${missing.length} with a missing project directory (#470)` : '', noPath.length ? `${noPath.length} with no project path reported` : ''].filter(Boolean).join(', ');
+    const note = [missing.length ? `${missing.length} with an unavailable project directory (#470)` : '', noPath.length ? `${noPath.length} with no project path reported` : ''].filter(Boolean).join(', ');
     const detail = [fixes.length ? `run \`${fixes[0]}\`` : '', note].filter(Boolean).join('; ');
     return { state: 'STALE', detail: `out of date${detail ? `; ${detail}` : ''}` };
   }
@@ -444,18 +467,19 @@ const STALE_ROW = (r, release) => !r.version || !sameVersion(r.version, release)
 const NO_MARKET = h => `${h}: nexaduo marketplace not registered; register it with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\``;
 const scopedKey = r => (r.scope || 'user') + '\0' + (typeof r.projectPath === 'string' ? path.resolve(r.projectPath) : '');
 
-// Stale project/local rows that a converging install could update (#466): an
-// absolute project path is required. Rows are deduplicated by scope + path;
-// `exists` is false when the directory is gone (listed, never written).
-async function staleScoped(rows, release) {
+// Absolute native project/local paths, deduplicated by scope and path.
+async function scopedDirectories(rows) {
   const seen = new Map();
   for (const r of rows) {
-    if (!['project', 'local'].includes(r.scope) || typeof r.projectPath !== 'string' || !path.isAbsolute(r.projectPath) || !STALE_ROW(r, release)) continue;
+    if (!['project', 'local'].includes(r.scope) || typeof r.projectPath !== 'string' || !path.isAbsolute(r.projectPath)) continue;
     const key = scopedKey(r);
     if (seen.has(key)) continue;
-    let exists = false;
-    try { exists = (await stat(r.projectPath)).isDirectory(); } catch { /* missing */ }
-    seen.set(key, { key, scope: r.scope, projectPath: r.projectPath, version: r.version, exists });
+    let exists = false, missing = false;
+    try {
+      exists = (await stat(r.projectPath)).isDirectory();
+      missing = !exists;
+    } catch (error) { missing = error.code === 'ENOENT' || error.code === 'ENOTDIR'; }
+    seen.set(key, { key, scope: r.scope, projectPath: r.projectPath, version: r.version, exists, missing });
   }
   return [...seen.values()];
 }
@@ -502,30 +526,39 @@ async function readState(h, { opts, run, cwd, home, platform, release, env }) {
   } catch (error) { return { action: 'error', error }; }
   const scope = opts.scope || 'user';
   const mine = installedRows(h, rows, scope, cwd);
-  const snap = { rawCanon: canon(markets), rawRows: canon(rows) };
-  if (!markets.length) return { action: 'none', rows, mine, registered: false, ...snap, scopedBlocked: h === 'claude' && rows.some(r => !mine.includes(r) && ['project', 'local'].includes(r.scope) && STALE_ROW(r, release)) };
+  const scoped = h === 'claude' ? await scopedDirectories(rows) : [];
+  const unavailable = scoped.filter(r => !r.exists);
+  const snap = { rawCanon: canon(markets), rawRows: canon(rows), unavailable };
+  const others = h === 'claude' ? rows.filter(r => !mine.includes(r) && SCOPES.includes(r.scope || 'user') && STALE_ROW(r, release)) : [];
+  const otherKeys = new Set(others.map(scopedKey));
+  if (!markets.length) return { action: 'none', rows, mine, registered: false, ...snap,
+    scopedBlocked: others.some(r => ['project', 'local'].includes(r.scope)) };
   if (markets.length > 1) {
-    return { action: 'refuse', rows, mine, ...snap, message: `${opts.force ? '--force refused: ' : ''}${markets.length} nexaduo registrations are listed; remove the extra nexaduo registrations manually` };
+    return { action: 'refuse', rows, mine, ...snap, quiet: unavailable.length > 0, message: `${opts.force ? '--force refused: ' : ''}${markets.length} nexaduo registrations are listed; remove the extra nexaduo registrations manually` };
   }
   const row = enrichMarketplaces(h, markets, rows)[0];
   const cls = classifyMarketplace(h, row), desc = describeForPlan(row, home, platform);
   const base = { rows, mine, desc, cls, ...snap, registered: true };
   if (cls.kind === 'match') {
     // A stale row at another scope is only reported: writing there is not what install implies.
-    const others = h !== 'claude' ? [] : rows.filter(r => !mine.includes(r) && SCOPES.includes(r.scope || 'user') && STALE_ROW(r, release));
-    const scoped = await staleScoped(others, release);
-    const gone = new Set(scoped.filter(e => !e.exists).map(e => e.key));
+    base.scoped = scoped.filter(r => otherKeys.has(r.key)).map(r => ({
+      ...r, version: others.find(other => scopedKey(other) === r.key).version,
+    }));
+    const gone = new Set(unavailable.map(e => e.key));
     const hints = others.filter(r => !gone.has(scopedKey(r))).map(r => {
       const sc = r.scope || 'user', where = sc === 'user' ? '' : ` in ${displayProject(r.projectPath, home, platform)}`;
       if (sc !== 'user' && !(typeof r.projectPath === 'string' && path.isAbsolute(r.projectPath))) return { key: scopedKey(r), text: `${h}: marc is also out of date at ${sc} scope, but the project path was not reported by the harness; install cannot update it` };
       return { key: scopedKey(r), text: `${h}: marc is also out of date at ${sc} scope${where}; run npx @nexaduo/marc install --scope ${sc}${sc === 'user' ? '' : ' from that directory'}` };
     });
-    base.scoped = scoped;
     if (mine.length && versionState(mine, release).stale) return { ...base, hints, action: 'update', note: 'registration matches; updating the stale install' };
     if (mine.length && await catalogBehind(h, enrichMarketplaces(h, markets, rows), rows, mine, release, { ...env, HOME: home })) {
       return { ...base, hints, action: 'update', catalog: true, note: 'registration matches; the marketplace catalog is behind the release; updating it' };
     }
     return { ...base, hints, action: 'none', ...(mine.length && opts.force ? { note: 'nothing to do' } : {}) };
+  }
+  if (unavailable.length) {
+    return { ...base, action: 'refuse', quiet: true,
+      message: `${opts.force ? '--force refused. ' : ''}Replacing nexaduo can remove installs for unavailable project directories. Registration preserved.` };
   }
   if (!opts.force) {
     return { ...base, action: 'refuse', message: `nexaduo is registered from a different or unverified source (${desc}); registration preserved; run npx @nexaduo/marc install --force` };
@@ -588,6 +621,12 @@ async function forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, plat
   if (ctx.aborted) throw new Error('skipped: earlier forced re-registration failed; nothing removed');
   const listed = async () => parseMarketplaces(h, await run(h, MLIST));
   if (canon(await listed()) !== f.rawCanon) throw new Error('registration changed since the plan was shown; nothing removed');
+  if (h === 'claude') {
+    const latest = parsePlugins(h, await run(h, listArgs(h)));
+    const unavailable = (await scopedDirectories(latest)).filter(r => !r.exists);
+    for (const row of unavailable) reportScopedDirectory(out, row, home, platform);
+    if (unavailable.length) throw new Error('project directory became unavailable after the plan. Registration preserved.');
+  }
   try { await run(h, REMOVE); } catch (e) { throw new Error(`marketplace remove failed (${e.message}); registration preserved`); }
   const installs = ts => ts.map(t => `${h} ${installArgs(h, t.scope).join(' ')}`);
   let retry = [`${h} ${ADD.join(' ')}`, ...installs(f.targets)];
@@ -643,7 +682,7 @@ async function forceReplace({ h, f, run, out, ctx, report, opts, cwd, home, plat
     rows = parsePlugins(h, await run(h, listArgs(h)));
     prove(await listed(), rows, 'after the reinstall');
     const after = installedRows(h, rows, opts.scope || 'user', cwd);
-    if (!after.length) throw new Error('marc is not listed after install');
+    if (!after.length) throw missingInstall('install', h, opts.scope || 'user', cwd, home, platform);
     if (leftover.length) out.remedy(h, `${h}: incomplete; run these manually, in the matching project directory for project/local scopes (review first):`, [...new Set(leftover)]);
     return { outcome: report(after), failed };
   } catch (e) {
@@ -728,10 +767,22 @@ export async function main(argv, { release, run = createRunner(), log = console.
     // #498: read, choose and print one harness at a time, so a slow harness never
     // holds back the sections already known.
     for (const p of plan(opts)) {
-      if (opts.command === 'install' && p.harness !== 'agy') {
-        fstate.set(p.harness, await readState(p.harness, { opts, run, cwd, home, platform, release, env }));
+      const h = p.harness;
+      if (opts.command === 'install' && h !== 'agy') {
+        fstate.set(h, await readState(h, { opts, run, cwd, home, platform, release, env }));
+      } else if (opts.command === 'install' && opts.dryRun) {
+        try {
+          fstate.set(h, { mine: parsePlugins(h, await run(h, listArgs(h))) });
+        } catch (error) { fstate.set(h, { action: 'error', error }); }
       }
-      const f = fstate.get(p.harness);
+      const f = fstate.get(h);
+      if (opts.dryRun && f && f.action !== 'error') {
+        const installs = f.mine.map(r => `${safeVersion(r.version)} (${r.enabled === false ? 'disabled' : r.enabled === true ? 'enabled' : 'activation unknown'})`);
+        const scope = h === 'claude' ? ` at ${opts.scope || 'user'} scope` : '';
+        const registration = f.cls?.kind ?? (f.registered === false ? 'absent' : 'ambiguous');
+        const source = h === 'agy' ? '' : `. nexaduo registration: ${registration}`;
+        out.line(h, 'info', `${h}: installed state${scope}: ${installs.join(', ') || 'absent'}${source}`);
+      }
       // #466: choose which stale project/local installs to update. Only the chosen,
       // existing entries are ever written; hints cover the rest.
       if (f?.scoped?.length && ['none', 'update'].includes(f.action)) {
@@ -750,17 +801,16 @@ export async function main(argv, { release, run = createRunner(), log = console.
         if (opts.force && p.harness === 'agy') out.line('agy', 'info', 'agy: --force not applicable');
         if (f?.note) out.line(p.harness, 'info', `${p.harness}: ${opts.force ? '--force: ' : ''}${f.note}`);
         if (f?.action === 'error') {
-          out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read registration state: ${stripControls(f.error.message)}`);
+          out.line(p.harness, 'warn', `${p.harness}: ${opts.force ? '--force: ' : ''}cannot read ${h === 'agy' ? 'installed' : 'registration'} state: ${stripControls(f.error.message)}`);
           return;
         }
         const chosenKeys = new Set((f?.selected ?? []).map(e => e.key));
         for (const hint of f?.hints ?? []) if (!chosenKeys.has(hint.key)) out.line(p.harness, 'info', hint.text);
         // With a user-scope install present, the 'none' branch below prints the same line: say it once.
         if (f?.scopedBlocked && !f.registered && !f.mine.length) out.line(p.harness, 'warn', NO_MARKET(p.harness));
-        const gone = (f?.unselected ?? []).filter(e => !e.exists), fixable = (f?.unselected ?? []).filter(e => e.exists);
+        const fixable = (f?.unselected ?? []).filter(e => e.exists);
         if (fixable.length && !opts.allScopes && !opts.scope) out.line(p.harness, 'info', `${p.harness}: ${fixable.length} project/local install(s) out of date; run npx @nexaduo/marc install --all-scopes (or install in a terminal to choose)`);
-        // A missing row is reported once, here (its hint is suppressed in readState).
-        for (const e of gone) out.line(p.harness, opts.allScopes ? 'warn' : 'info', `${p.harness}: skipped ${e.scope} scope at ${displayProject(e.projectPath, home, platform)}: project directory no longer exists; registry entry removal is tracked in #470`);
+        for (const row of f?.unavailable ?? []) reportScopedDirectory(out, row, home, platform);
         if (['replace', 'update', 'refuse'].includes(f?.action)) {
           for (const l of forceLines(p.harness, f, opts, home, platform)) out.line(p.harness, l.role, l.text);
           if (f.action === 'refuse') f.shown = true;
@@ -781,7 +831,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
       section();
       if (p.harness === 'claude' && opts.command !== 'doctor' && !replacing('claude')) {
         const scope = opts.scope || 'user';
-        if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${path.join(cwd, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json')} (${scope} scope)`);
+        if (scope !== 'user') out.line('claude', 'warn', `Claude may edit ${displayProject(path.join(cwd, '.claude', settingsFile(scope)), home, platform)} (${scope} scope)`);
       }
     }
     out.flush();
@@ -822,8 +872,11 @@ export async function main(argv, { release, run = createRunner(), log = console.
       let failed = false, outcome, threw = false, detail, notInstalled = false, scopedRan = false;
       const f = fstate.get(h);
       const report = rows => {
-        if (rows.some(r => r.enabled === false)) out.line(h, 'warn', `${h}: marc is installed but disabled`);
         const { found, stale } = versionState(rows, release);
+        if (rows.some(r => r.enabled === false)) {
+          if (!stale && rows.length === 1) disabledHint(h, rows[0], out, opts.scope || 'user', cwd, home, platform);
+          else out.line(h, 'warn', `${h}: marc is installed but disabled`);
+        }
         if (stale) {
           // No registered marketplace: plain install cannot fix it, so name the command that does (#466).
           const fix = f?.registered === false ? `register the marketplace with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\`` : 'run `npx @nexaduo/marc install`';
@@ -838,7 +891,8 @@ export async function main(argv, { release, run = createRunner(), log = console.
           const d = await doctor(h, run, release, out, opts.scope, home, platform, env);
           outcome = d.state === 'FAILED' ? undefined : d.state; failed = d.state === 'FAILED'; detail = d.detail;
         } else if (h === 'agy' && ['install', 'update'].includes(opts.command)) {
-          await installAgy({ run, release, tmpRoot, platform });
+          const disabled = await installAgy({ run, release, tmpRoot, platform });
+          if (disabled) disabledHint(h, disabled, out, 'user', cwd, home, platform);
         } else if (f?.action === 'error') {
           throw f.error;
         } else if (f?.action === 'refuse') {
@@ -859,7 +913,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
           await run(h, plugin, scope === 'user' || h !== 'claude' ? undefined : { cwd });
           const rowsAfter = parsePlugins(h, await run(h, listArgs(h)));
           const after = installedRows(h, rowsAfter, scope, cwd);
-          if (!after.length) throw new Error('marc is not listed after update');
+          if (!after.length) throw missingInstall('update', h, scope, cwd, home, platform);
           outcome = report(after);
           if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home })) {
             manualRemedy(h, out, scope);
@@ -895,7 +949,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
             else out.line(h, 'dim', `${h}: nexaduo already registered from ${SLUG}; skipping add`);
             await run(h, installArgs(h, scope));
             const after = installedRows(h, parsePlugins(h, await run(h, listArgs(h))), scope, cwd);
-            if (!after.length) throw new Error('marc is not listed after install');
+            if (!after.length) throw missingInstall('install', h, scope, cwd, home, platform);
             outcome = report(after);
           }
         } else {

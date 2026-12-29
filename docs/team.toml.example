@@ -120,6 +120,10 @@ health_check_command = "./scripts/health-check.sh"
 # prints a summary — both are manual/opt-in, never auto-run.
 enabled = false
 
+# --- Codex session-length advisory (default on, origin: #377) ---
+# [token_guard]
+# codex_peak_input_tokens = 100000  # Single-request input including cache reads. Override requires Python 3.11+.
+
 # --- Read guard (Claude Code; default on, origin: #518; supersedes #262, #287, #320) ---
 # The guard covers untargeted Read calls and recognized large-file reads in
 # Bash (cat/less/more/head/tail). Reads with an offset, limit or page range

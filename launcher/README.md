@@ -34,7 +34,7 @@ Then open any repository in your harness and run `/marc:tech-lead`.
 | `--version <tag>` | Must equal the release embedded in this package; otherwise prints the matching `npx` command and exits |
 | `--dry-run` | Print the plan and change nothing (`install` still runs the read-only `plugin list` and `plugin marketplace list` first) |
 | `--force` | `install` only: re-register a nexaduo marketplace registered from another source (see below). The plan names the registration it removes. A local or unverifiable source (a possible dev clone) also needs you to type `replace` in a terminal |
-| `--all-scopes` | `install` only, Claude: also update every stale `project`/`local` install whose directory still exists (native `plugin update --scope <scope>` run in that project). Without it a terminal run offers a multi-select and `--yes` or a non-terminal run only prints hints. Missing directories are reported as skipped (removal of those registry entries is tracked in #470), never touched. Needs Claude in the selection; cannot combine with `--scope`. With no nexaduo marketplace registered it updates nothing and exits non-zero |
+| `--all-scopes` | `install` only, Claude: also update every stale `project`/`local` install whose directory still exists (native `plugin update --scope <scope>` run in that project). Without it a terminal run offers a multi-select and `--yes` or a non-terminal run only prints hints. The launcher reports unavailable project directories and skips their entries. Needs Claude in the selection; cannot combine with `--scope`. With no nexaduo marketplace registered it updates nothing and exits non-zero |
 | `--yes` | Skip the plan confirmation. Required for `install` and `uninstall` when not in a terminal; `doctor` and `--dry-run` never need it. It never answers the typed `replace` prompt |
 
 ## What it does, and what it doesn't
@@ -46,6 +46,12 @@ Then open any repository in your harness and run `/marc:tech-lead`.
   resolved while running and printed when they run.
 - Antigravity installs from a shallow clone of the release tag, checked against
   the commit embedded in this package, then deletes the clone.
+- Claude project/local entries with an unavailable directory are report-only.
+  If you restore the original checkout, run the printed scoped uninstall
+  command from that directory. For a permanently missing checkout, leave its
+  entry in place. `--force` preserves the registration when replacing it could
+  remove one of those entries. [Claude scoped plugin uninstall](https://code.claude.com/docs/en/plugins/cli-reference#plugin-uninstall).
+
 - `uninstall` never removes a marketplace registration.
 - Without `--force`, a nexaduo marketplace registered from another source is
   refused with a manual remedy and left untouched. A Claude registration by git
@@ -84,7 +90,7 @@ Then open any repository in your harness and run `/marc:tech-lead`.
   problem is an older version, or a marketplace catalog still tracking `main`,
   is `STALE`: run `npx @nexaduo/marc install` (`install --all-scopes` when a
   `project` or `local` row with an existing directory is the stale one; a row whose
-  directory is gone is reported separately and not fixable by install, see #470). `FAILED` means something else is
+  directory is gone is reported separately with the manual remedy from #470). `FAILED` means something else is
   wrong (marketplace missing, fixed by `<harness> plugin marketplace add NexaDuo/mARC`, or drifted, plugin missing, release source
   unverifiable, a native CLI error) and wins over `STALE`.
 

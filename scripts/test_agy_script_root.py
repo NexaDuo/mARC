@@ -62,7 +62,10 @@ CWD_FALLBACK = re.compile(r"\$\{[A-Za-z_]+:-(\.|\$PWD)\}/scripts|(^|[\s\"'(])\./
 INVOCATION = re.compile(r'python3(?: -I)? "(.+?)/([A-Za-z0-9_.\-]+\.py)"')
 
 
-FENCE = re.compile(r"(?ms)^```[^\n]*\n(.*?)^```")
+FENCE = re.compile(
+    r"(?ms)^ {0,3}(?P<fence>(?P<mark>[`~])(?P=mark){2,})(?!(?P=mark))[^\n]*\n"
+    r"(?P<body>.*?)^ {0,3}(?P=fence)(?P=mark)*[ \t]*(?=\r?$)"
+)
 
 
 def resolve_invocations(text: str, expr: str) -> list[tuple[str, str]]:
@@ -71,7 +74,7 @@ def resolve_invocations(text: str, expr: str) -> list[tuple[str, str]]:
     the use (#378 SEC-3/REV-2: each agent shell call starts fresh, so an `S`
     set in another block is empty). Invocations outside fences count as-is."""
     out: list[tuple[str, str]] = []
-    for block in [m.group(1) for m in FENCE.finditer(text)] + [FENCE.sub("", text)]:
+    for block in [m.group("body") for m in FENCE.finditer(text)] + [FENCE.sub("", text)]:
         assign = block.find(f'S="{expr}"')
         for m in INVOCATION.finditer(block):
             e, n = m.group(1), m.group(2)
@@ -91,6 +94,14 @@ def guard_self_test(expr: str) -> None:
           "guard rejects $S set only in another fenced block")
     check(any(e != expr for e, _ in resolve_invocations(after_use, expr)),
           "guard rejects $S used before its assignment")
+    alternate = f'  ~~~bash\nS="{expr}"\n  ~~~\n ````bash\npython3 "$S/board.py" x\n ````\n'
+    check(any(e != expr for e, _ in resolve_invocations(alternate, expr)),
+          "guard keeps indented, tilde and longer backtick blocks separate")
+    shorter = f'````bash\nS="{expr}"\n```\npython3 "$S/board.py" x\n````\n'
+    check(resolve_invocations(shorter, expr) == [(expr, "board.py")],
+          "guard ignores shorter interior fences and accepts the matching closer")
+
+
 
 
 def compile_config() -> dict:

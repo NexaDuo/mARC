@@ -209,10 +209,11 @@ class FakeGh:
             return json.dumps({"comments": self.comments})
         if cmd[:3] == ["gh", "issue", "comment"]:
             body = cmd[cmd.index("--body") + 1]
-            self.comments.append(view_comment(body, idx=len(self.comments)))
+            url = f"https://example.invalid/c{len(self.comments) + len(self.inject) + 1}"
+            self.comments.append(dict(view_comment(body, idx=len(self.comments)), url=url))
             self.comments.extend(self.inject)
             self.inject = []
-            return f"https://example.invalid/c{len(self.comments)}\n"
+            return url + "\n"
         raise AssertionError(f"unexpected command {cmd}")
 
 
@@ -386,14 +387,66 @@ class CliExitCodes(unittest.TestCase):
         self.assertEqual(rc, 3)
 
 
+    def test_withdraw_only_posts_for_a_live_trusted_claim(self):
+        operator = "claude-code/sess-2"
+        a = ["withdraw", "--issue", "226", "--operator", operator]
+        mine = view_comment(claim(operator))
+        for existing in ([], [view_comment(claim("codex/someone"))]):
+            runner = FakeGh(existing)
+            rc, out = self.run_cli(a, runner)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(len(runner.calls), 1)
+            self.assertEqual(json.loads(out)["status"]["decision"], "no-live-claim")
+        runner = FakeGh([mine])
+        rc, out = self.run_cli(a, runner)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(out)["status"]["decision"], "withdrawn")
+        self.assertEqual([c[2] for c in runner.calls], ["view", "comment", "view"])
+
+    def test_withdraw_reports_suspicion_before_and_after_post(self):
+        operator = "claude-code/sess-2"
+        a = ["withdraw", "--issue", "226", "--operator", operator]
+        mine = view_comment(claim(operator), idx=0)
+        suspect = view_comment("## marc:techlead claim\noperator: malformed\nissue: #226", idx=4)
+        for runner, count in ((FakeGh([mine, suspect]), 0),
+                              (FakeGh([mine], inject_after_post=[suspect]), 1)):
+            rc, out = self.run_cli(a, runner)
+            self.assertEqual(rc, 3, out)
+            self.assertEqual(sum(c[2] == "comment" for c in runner.calls), count)
+
+    def test_withdraw_requires_the_posted_marker_even_if_claim_disappears(self):
+        class DisappearingThread(FakeGh):
+            def __call__(self, cmd):
+                response = super().__call__(cmd)
+                if cmd[2] == "comment":
+                    self.comments.clear()
+                return response
+
+        operator = "claude-code/sess-2"
+        runner = DisappearingThread([view_comment(claim(operator))])
+        rc, out = self.run_cli(["withdraw", "--issue", "226", "--operator", operator], runner)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(json.loads(out)["status"]["decision"], "withdraw-not-observed")
+        self.assertEqual([c[2] for c in runner.calls], ["view", "comment", "view"])
+
+    def test_suspect_diagnostics_bound_fields_and_render_control_characters(self):
+        bogus = "x" * 60 + "\x1b" + "x" * 5000
+        marker = f"## marc:techlead claim\noperator: {bogus}\nissue: {bogus}"
+        status = bc.evaluate(view(view_comment(marker)), 226, "codex/fixture").to_dict()
+        suspect, = status["suspected_forgeries"]
+        self.assertLessEqual(len(suspect["operator"]), 80)
+        self.assertLess(len(suspect["reason"]), 300)
+        self.assertNotIn("\x1b", suspect["reason"])
+
+
 class WorktreesCli(CliExitCodes):
     """REV-10 (#382): `board.py worktrees --branch` exit codes match the docs:
     0 free, 1 taken by a live holder, 3 held by a dead worktree."""
 
-    def wt(self, branch):
+    def wt(self, branch, porcelain=PORCELAIN):
         def gh(cmd):
             if cmd[:4] == ["git", "-C", cmd[2], "worktree"]:
-                return PORCELAIN
+                return porcelain
             if "--show-toplevel" in cmd:
                 return "/repo/.claude/worktrees/me\n"
             if "rev-parse" in cmd:
@@ -409,6 +462,15 @@ class WorktreesCli(CliExitCodes):
         self.assertEqual(self.wt("feat/gone"), 3)  # dead holder: escalate, not "pick another"
         self.assertNotEqual(self.wt("cost/378-scriptify"), 1)  # own worktree is not taken
         self.assertNotEqual(self.wt("brand/new"), 1)
+
+
+    def test_no_dead_worktrees_own_or_free_exits_zero(self):
+        porcelain = "\n\n".join(
+            entry for entry in PORCELAIN.strip().split("\n\n")
+            if "locked" not in entry and "prunable" not in entry
+        ) + "\n"
+        self.assertEqual(self.wt("cost/378-scriptify", porcelain), 0)
+        self.assertEqual(self.wt("brand/new", porcelain), 0)
 
 
 class Worktrees(unittest.TestCase):

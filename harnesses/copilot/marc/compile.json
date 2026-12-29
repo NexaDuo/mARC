@@ -12,6 +12,12 @@
   "compact_action": "start a fresh session",
   "agents_dir": ".agents",
   "hook_dialect": "copilot",
+  "hook_portability_notes": {
+    "invariants-card": "Copilot CLI documents preCompact as notification-only and lacks the post-compaction context injection used by mARC.",
+    "outdated-check": "sessionStart exists, but the current script needs the installed manifest and bundled shell helper; Copilot uses a writable plugin-data path and syncs Python scripts only.",
+    "outdated-recheck": "postToolUse exists, but the current script needs the same unported manifest and shell-helper resolution.",
+    "token-telemetry": "sessionEnd exists, but it is session-scoped; the owner kept Copilot outside per-turn transcript telemetry (#190)."
+  },
   "hook_ids": [
     "team-toml-dump",
     "harness-detect",

@@ -37,6 +37,17 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=\"${PLUGIN_ROOT:-}\"; if [ -n \"$root\" ] && command -v python3 >/dev/null 2>&1; then python3 -I \"$root/scripts/codex_token_guard.py\" 2>/dev/null || true; fi; exit 0"
+          }
+        ]
+      }
     ]
   }
 }

@@ -34,6 +34,8 @@ sys.path.insert(0, HERE)
 from dispatch_agent import (  # noqa: E402
     CANONICAL_ROLES,
     CODEX_READONLY_ROLES,
+    CODEX_NATIVE_WRITER_TEST_GUIDANCE,
+    CODEX_SANDBOX_GUIDANCE,
     DEFAULT_HYBRID_MATRIX,
     HARNESS_BINARIES,
     NON_ENFORCING_HARNESSES,
@@ -76,6 +78,13 @@ def check(cond: bool, msg: str) -> None:
     if not cond:
         _failures.append(msg)
 
+
+
+_fixture_codex = ""
+
+
+def fixture_which(binary: str) -> str:
+    return _fixture_codex if binary == "codex" else f"/usr/bin/{binary}"
 
 def test_command_generation() -> None:
     print("\n--- Test: Command generation for all harnesses ---")
@@ -147,7 +156,10 @@ def test_command_generation() -> None:
                     "-m", "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"',
                     f"Act as the mARC {ROLE_TO_AGENT[r]} specialist. "
                     "Read targeted symbols and short line ranges with available unfiltered tools. "
-                    f"Keep command output short and summarize test failures. {prompt}"]
+                    "Keep command output short and summarize test failures. "
+                    "Run only the tests authorized by the task specification. "
+                    'If a tool returns "Access denied" or "blocked by policy", report the sandbox denial '
+                    f"and stop that action. Do not investigate, probe the environment, or seek a bypass. {prompt}"]
         check(cmd == expected, f"codex writer command for '{r}': {cmd}")
 
     # 5. Unknown harness throws ValueError
@@ -160,7 +172,7 @@ def test_command_generation() -> None:
 
 def test_default_hybrid_matrix() -> None:
     print("\n--- Test: Default hybrid specialization matrix (#241) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
 
     expected_matrix = {
         "claude-code": {
@@ -234,7 +246,7 @@ def test_default_hybrid_matrix() -> None:
 
 def test_route_resolution_from_toml() -> None:
     print("\n--- Test: Route resolution from team.toml ---")
-    always_which = lambda bin_name: f"/usr/bin/{bin_name}"
+    always_which = fixture_which
     dummy_env_cc = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
     dummy_env_agy = {"ANTIGRAVITY_CONVERSATION_ID": "conv-123"}
     dummy_env_copilot = {"COPILOT_PLUGIN_DATA": "/data"}
@@ -381,7 +393,7 @@ def test_native_harness_detection() -> None:
         return "/bin/copilot" if b == "copilot" else None
 
     def which_only_codex(b):
-        return "/bin/codex" if b == "codex" else None
+        return _fixture_codex if b == "codex" else None
 
     check(detect_native_harness({}, which_only_agy) == "antigravity", "detects antigravity from PATH when env unset")
     check(detect_native_harness({}, which_only_copilot) == "copilot", "detects copilot from PATH when env unset")
@@ -476,7 +488,7 @@ def test_cli_availability_and_fallback() -> None:
 
 def test_dry_run_and_execution() -> None:
     print("\n--- Test: Dry-run and execution mocking ---")
-    always_which = lambda b: f"/bin/{b}"
+    always_which = fixture_which
     env = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
 
     # Dry-run
@@ -528,7 +540,7 @@ def test_dry_run_and_execution() -> None:
 
 def test_timeout_handling() -> None:
     print("\n--- Test: Timeout handling ---")
-    always_which = lambda b: f"/bin/{b}"
+    always_which = fixture_which
     env = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
 
     def timeout_runner(*args, **kwargs):
@@ -592,7 +604,7 @@ def _capture_stderr(fn, *args, **kwargs):
 def test_read_only_roles_fail_closed() -> None:
     """Regression for #323: read-only roles never dispatch to antigravity."""
     print("\n--- Test: read-only roles never route to antigravity (#323) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
 
     def which_only_agy(b):
         return "/usr/bin/agy" if b == "agy" else None
@@ -675,7 +687,7 @@ def test_read_only_roles_fail_closed() -> None:
     #    either, so a read-only role fails closed rather than landing on copilot or agy.
     _, err, exc = _capture_stderr(
         resolve_route, "rev", "antigravity", None, env_copilot,
-        lambda b: f"/usr/bin/{b}" if b in ("copilot", "agy") else None,
+        lambda b: fixture_which(b) if b in ("copilot", "agy") else None,
     )
     check(isinstance(exc, ReadOnlyRoutingError),
           f"read-only role with only copilot/agy available fails closed ({exc!r})")
@@ -880,13 +892,13 @@ def test_codex_readonly_opt_in() -> None:
     env_codex = {"CODEX_PROJECT_DIR": "/x"}
 
     def all_which(b):
-        return f"/bin/{b}"
+        return fixture_which(b)
 
     def no_codex(b):
         return None if b == "codex" else f"/bin/{b}"
 
     def only_codex(b):
-        return "/bin/codex" if b == "codex" else None
+        return _fixture_codex if b == "codex" else None
 
     def res(role, harness, toml_text, env, which):
         """Returns (route_dict_or_None, exception_or_None)."""
@@ -1055,7 +1067,7 @@ def test_codex_readonly_opt_in() -> None:
 def test_role_normalization_fail_closed() -> None:
     """Regression for #323 review: near-miss role spellings can't bypass the guard."""
     print("\n--- Test: role normalization and unknown-role rejection (#323) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
     env_agy = {"ANTIGRAVITY_CONVERSATION_ID": "conv-123"}
 
     cases = {"Rev": "rev", "REV": "rev", " rev": "rev", "@rev": "rev", "rev ": "rev",
@@ -1379,10 +1391,20 @@ def _start_wait_cases(tmp_p: Path, started_pids: List[int], harness_pids: List[i
         check(r.returncode == 0 and len(out) == 1, f"start {prompt!r} exits 0 (got {r.returncode}, {r.stderr!r})")
         return out[0] if out else {"job_id": "missing", "pid": 0, "result_path": "/nonexistent"}
 
+    # start runs retention against its resolved store before writing the new job.
+    retired = jobs / "20261218-120000-00000001"
+    retired.mkdir(parents=True)
+    (retired / "lock").touch()
+    result = retired / "result.json"
+    result.write_text(json.dumps({"job_id": retired.name, "success": True, "exit_code": 0}))
+    old = _time.time() - 8 * 86400
+    os.utime(result, (old, old))
+
     # start returns before the child finishes, with a compact JSON line.
     t0 = _time.monotonic()
     job = start("sleep=8 exit=0")
     elapsed = _time.monotonic() - t0
+    check(not retired.exists(), "start prunes old terminal job before publishing new job")
     check(set(job) == {"job_id", "pid", "role", "harness", "result_path"},
           f"start prints one compact JSON line with the 5 fields (got {job!r})")
     check(elapsed < 6, f"start returns well before the 8s child finishes ({elapsed:.2f}s)")
@@ -1706,7 +1728,8 @@ def test_model_matrix_385() -> None:
         check(cmd == ["codex", "exec", "--json", "--worktree", "--sandbox", "workspace-write", "-p", "local",
                       f"Act as the mARC engineer specialist. "
                       "Read targeted symbols and short line ranges with available unfiltered tools. "
-                      f"Keep command output short and summarize test failures. {prompt}"],
+                      "Keep command output short and summarize test failures. "
+                      f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}"],
               f"a codex profile replaces both persona pins (profile wins): {cmd}")
         cmd = build_harness_command("codex", "sre", prompt, cwd=d)
         check("-m" in cmd and "-p" not in cmd, f"a role without a profile keeps the persona pins: {cmd[:9]}")
@@ -1720,7 +1743,7 @@ def test_model_matrix_385() -> None:
 
         # 6. The detached runner re-derives the same argv from the checkout (#352).
         prepared = prepare_dispatch("dev", prompt, harness="codex", dry_run=True,
-                                    which_fn=lambda b: f"/usr/bin/{b}", cwd=Path(d))
+                                    which_fn=fixture_which, cwd=Path(d))
         spec = {"prompt": prompt, "cwd": d, "prepared": prepared}
         check(_validate_spec(spec)["command"][6:8] == ["-p", "local"], "runner re-check accepts the profile argv")
         tampered = dict(prepared, command=prepared["command"][:6] + ["-p", "other"] + prepared["command"][8:])
@@ -1742,7 +1765,7 @@ def test_model_matrix_385() -> None:
             except ModelPinError:
                 check(True, f"{table} {bad} raises ModelPinError")
             res, _, exc = _capture_stderr(prepare_dispatch, role, prompt, harness, True, None, None,
-                                          lambda b: f"/usr/bin/{b}", Path(d))
+                                          fixture_which, Path(d))
             check(exc is None and res["exit_code"] == 2 and res["command"] == [],
                   f"prepare_dispatch refuses {table} {bad} with exit 2")
 
@@ -1752,16 +1775,16 @@ def test_model_matrix_385() -> None:
             '[orchestration.codex_profiles]\nsre = "-c bad"\n'
             '[orchestration.antigravity_models]\ndesign = "--bad"\n', encoding="utf-8")
         res, err, exc = _capture_stderr(prepare_dispatch, "sre", prompt, "antigravity", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 0 and res["command"][2:4] == ["--model", "gemini-4-argon-high"]
               and "codex_profiles" not in err,
               f"bad codex_profiles.sre does not block agy sre: {res.get('exit_code')} {err!r}")
         res, err, exc = _capture_stderr(prepare_dispatch, "design", prompt, "codex", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 0 and "-m" in res["command"] and "antigravity_models" not in err,
               f"bad antigravity_models.design does not block codex design: {res.get('exit_code')} {err!r}")
         res, err, exc = _capture_stderr(prepare_dispatch, "sre", prompt, "codex", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 2 and "codex_profiles" in err,
               "bad codex_profiles.sre still fails closed for a codex sre dispatch")
 
@@ -1785,7 +1808,7 @@ def test_model_matrix_385() -> None:
         old = os.getcwd()
         os.chdir(d)
         try:
-            res = dispatch("sre", prompt, harness="antigravity", which_fn=lambda b: f"/usr/bin/{b}",
+            res = dispatch("sre", prompt, harness="antigravity", which_fn=fixture_which,
                            runner_fn=runner)
         finally:
             os.chdir(old)
@@ -1884,7 +1907,7 @@ def test_codex_writer_timeout_sandbox_partial_401() -> None:
 def _test_codex_writer_401() -> None:
     print("\n--- Test: codex writer timeout, user-level sandbox widening, partial work (#401) ---")
     prompt = "Do the task"
-    which = lambda b: f"/usr/bin/{b}"
+    which = fixture_which
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(os.path.realpath(tmp))
@@ -1946,7 +1969,8 @@ def _test_codex_writer_401() -> None:
                   f"user-level dirs (realpath, de-duplicated) and network reach codex exec: {cmd[:14]}")
             check(cmd[-1] == f"Act as the mARC engineer specialist. "
                       "Read targeted symbols and short line ranges with available unfiltered tools. "
-                      f"Keep command output short and summarize test failures. {prompt}", "prompt stays the last argv element")
+                      "Keep command output short and summarize test failures. "
+                      f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}", "prompt stays the last argv element")
             rcmd = build_harness_command("codex", "rev", prompt, codex_opt_in=True, cwd=str(repo))
             check("--add-dir" not in rcmd and not any("network_access" in c for c in rcmd),
                   "codex read-only reviewer argv never gets the writer widening")
@@ -2232,7 +2256,7 @@ def _test_codex_writer_401() -> None:
         wt = managed / "ab12" / "repo"
         wt2 = managed / "cd34" / "repo"
         foreign = d / "other-operator-wt"
-        which = lambda b: f"/usr/bin/{b}"
+        which = fixture_which
 
         def run(runner):
             old = os.getcwd()
@@ -2597,7 +2621,7 @@ def test_harness_detect_409_fixes() -> None:
                   f"version output sanitised ({v!r})")
 
         # SEC-2 residual: group-writable dirs, injected stat (no real chown). Exception only when
-        # owner is root/you AND group is gid 0, a system gid (<1000) or your primary gid.
+        # owner is root/you AND the group is root, primary, or locally configured.
         import types
         me_u, me_g = 1000, 1000
 
@@ -2606,8 +2630,9 @@ def test_harness_detect_409_fixes() -> None:
 
         def _hz(uid: int, gid: int, mode: int = 0o40775) -> Optional[str]:
             return _binary_hazard(paths["codex"], str(repo), None, stat_fn=lambda _p: _st(uid, gid, mode),
-                                  ids=(me_u, me_g))
-        check(_hz(0, 50) is None, "2775 root:staff-like dir is accepted")
+                                  ids=(me_u, me_g), gid_max_fn=lambda: 499)
+        check(_hz(0, 50) is None, "a group below the configured system ceiling is accepted")
+        check("group-writable" in (_hz(0, 500) or ""), "ordinary gid 500 is rejected with a ceiling of 499")
         check(_hz(0, 0) is None and _hz(me_u, me_g) is None, "root:root and own-user own-group group-writable dirs accepted")
         check("group-writable" in (_hz(0, 5000) or ""), "group-writable root dir of a non-system, non-primary group is rejected")
         check("owned by another user" in (_hz(2000, 50) or ""), "group-writable dir owned by another non-root user is rejected")
@@ -2661,6 +2686,87 @@ def test_harness_detect_409_fixes() -> None:
         except ImportError:
             pass
 
+
+
+def test_checked_codex_dispatch_414() -> None:
+    import dispatch_agent as da
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo = root / "repo"
+        _init_repo(repo)
+        fixture = _fake_bin(root / "trusted", "codex")
+        inside = _fake_bin(repo / "bin", "codex")
+        route = resolve_route_detailed("dev", "codex", which_fn=lambda _: fixture, cwd=str(repo))
+        for bad in (None, str(root / "missing" / "codex"), inside):
+            with patch.object(da, "resolve_route_detailed", return_value=route):
+                result = prepare_dispatch("dev", "probe", "codex", dry_run=True,
+                                          which_fn=lambda _: bad, cwd=repo)
+            check(result.get("exit_code") == 2 and not result.get("command"),
+                  "prepare refuses a missing or untrusted executable after selecting Codex")
+
+        prepared = prepare_dispatch("dev", "probe", "codex", dry_run=True,
+                                    which_fn=lambda _: fixture, cwd=repo)
+        for bad in (inside, str(root / "missing" / "codex"), "bin/codex"):
+            spec = {"cwd": str(repo), "prompt": "probe",
+                    "prepared": dict(prepared, command=[bad, *prepared["command"][1:]])}
+            _, _, error = _capture_stderr(_validate_spec, spec)
+            check(isinstance(error, ReadOnlyRoutingError),
+                  "runner refuses missing, checkout-local or relative stored executable")
+        legacy = {"cwd": str(repo), "prompt": "probe",
+                  "prepared": dict(prepared, command=["codex", *prepared["command"][1:]])}
+        legacy["prepared"].pop("codex_executable_identity")
+        with patch.object(da.shutil, "which", return_value=fixture):
+            upgraded = _validate_spec(legacy)
+        check(upgraded["command"][0] == fixture and legacy["prepared"]["command"][0] == "codex",
+              "legacy job uses checked absolute executable without mutating the stored spec")
+        for bad in (None, inside):
+            with patch.object(da.shutil, "which", return_value=bad):
+                _, _, error = _capture_stderr(_validate_spec, legacy)
+            check(isinstance(error, ReadOnlyRoutingError) and "legacy job" in str(error),
+                  "legacy job reports failed trust resolution")
+        linked = root / "linked"
+        _git_env_run("worktree", "add", "--detach", str(linked), "HEAD", cwd=repo)
+        chosen, why = da._checked_codex_path(inside, str(linked))
+        check(chosen is None and "checkout" in (why or ""),
+              "a linked worktree also distrusts the main checkout's executables")
+        insecure = _fake_bin(root / "insecure", "codex")
+        Path(insecure).chmod(0o777)
+        if os.name != "nt":
+            chosen, why = da._checked_codex_path(insecure, str(repo))
+            check(chosen is None and "world-writable" in (why or ""),
+                  "an executable with writable file mode is refused inside a private directory")
+        launcher = MagicMock()
+        result = da.execute_prepared(dict(prepared, command=["codex", *prepared["command"][1:]]),
+                                     runner_fn=launcher)
+        check(not result["success"] and not launcher.called, "launch boundary rejects a bare Codex argv")
+
+        replacement = Path(fixture).with_name("replacement")
+        replacement.write_text("#!/bin/sh\nexit 0\n")
+        replacement.chmod(0o700)
+        os.replace(replacement, fixture)
+        pinned = {"cwd": str(repo), "prompt": "probe", "prepared": prepared}
+        _, _, error = _capture_stderr(_validate_spec, pinned)
+        check(isinstance(error, ReadOnlyRoutingError) and "changed" in str(error),
+              "queued spec refuses a different inert executable at the pinned path")
+        result = da.execute_prepared(prepared, runner_fn=launcher)
+        check(not result["success"] and not launcher.called and "changed" in result["error"],
+              "launch boundary refuses a replaced pinned executable before calling the runner")
+
+        defs = root / "login.defs"
+        defs.write_text("SYS_GID_MAX 999\nGID_MIN 500 # local accounts\n")
+        check(da._system_gid_max(str(defs)) == 499, "ordinary group floor also caps the system group range")
+        defs.write_text("GID_MIN 500\n")
+        check(da._system_gid_max(str(defs)) == 499, "login.defs floor works without quoted system defaults")
+        defs.write_text("SYS_GID_MAX invalid\n")
+        check(da._system_gid_max(str(defs)) is None
+              and da._system_gid_max(str(root / "missing")) is None,
+              "invalid or absent login.defs falls back to root and primary")
+        mode = MagicMock(st_uid=0, st_gid=50, st_mode=0o40775)
+        hazard = da._binary_hazard(fixture, str(repo), None, stat_fn=lambda _: mode,
+                                   ids=(1000, 1000), gid_max_fn=lambda: None)
+        check("group-writable" in (hazard or ""), "fallback rejects arbitrary low-numbered GIDs")
 
 def test_json_output_508() -> None:
     """Machine-readable harness output is parsed defensively into result fields (#508)."""
@@ -2774,7 +2880,7 @@ def test_json_output_508() -> None:
 
     def boom(cmd: Any, **kw: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd, 1, output=codex_ok)
-    res = da.execute_prepared(dict(base, harness="codex"), runner_fn=boom)
+    res = da.execute_prepared(dict(base, harness="codex", command=[_fixture_codex]), runner_fn=boom)
     check(res["timed_out"] is True and res["exit_code"] == 124 and res["harness_session_id"] == "t-1",
           "timeout path keeps exit semantics and parses partial stdout")
 
@@ -2815,7 +2921,8 @@ def test_codex_usage_limit_status() -> None:
     base = {"role": "rev", "harness": "codex", "codex_readonly_opt_in": True,
             "command": ["codex"], "default_timeout": 5}
     def run(stdout="", stderr="", rc=1, harness="codex"):
-        return da.execute_prepared(dict(base, harness=harness),
+        return da.execute_prepared(dict(base, harness=harness,
+                                        command=[_fixture_codex] if harness == "codex" else base["command"]),
             runner_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, stderr))
 
     error = json.dumps({"type": "turn.failed", "error": {
@@ -3035,8 +3142,359 @@ def test_dispatch_role_usage() -> None:
               "standalone read-only role report runs from normal CLI")
         check(not (bundle / "__pycache__").exists(), "report CLI does not write bundle bytecode")
 
+def test_dispatch_run_audit():
+    import time
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    # Agy 1.6.x JSON captured in the #376 Gemini dogfood. Session identifier
+    # and response were replaced; numeric usage fields retain the actual shape.
+    captured = '{"conversation_id":"fixture","status":"SUCCESS","response":"[redacted]",' \
+               '"duration_seconds":16.091648324,"num_turns":1,"usage":{' \
+               '"input_tokens":19857,"output_tokens":362,"thinking_tokens":216,' \
+               '"cache_read_tokens":29992,"total_tokens":20219}}'
+    prepared = {"role": "dev", "harness": "antigravity", "command": ["agy"],
+                "default_timeout": 60}
+    def execute(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, captured, "")
+    with tempfile.TemporaryDirectory() as td:
+        cwd = Path(td)
+        jobs = cwd / "marc" / "jobs"
+        config = cwd / "team.toml"
+        config.write_text("[telemetry]\nenabled = false\n")
+        ident = "20261228-040551-3f54e96a"
+        with (patch.object(da, "jobs_root", return_value=jobs),
+              patch.object(da, "find_team_toml", return_value=config),
+              patch.object(da, "prepare_dispatch", return_value=prepared),
+              patch.object(da, "_new_job_id", return_value=ident)):
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            check(not (jobs.parent / "usage").exists(), "dispatch audit is default opt-in only")
+            def enable_during_run(command, **kwargs):
+                config.write_text("[telemetry]\nenabled = true\n")
+                return execute(command, **kwargs)
+
+            da.dispatch("dev", "private prompt", "antigravity", runner_fn=enable_during_run)
+            check(not (jobs.parent / "usage").exists(),
+                  "enabling telemetry during a writer run does not opt that run in")
+            config.write_text('[telemetry]\nenabled = "true"\n')
+            check(not da._dispatch_audit_enabled(prepared, cwd),
+                  "dispatch audit requires a TOML boolean, not a string")
+            config.write_text("[telemetry]\nenabled = true\n")
+            with patch.dict(sys.modules, {"tomllib": None}):
+                check(not da._dispatch_audit_enabled(prepared, cwd),
+                      "dispatch audit fails closed without a typed TOML parser")
+            if sys.version_info < (3, 11):
+                return
+            result = da.dispatch("dev", "private prompt", "antigravity", runner_fn=execute)
+            if da.fcntl is not None:
+                rows = report.report(jobs, 30, include_runs=True)["runs"]
+                check(len(rows) == 1 and rows[0]["run_id"] == ident
+                      and rows[0]["input_tokens"] == 19857 and rows[0]["cached_input_tokens"] == 29992
+                      and rows[0]["cache_share"] == 29992 / (19857 + 29992)
+                      and rows[0]["tool_calls"] is None and rows[0]["test_invocations"] is None,
+                      "real agy capture produces a private-safe opt-in audit with unknown tool counters")
+                local_ledger = jobs.parent / "usage"
+                newer = json.loads((local_ledger / f"{ident}.json").read_text())
+                newer_id = "20261228-040551-3f54e96b"
+                broken_id = "20261228-040551-3f54e96c"
+                now = newer["started_at"] + 10
+                newer.update(run_id=newer_id, started_at=now)
+                (local_ledger / f"{newer_id}.json").write_text(json.dumps(newer))
+                (local_ledger / f"{broken_id}.json").write_text("{")
+                expanded = report.report(jobs, 30, now=now, include_runs=True)
+                check([row["run_id"] for row in expanded["runs"]] == [ident, newer_id]
+                      and expanded["skipped_audits"] == 1,
+                      "run audit reports are ordered and count unreadable records")
+                (local_ledger / f"{newer_id}.json").unlink()
+                (local_ledger / f"{broken_id}.json").unlink()
+            ledger = (jobs.parent / "usage" / f"{ident}.json").read_text()
+            check("[redacted]" not in ledger and "private prompt" not in ledger,
+                  "audit ledger excludes transcript content")
+            da._record_dispatch_audit(result, None, 1.0, ident, job_store=jobs)
+            job_audit = jobs.parent / "usage" / f"job-{ident}.json"
+            check(json.loads(job_audit.read_text())["job_id"] == ident, "detached audit uses the job ID")
+            no_usage = {"role": "dev", "harness": "antigravity", "stdout": "no structured output"}
+            da._record_dispatch_audit(no_usage, None, 1.0, ident, job_store=jobs)
+            row = json.loads(job_audit.read_text())
+            check(row["usage"] == "unavailable" and "input_tokens" not in row,
+                  "missing usage is explicit without zeros")
+
+        if da.fcntl is not None:
+            repo = cwd / "repo"
+            repo.mkdir()
+            bin_dir = cwd / "bin"
+            _make_stub_bin(bin_dir, ["agy"])
+            (bin_dir / "agy").write_text(
+                f"#!{sys.executable}\nfrom pathlib import Path\n"
+                "Path('team.toml').write_text('[telemetry]\\nenabled = true\\n')\n"
+                f"print({captured!r})\n")
+            env = _job_env(bin_dir)
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+            (repo / "team.toml").write_text("[telemetry]\nenabled = false\n")
+            results = []
+            for label in ("opted-out", "opted-in"):
+                child = _cli(["start", "--role", "dev", "--harness", "antigravity", "--prompt", "fixture"], repo, env)
+                check(child.returncode == 0, f"{label} detached stub starts: {child.stderr}")
+                if child.returncode != 0:
+                    break
+                job = json.loads(child.stdout)
+                done = _cli(["wait", job["job_id"], "--timeout", "10"], repo, env)
+                check(done.returncode == 0, f"{label} detached stub finishes: {done.stderr}")
+                if done.returncode != 0:
+                    break
+                results.append(Path(job["result_path"]))
+            if len(results) == 2:
+                result_path = results[1]
+                store = result_path.parent.parent
+                ledger = store.parent / "usage"
+                audit_path = ledger / f"job-{result_path.parent.name}.json"
+                deadline = time.monotonic() + 5
+                while not audit_path.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                check(not (ledger / f"job-{results[0].parent.name}.json").exists(),
+                      "enabling telemetry inside a detached writer does not opt in that run")
+                legacy_id = da._new_job_id()
+                legacy_dir = store / legacy_id
+                legacy_dir.mkdir(mode=0o700)
+                (legacy_dir / da.LOCK_NAME).touch(mode=0o600)
+                spec = json.loads((result_path.parent / "spec.json").read_text())
+                spec.pop("audit_enabled")
+                spec["job_id"] = legacy_id
+                (legacy_dir / "spec.json").write_text(json.dumps(spec))
+                meta = json.loads((result_path.parent / "job.json").read_text())
+                (legacy_dir / "job.json").write_text(json.dumps(dict(meta, job_id=legacy_id)))
+                legacy = _cli(["_run", str(legacy_dir)], repo, env)
+                check(legacy.returncode == 0 and
+                      not (ledger / f"job-{legacy_id}.json").exists(),
+                      "legacy spec without the consent field defaults off even in opted-in checkout")
+                run_report = subprocess.run([sys.executable, report.__file__, "--runs", "--store", str(store)],
+                                            cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+                rows = json.loads(run_report.stdout).get("runs", [])
+                check(run_report.returncode == 0 and len(rows) == 1
+                      and rows[0]["job_id"] == result_path.parent.name and rows[0]["output_tokens"] == 362,
+                      "detached runner persists only the opted-in audit for readback through --runs")
+                # At the exact legacy limit, embedding the audit would make the
+                # result unreadable and lose both the aggregate and the audit.
+                result = json.loads(result_path.read_text())
+                check("run_audit" not in result, "detached telemetry preserves the result schema")
+                with patch.object(report, "MAX_RESULT_BYTES", result_path.stat().st_size):
+                    fd = os.open(result_path.parent, report.DIR_FLAGS)
+                    try:
+                        status, usage = report.classify_result(fd)
+                    finally:
+                        os.close(fd)
+                    default = report.report(store, 30)
+                    expanded = report.report(store, 30, include_runs=True)
+                check(status == "succeeded" and usage.get("output_tokens") == 362
+                      and expanded["roles"] == default["roles"]
+                      and [row["job_id"] for row in expanded["runs"]] == [result_path.parent.name],
+                      "result at the legacy read limit contributes to both reports")
+
+def test_dispatch_audit_metrics():
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    for command in ("cargo test --no-run", "cargo test -- --list", "go test -c",
+                    "dotnet test --list-tests", "make test -n", "make test --dry-run",
+                    "pytest --fixtures", "pytest -V", "mvn test -DskipTests=true",
+                    "go test -n", "python -m pytest --markers", "make test --touch"):
+        check(not da._is_test_invocation(command), f"non-running test command is unclassified: {command}")
+    events = [
+        {"type": "turn.started"},
+        {"type": "item.started", "item": {"id": "x", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "/bin/bash -lc 'python -m pytest'", "status": "completed", "exit_code": 1}},
+        {"type": "item.completed", "item": {"id": "x", "type": "command_execution",
+                                            "command": "pytest", "status": "completed", "exit_code": 1}},
+        {"type": "item.completed", "item": {"id": "y", "type": "mcp_tool_call"}},
+        {"type": "item.completed", "item": {"id": "z", "type": "command_execution",
+                                            "command": "echo 'pytest'", "status": "completed", "exit_code": 0}},
+        {"type": "item.completed", "item": {"id": "w", "type": "command_execution",
+                                            "command": "pytest", "status": "failed", "exit_code": 127}},
+        {"type": "turn.completed", "usage": {"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 10}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    metrics = da._run_audit_metrics({"harness": "codex", "stdout": stdout, "success": True,
+                                     **da._parse_harness_output("codex", stdout)})
+    check(metrics.get("tool_calls") == 4 and metrics.get("test_invocations") == 1
+          and metrics.get("cache_share") == 0.4,
+          "Codex audit deduplicates tools, excludes quoted runners and failed launches")
+    unknown_command = dict(events[5], item=dict(events[5]["item"], command="cd project && pytest"))
+    unknown_stream = "\n".join(json.dumps(event) for event in (events[0], unknown_command, events[-1]))
+    unknown_counts = da._run_audit_metrics({"harness": "codex", "stdout": unknown_stream,
+                                            "success": True})
+    check(unknown_counts.get("tool_calls") == 1 and "test_invocations" not in unknown_counts,
+          "an unclassified command does not produce a zero test count")
+    for command, expected in (("pytest", 1), ("cd project && pytest", None),
+                              ("pytest --collect-only", None)):
+        failed_command = dict(events[5], item=dict(events[5]["item"], command=command,
+                                                   status="failed", exit_code=1))
+        failed_stream = "\n".join(json.dumps(event) for event in (events[0], failed_command, events[-1]))
+        failed_counts = da._run_audit_metrics({"harness": "codex", "stdout": failed_stream,
+                                               "success": True})
+        check(failed_counts.get("tool_calls") == 1
+              and failed_counts.get("test_invocations") == expected,
+              f"failed command records a test only when recognized: {command}")
+    claude_usage = {"input_tokens": 10, "cache_read_input_tokens": 20,
+                    "cache_creation_input_tokens": 70}
+    claude = {"harness": "claude-code", "usage": claude_usage}
+    check(da._run_audit_metrics(claude).get("cache_share") == 0.20,
+          "Claude cache share includes cache writes in the denominator")
+    claude_usage.pop("cache_creation_input_tokens")
+    check("cache_share" not in da._run_audit_metrics(claude),
+          "Claude cache share remains unknown without cache-write coverage")
+    partial = da._run_audit_metrics({"harness": "codex", "success": False,
+                                     "stdout": stdout.rsplit("\n", 1)[0]})
+    check("tool_calls" not in partial and "test_invocations" not in partial,
+          "truncated Codex stream leaves tool and test totals unavailable")
+    incomplete = da._run_audit_metrics({"harness": "codex", "success": True,
+                                       "stdout": '{"type":"item.completed",\n' + stdout})
+    check("tool_calls" not in incomplete and "test_invocations" not in incomplete,
+          "malformed Codex event leaves totals unavailable even after successful completion")
+    tail_only = da._run_audit_metrics({"harness": "codex", "success": True,
+                                      "stdout": json.dumps(events[-1])})
+    check("tool_calls" not in tail_only and "test_invocations" not in tail_only,
+          "a completion without an observed turn start does not establish counters")
+    missing_completion = "\n".join(json.dumps(event) for event in (events[0], events[1], events[-1]))
+    pending = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": missing_completion})
+    check("tool_calls" not in pending and "test_invocations" not in pending,
+          "a completed turn with an unfinished tool leaves both counters unavailable")
+    overlapping = "\n".join(json.dumps(event) for event in (events[0], events[0], events[-1]))
+    overlap = da._run_audit_metrics({"harness": "codex", "success": True, "stdout": overlapping})
+    check("tool_calls" not in overlap and "test_invocations" not in overlap,
+          "overlapping Codex turns cannot establish complete counts")
+    future_tool = json.dumps({"type": "item.completed", "item": {"id": "n", "type": "future_tool"}})
+    future = da._run_audit_metrics({"harness": "codex", "success": True,
+                                   "stdout": "\n".join([*stdout.splitlines()[:-1], future_tool,
+                                                        json.dumps(events[-1])])})
+    check("tool_calls" not in future and "test_invocations" not in future,
+          "unknown Codex item kinds leave observed counter coverage unavailable")
+    for invalid_item in (None, {}, {"type": "command_execution"},
+                         {"type": "command_execution", "id": "v", "status": "completed"}):
+        invalid_event = json.dumps({"type": "item.completed", "item": invalid_item})
+        counters = da._run_audit_metrics({"harness": "codex", "success": True,
+                                         "stdout": invalid_event + "\n" + stdout})
+        check("tool_calls" not in counters and "test_invocations" not in counters,
+              f"invalid Codex completion leaves totals unavailable: {invalid_item!r}")
+    with patch.object(report, "report", return_value={"store_status": "unreadable",
+                                                       "run_audit_status": "ok", "runs": []}):
+        with patch.object(sys, "stdout", new_callable=io.StringIO):
+            check_rc = report.main(["--runs", "--store", "/unused"])
+        check(check_rc == 1, "an available audit store does not mask an unreadable job store")
+
+
+def test_job_retention():
+    import time
+    import dispatch_agent as da
+    from unittest.mock import patch
+
+    if da.fcntl is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def make_job(index, *, age=8, result=True):
+            path = root / f"20261218-120000-{index:08x}"
+            path.mkdir()
+            (path / "lock").touch()
+            (path / "spec.json").write_text("private prompt", encoding="utf-8")
+            if result:
+                record = path / "result.json"
+                record.write_text(json.dumps({"job_id": path.name, "status": "failed",
+                                              "success": False, "exit_code": 1}))
+                then = time.time() - age * 86400
+                os.utime(record, (then, then))
+            return path
+
+        old = make_job(1)
+        (old / da.CANCEL_NAME).touch()
+        (old / da.CANCEL_CONTROL).touch()
+        (old / da.CANCEL_TERMINAL).write_text(json.dumps({"job_id": old.name, "status": "cancelled"}))
+        old_result = old / "result.json"
+        then = old_result.stat().st_mtime
+        old_result.write_text(json.dumps({"job_id": old.name, "status": "cancelled",
+                                          "success": False, "exit_code": 1, "cancelled": True}))
+        os.utime(old_result, (then, then))
+        running = make_job(2)
+        recent = make_job(3, age=1)
+        lost = make_job(4, result=False)
+        unknown = make_job(5)
+        (unknown / "unrecognized").mkdir()
+        malformed = make_job(6)
+        (malformed / "result.json").write_text("{")
+        wrong_type = make_job(8)
+        (wrong_type / "job.json").mkdir()
+        contradictory = make_job(9)
+        bogus = contradictory / "result.json"
+        before_mtime = bogus.stat().st_mtime
+        bogus.write_text(json.dumps({"job_id": contradictory.name, "status": "succeeded",
+                                     "success": False, "exit_code": 1}))
+        os.utime(bogus, (before_mtime, before_mtime))
+        linked = make_job(7)
+        (linked / "lock").unlink()
+        external = root / "external-lock"
+        external.touch()
+        os.link(external, linked / "lock")
+        with (running / "lock").open("rb") as held:
+            da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            check(da.prune_jobs(root, dry_run=True)["jobs"] == [old.name] and old.exists(),
+                  "retention dry-run reports only eligible old jobs")
+            with (old / da.CANCEL_CONTROL).open("rb") as control:
+                da.fcntl.flock(control, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+                check(da.prune_jobs(root)["jobs"] == [] and old.exists(),
+                      "retention defers a job with held cancellation control")
+            check(da.prune_jobs(root)["jobs"] == [old.name] and not old.exists(),
+                  "retention removes a cancelled terminal job and its coordination files")
+        check(all((p / "spec.json").exists() for p in
+                  (running, recent, lost, unknown, malformed, linked, wrong_type, contradictory)),
+              "retention preserves running, recent, lost, unexpected and malformed jobs")
+        with (running / "lock").open("rb") as held:
+            da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+            check(da.prune_jobs(root, 0.5, dry_run=True)["jobs"] == [recent.name],
+                  "retention supports an explicit days threshold")
+        retry = make_job(10)
+        real_unlink = os.unlink
+
+        def deny_payload(name, *args, **kwargs):
+            if name == "spec.json":
+                raise PermissionError("fixture")
+            return real_unlink(name, *args, **kwargs)
+
+        with patch.object(da.os, "unlink", side_effect=deny_payload):
+            check(retry.name in da.prune_jobs(root)["failed"]
+                  and (retry / "result.json").exists() and (retry / "lock").exists(),
+                  "payload removal failure keeps the terminal job eligible for retry")
+        check(retry.name in da.prune_jobs(root)["jobs"],
+              "a subsequent prune retries failed payload removal")
+        final_cleanup = make_job(11)
+        with (patch.object(da.os, "rmdir", side_effect=BlockingIOError),
+              patch.object(sys, "stderr", new_callable=io.StringIO) as errors):
+            outcome = da.prune_jobs(root)
+            check(final_cleanup.name in outcome["failed"]
+                  and not final_cleanup.exists()
+                  and "could not prune job" in errors.getvalue(),
+                  "failure after retirement is reported and warned")
+        with patch.object(da, "jobs_root", return_value=root):
+            check(da.main(["prune", "--older-than", "nan"]) == 2,
+                  "prune rejects nonfinite days")
+        prepared = {"role": "dev", "harness": "codex", "default_timeout": 5}
+        with (patch.object(da, "jobs_root", return_value=root),
+              patch.object(da, "prepare_dispatch", return_value=prepared),
+              patch.object(da, "_validate_spec"),
+              patch.object(da, "prune_jobs", side_effect=PermissionError),
+              patch.object(da.subprocess, "Popen") as spawn,
+              patch.object(sys, "stderr", new_callable=io.StringIO) as errors):
+            spawn.return_value.pid = 1234
+            rc, _ = da.start_job("dev", "fixture", cwd=root)
+            check(rc == 0 and spawn.called and "retention unavailable" in errors.getvalue(),
+                  "retention failure warns without stopping start")
+
+
 def main() -> int:
+    global _fixture_codex
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
+        _fixture_codex = _fake_bin(Path(_iso) / "fixture-bin", "codex")
         return _run_all()
 
 
@@ -3055,13 +3513,17 @@ def _run_all() -> int:
     test_model_matrix_385()
     test_start_wait_jobs()
     test_cooperative_cancel_jobs()
+    test_job_retention()
     test_arch_role_388()
     test_codex_writer_timeout_sandbox_partial_401()
     test_harness_detect_409()
     test_harness_detect_409_fixes()
+    test_checked_codex_dispatch_414()
     test_json_output_508()
     test_codex_usage_limit_status()
     test_dispatch_role_usage()
+    test_dispatch_run_audit()
+    test_dispatch_audit_metrics()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")

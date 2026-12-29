@@ -49,7 +49,8 @@ def validate_package(plugin):
     assert 'read-guard' not in json.loads((plugin / 'compile.json').read_text())['hook_ids']
     compiled = json.loads((plugin / 'hooks/hooks.json').read_text())
     assert 'read-guard' not in json.dumps(compiled)
-    assert set(compiled['hooks']) == {'SessionStart'}
+    assert set(compiled['hooks']) == {'SessionStart', 'PostToolUse'}
+    assert 'codex_token_guard.py' in json.dumps(compiled['hooks']['PostToolUse'])
 
 
 def telemetry_unavailable(scripts, env, cwd):

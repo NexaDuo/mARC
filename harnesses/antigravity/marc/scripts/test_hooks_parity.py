@@ -116,7 +116,7 @@ def validate_hook_schema(harness: str, dialect: str, hooks_obj: dict) -> None:
             f"{harness}: codex hooks.json has top-level 'hooks' key",
         )
         for event_name, entries in hooks_obj.get("hooks", {}).items():
-            check(event_name == "SessionStart", f"{harness}: only startup hooks are wired")
+            check(event_name in {"SessionStart", "PostToolUse"}, f"{harness}: supported startup or advisory event")
             check(isinstance(entries, list), f"{harness}: codex event '{event_name}' is a list")
             for entry in entries:
                 check(

@@ -28,3 +28,18 @@ per-metric job coverage. Native/synchronous dispatches, deleted jobs and
 the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
 (origin: #396 · 2026-12-18)
+
+On Python 3.11+, a TOML boolean `[telemetry] enabled = true` in the checkout
+opts writers into a per-run audit in the clone's mARC `usage/` directory.
+Detached runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
+The runner publishes the terminal job result before attempting the audit.
+An immediate report can omit that audit, and an interruption before the audit
+write can leave the entry absent. Job pruning does not remove ledger entries.
+
+Use `dispatch_role_usage.py --runs` to read both kinds in the normal report
+window. Codex input includes cache reads; Claude and Antigravity report those
+separately. Antigravity JSON has no tool or test events. Codex test counts
+estimate canonical test-runner command events. Commands with additional
+arguments are unclassified. The count does not establish that individual tests ran. Unclassified commands prevent an inferred zero. The
+report counts malformed or unreadable ledger entries as skipped audits.
+Pipeline task usage stays in its existing ledger. (origin: #376 · 2026-12-21)

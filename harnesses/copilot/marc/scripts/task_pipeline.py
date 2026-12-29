@@ -55,6 +55,7 @@ Every Codex and Claude run appends its token usage to <run-dir>/usage.jsonl.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -63,6 +64,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -71,9 +73,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dispatch_agent import (  # noqa: E402
     ROLE_TO_AGENT,
+    CODEX_SANDBOX_GUIDANCE,
     ModelPinError,
     codex_limit_message,
     _reresolve_codex_opt_in,
+    _checked_codex_path,
     find_team_toml,
     load_codex_pins,
     parse_toml,
@@ -89,14 +93,16 @@ KINDS = ("rev", "sec")
 # the budget (measured on a real task: ~20% of it was test polling). Codex
 # runs no tests at all (#349): a sandbox may refuse test temp dirs even inside
 # the workspace, so run_suite() runs them outside and feeds failures back.
-CODEX_RULES = """
+CODEX_RULES = f"""
 ## Working efficiently (token budget is tight)
-- Do NOT run tests (the caller runs them and sends you failures). Check only with {check}.
-- "Access denied"/"blocked by policy" errors are the sandbox: report them, do not investigate.
+- Do NOT run tests (the caller runs them and sends you failures). Check only with {{check}}.
+- {CODEX_SANDBOX_GUIDANCE}
 - Read narrowly: `rg -n` for symbols, then only the needed line ranges (<= ~120 lines at a time). Do not dump whole files.
 - Keep command output short (tail, filters, quiet flags). Do not re-read files you just edited.
 """
 DEFAULT_CHECK_HINT = "a quick compile/syntax/import check of the files you changed"
+# Model summaries can include runner-local paths and are kept in local logs.
+FIX_COMMIT_MESSAGE = "fix: address the review\n\nSee the findings recorded on the pull request.\n"
 
 REVIEW_FOCUS = {
     "rev": "correctness and quality: bugs, regressions, race conditions, behavior "
@@ -354,6 +360,13 @@ def kill_tree(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
+
+def checked_codex(cwd: Path) -> str:
+    executable, why = _checked_codex_path(which("codex"), str(cwd))
+    if executable is None:
+        raise TaskError(f"codex executable unavailable or untrusted ({why}); refusing (#414)")
+    return executable
+
 def run_to_file(cmd: Union[List[str], str], *, stdin: Optional[Path], out: Path,
                 err: Optional[Path] = None, cwd: Optional[Path] = None, timeout: int,
                 **kw: Any) -> Union[int, str]:
@@ -542,7 +555,7 @@ class Task:
         """The implement/fix argv: `-p <profile>` (its model wins), else `-m <persona pin>` (#385)."""
         model = self.model
         pin = ["-p", self.profile] if self.profile else (["-m", model] if model else [])
-        return [which("codex"), "exec", *pin, "--json", "-c",
+        return [checked_codex(self.worktree), "exec", *pin, "--json", "-c",
                 f"model_reasoning_effort={effort}", "--sandbox", "workspace-write",
                 "-C", str(self.worktree), "-o", str(out), "-"]
 
@@ -830,7 +843,8 @@ class Task:
                     "--disallowedTools", *CLAUDE_REVIEW_DENIED]
         # project_doc_max_bytes=0: the reviewed branch's AGENTS.md was written by
         # the implementer and must not instruct its reviewer
-        return [which("codex"), "exec", "--json", "-c", "model_reasoning_effort=medium",
+        checkout = self.review_dir if self.review_dir.is_dir() else self.repo
+        return [checked_codex(checkout), "exec", "--json", "-c", "model_reasoning_effort=medium",
                 "-c", "project_doc_max_bytes=0",
                 "--sandbox", "read-only", "-C", str(self.review_dir),
                 "-o", str(self.file(f"review-{kind}.out")), "-"]
@@ -900,7 +914,11 @@ class Task:
                     f"reviewed-sha: {full}\nverdict: {v.verdict}\n\n"
                     f"Counts: high={v.high} medium={v.medium} low={v.low}; parsed by the task "
                     f"pipeline (#361) from the report's last line.\n\n---\n\n{report}")
-        else:  # no gate marker: a failed run must not read as a review
+        else:  # A failed review report is diagnostic only (#400 REV-21).
+            # The gate normalizes entities and Unicode before detecting a
+            # header on any early line. Keep a literal prefix on each line.
+            report = "\n".join(f"> Report: {html.escape(line, quote=False)}"
+                               for line in unicodedata.normalize("NFKC", report).splitlines())
             body = (f"## task pipeline: `@{v.kind}` reviewer gave no verdict\n"
                     f"reviewed-sha: {full}\nreviewer: {who}\n\n---\n\n{report}")
         f = self.file(f"review-{v.kind}-comment.md")
@@ -958,10 +976,6 @@ class Task:
                 f"Fix every high/medium finding with regression tests. Do NOT commit. "
                 f"End with a 3-line summary.")
 
-    def fix_commit_message(self, summary: str) -> str:
-        summary = summary.strip()[:1200] or "Rerun after an interrupted round; see the reviews on the PR."
-        return f"fix: address the review\n\n{summary}\n"
-
     # ---- the loop ------------------------------------------------------
     def run(self, fix_file: Optional[Path] = None, skip_impl: bool = False) -> int:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -969,10 +983,8 @@ class Task:
         verdicts: List[Verdict] = []
         try:
             self.ensure_worktree()
-            fix_summary = ""
             if fix_file:
-                fix_summary = self.codex("medium", self.fix_prompt(fix_file.read_text(encoding="utf-8")),
-                                         "fix-manual")
+                self.codex("medium", self.fix_prompt(fix_file.read_text(encoding="utf-8")), "fix-manual")
                 self.say("codex fix done")
             elif not skip_impl and not self.ahead() and not self.file("impl.done").exists():
                 # Not "tree is dirty": an implementation cut off by the limit, a
@@ -1009,7 +1021,7 @@ class Task:
                         message = self.commit_msg.read_text(encoding="utf-8")
                         first_commit = False
                     else:
-                        message = self.fix_commit_message(fix_summary)
+                        message = FIX_COMMIT_MESSAGE
                     self.commit(message)
                 if not self.ahead():
                     self.say(f"no commits ahead of {self.base_ref}")
@@ -1045,7 +1057,7 @@ class Task:
                 if round_no == self.max_rounds:
                     break
                 findings = "\n\n".join(v.report for v in verdicts if not v.clean)
-                fix_summary = self.codex("medium", self.fix_prompt(findings), f"fix-{round_no + 1}")
+                self.codex("medium", self.fix_prompt(findings), f"fix-{round_no + 1}")
                 self.say(f"codex fix round {round_no + 1} done")
             return self.finish(EXIT_FINDINGS, pr, sha, verdicts)
         except CodexLimit as e:
