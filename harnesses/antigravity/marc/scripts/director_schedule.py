@@ -33,6 +33,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -208,6 +209,19 @@ def load(sd, sid):
     return json.loads(p.read_text())
 
 
+def _replace_state(tmp, path):
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as error:
+            if not _WINDOWS or getattr(error, "winerror", None) not in (32, 33):
+                raise
+            if attempt == 4:
+                raise Refused("state file remained busy during atomic replacement") from error
+            time.sleep(0.05)
+
+
 def save(sd, rec):
     p = sched_path(sd, rec["id"])
     if _is_link(p):
@@ -221,7 +235,7 @@ def save(sd, rec):
             fh.write(json.dumps(rec, indent=2, sort_keys=True))
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, p)
+        _replace_state(tmp, p)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -242,6 +256,8 @@ def _open_lock(path):
     flags = os.O_RDWR | os.O_CREAT
     if not _WINDOWS:
         return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    if _is_link(path):
+        raise Refused("lock file is a symlink or reparse point")
     try:
         return os.open(path, flags | os.O_EXCL, 0o600)
     except FileExistsError:

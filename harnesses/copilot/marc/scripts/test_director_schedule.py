@@ -947,5 +947,60 @@ class WindowsStateIO(unittest.TestCase):
             ds.state_dir(args)
 
 
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_refuses_junctions_before_writing(self):
+        import _winapi
+        import director_schedule as ds
+
+        outside = self.root / "outside"
+        outside.mkdir(mode=0o700)
+        parent_alias = self.root / "alias"
+        _winapi.CreateJunction(str(outside), str(parent_alias))
+        self.addCleanup(os.unlink, parent_alias)
+        schedules_alias = self.state / "schedules"
+        schedules_alias.rmdir()
+        _winapi.CreateJunction(str(outside), str(schedules_alias))
+        self.addCleanup(os.unlink, schedules_alias)
+        for directory in (parent_alias, self.state):
+            args = SimpleNamespace(state_dir=str(directory))
+            for create in (False, True):
+                with self.subTest(directory=directory, create=create):
+                    with self.assertRaisesRegex(ds.Refused, "reparse point"):
+                        ds.state_dir(args, create=create)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_refuses_dangling_lock_symlink(self):
+        import director_schedule as ds
+
+        target = self.root / "missing"
+        link = self.state / "schedules" / "s1.lock"
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if error.winerror in (5, 1314, 50):
+                self.skipTest("Windows runner does not permit file symlinks")
+            raise
+        with self.assertRaisesRegex(ds.Refused, "reparse point"):
+            with ds.Lock(self.state, "s1"):
+                self.fail("dangling lock was acquired")
+        self.assertFalse(target.exists())
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_busy_state_file_is_unchanged_and_retries_later(self):
+        import director_schedule as ds
+
+        data = {"id": "s1", "revision": 1}
+        ds.save(self.state, data)
+        path = self.state / "schedules" / "s1.json"
+        with path.open("rb") as reader:
+            with self.assertRaisesRegex(ds.Refused, "remained busy"):
+                ds.save(self.state, {"id": "s1", "revision": 2})
+            self.assertEqual(json.load(reader), data)
+        self.assertEqual(list(path.parent.glob("*.tmp*")), [])
+        ds.save(self.state, {"id": "s1", "revision": 2})
+        self.assertEqual(ds.load(self.state, "s1")["revision"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
