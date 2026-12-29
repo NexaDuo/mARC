@@ -204,6 +204,155 @@ def parse_advisory(stdout: str) -> dict:
     return data
 
 
+
+def test_codex_session_guard():
+    """Exercise the compiled hook contract using only numeric rollout metadata."""
+    from pathlib import Path
+    import codex_token_guard as guard
+
+    if guard.fcntl is None:
+        return
+    # Numeric fields captured from an actual Codex rollout at the first
+    # request above 100k input. No messages, identifiers or tool data copied.
+    usage = {"type": "event_msg", "payload": {"type": "token_count", "info": {
+        "total_token_usage": {"input_tokens": 2169019, "cached_input_tokens": 2081516},
+        "last_token_usage": {"input_tokens": 101301, "cached_input_tokens": 98788},
+        "model_context_window": 475000,
+    }}}
+    # Captured from a real request whose token_count arrived after PostToolUse.
+    native = {"type": "token_usage_record", "payload": {
+        "usage": {"input_tokens": 16799, "cached_input_tokens": 13568},
+        "thread_token_usage": {"input_tokens": 16799, "cached_input_tokens": 13568},
+    }}
+    check(guard._usage(json.dumps(native).encode()) == (16799, 13568, 16799),
+          "Codex guard accepts the native pre-hook numeric record")
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        home = root / "codex"
+        sessions = home / "sessions" / "2026" / "12" / "28"
+        sessions.mkdir(parents=True)
+        temp = root / "state"
+        temp.mkdir()
+        repo = root / "repo"
+        (repo / ".agents").mkdir(parents=True)
+        session = "12345678-abcd-1234-abcd-123456789abc"
+        path = sessions / f"rollout-2026-12-28T12-00-00-{session}.jsonl"
+        info = usage["payload"]["info"]
+        peak = info["last_token_usage"]["input_tokens"]
+        info["last_token_usage"]["input_tokens"] = 99_999
+        path.write_text(json.dumps(usage) + "\n")
+        info["last_token_usage"]["input_tokens"] = peak
+        event = {"session_id": session, "transcript_path": str(path),
+                 "hook_event_name": "PostToolUse", "cwd": str(repo)}
+        env = dict(os.environ, CODEX_HOME=str(home), TMPDIR=str(temp))
+        script = Path(__file__).with_name("codex_token_guard.py")
+
+        def run(**fields):
+            response = subprocess.run([sys.executable, "-I", str(script)],
+                                      input=json.dumps(dict(event, **fields)),
+                                      capture_output=True, text=True, env=env, timeout=10)
+            check(response.returncode == 0, "Codex token guard is advisory-only")
+            return response.stdout
+
+        check(run() == "", "Codex cumulative input above threshold is insufficient without a peak")
+        state_file = temp / f"marc-codex-guard-{os.getuid()}" / f"{session}.json"
+        check(json.loads(state_file.read_text())["offset"] == path.stat().st_size,
+              "Codex guard checkpoints the consumed rollout prefix")
+        suffix = json.dumps(usage)
+        with path.open("a") as handle:
+            handle.write(suffix[:len(suffix) // 2])
+        check(run() == "", "Codex guard waits for a complete appended JSONL record")
+        with path.open("a") as handle:
+            handle.write(suffix[len(suffix) // 2:] + "\n")
+        config = repo / ".agents" / "team.toml"
+        if guard.tomllib is not None:
+            config.write_text("[token_guard]\ncodex_peak_input_tokens=110000\n")
+            check(run() == "", "per-repo Codex peak override takes precedence")
+            config.write_text("[token_guard]\ncodex_peak_input_tokens=100000\n")
+        from unittest.mock import patch
+        with patch.object(guard, "tomllib", None):
+            check(guard._session_threshold(event) == 100_000,
+                  "the Codex guard uses its default in Python without tomllib")
+        advice = json.loads(run())
+        message = advice["systemMessage"]
+        check("2,169,019" in message and "2,081,516" in message and "101,301" in message
+              and "next work-item boundary" in message and "continue" not in advice,
+              "Codex warning reports cumulative input, cache and peak with boundary advice")
+        check(run() == "", "Codex warning appears at most once for a session")
+        auth = home / "auth.json"
+        auth.write_text(json.dumps(usage) + "\n")
+        alternate = "12345678-abcd-1234-abcd-123456789abd"
+        alias = sessions / f"rollout-2026-12-28T12-00-00-{alternate}.jsonl"
+        alias.symlink_to(auth)
+        check(run(session_id=alternate, transcript_path=str(auth)) == ""
+              and run(session_id=alternate, transcript_path=str(alias)) == "",
+              "Codex guard rejects out-of-tree and symlink paths without an advisory")
+        outside = root / "outside"
+        outside.mkdir()
+        (outside / alias.name).write_text(suffix + "\n")
+        shadow = sessions / "outside-link"
+        shadow.symlink_to(outside, target_is_directory=True)
+        check(run(session_id=alternate, transcript_path=str(shadow / alias.name)) == "",
+              "Codex guard rejects symlinked intermediate rollout directories")
+        long_path = sessions / alias.name.replace(alternate, "12345678-abcd-1234-abcd-123456789abe")
+        with long_path.open("wb") as handle:
+            handle.write(suffix.encode() + b"\n")
+            handle.truncate(2 * guard.SCAN_BYTES)
+        check("101,301" in run(session_id="12345678-abcd-1234-abcd-123456789abe",
+                               transcript_path=str(long_path)),
+              "Codex guard emits after the observed crossing with more than one scan window left")
+        backlog_session = "12345678-abcd-1234-abcd-123456789ac0"
+        backlog = sessions / path.name.replace(session, backlog_session)
+        with backlog.open("wb") as handle:
+            handle.seek(guard.SCAN_BYTES + 5)
+            handle.write(b"\n" + suffix.encode() + b"\n")
+        check("101,301" in run(session_id=backlog_session, transcript_path=str(backlog)),
+              "Codex guard reaches a crossing beyond the first scan window on the same hook")
+        split_session = "12345678-abcd-1234-abcd-123456789ac2"
+        split_path = sessions / path.name.replace(session, split_session)
+        with split_path.open("wb") as handle:
+            handle.seek(guard.SCAN_BYTES - len(suffix) // 2)
+            handle.write(b"\n" + suffix.encode() + b"\n")
+        check("101,301" in run(session_id=split_session, transcript_path=str(split_path)),
+              "Codex guard rereads a complete usage record split across file chunks")
+        busy_session = "12345678-abcd-1234-abcd-123456789abf"
+        busy_path = sessions / long_path.name.replace("12345678-abcd-1234-abcd-123456789abe", busy_session)
+        lock = state_file.parent / f"{busy_session}.lock"
+        lock.touch(mode=0o600)
+        busy_path.write_text("")
+        with lock.open("rb") as owner:
+            guard.fcntl.flock(owner, guard.fcntl.LOCK_EX)
+            busy_path.write_text(suffix + "\n")
+            payload = dict(event, session_id=busy_session, transcript_path=str(busy_path),
+                           tool_response="x" * (guard.HOOK_BYTES + 256 * 1024))
+            with subprocess.Popen([sys.executable, "-I", str(script)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env=env, text=True) as process:
+                import threading
+                release = threading.Timer(0.15, guard.fcntl.flock, args=(owner, guard.fcntl.LOCK_UN))
+                release.start()
+                try:
+                    process.stdin.write(json.dumps(payload))
+                    process.stdin.close()
+                    process.stdin = None
+                    output, _ = process.communicate(timeout=10)
+                finally:
+                    release.join()
+            check(process.returncode == 0 and "101,301" in output,
+                  "Codex hook waits through lock contention and accepts oversized tool output")
+        moved = state_file.parent.with_name("moved-checkpoint")
+        state_file.parent.rename(moved)
+        state_file.parent.symlink_to(moved, target_is_directory=True)
+        new_session = "12345678-abcd-1234-abcd-123456789ac1"
+        valid_path = sessions / path.name.replace(session, new_session)
+        valid_path.write_text(suffix + "\n")
+        check(run(session_id=new_session, transcript_path=str(valid_path)) == ""
+              and not list(moved.glob(f"{new_session}.*")),
+              "Codex hook refuses a symlinked checkpoint directory for a valid rollout")
+
+
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as work:
         fixtures = os.path.join(work, "fixtures")
@@ -620,6 +769,8 @@ def main() -> int:
               and "unavailable" in r.stderr,
               f"--harness codex ({label}): exit {want_rc}, empty stdout, "
               f"'unavailable' on stderr")
+
+    test_codex_session_guard()
 
     if _failures:
         print(f"\n{len(_failures)} FAILURE(S):")
