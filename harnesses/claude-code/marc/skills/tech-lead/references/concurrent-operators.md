@@ -54,6 +54,14 @@ the full resolution (live/retired claims, suspected forgeries, reasons).
   takes its own worktree, never a shared branch or tree, and an in-repo
   worktree dir goes in the committed `.gitignore`, not `.git/info/exclude`.
   (origin: #206 · 2026-08-25) (origin: #214 · 2026-08-25)
+- **Coordinate with protocol-less peers through the board.** Treat board Status
+  as a scheduling signal when some peers may not post or read claim markers.
+  Reconcile before overlapping work. An item already in progress or blocked
+  without a valid claim still has no verified owner; keep it out of the ready
+  queue and resolve any conflict through normal board triage. Current operators
+  still claim ready work and honor existing claims. Worktree checks still
+  protect checkouts before mutation. They carry no evidence of a peer's
+  protocol version or ownership of an issue. (origin: #222 · 2026-12-21)
 - **Update every harness on a clone together.** An older install cannot see a
   `marc:` claim and may double-claim. A live, trusted legacy claim from another
   operator prints a warning without changing the decision or exit code.
