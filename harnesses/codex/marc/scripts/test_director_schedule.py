@@ -851,7 +851,8 @@ class WindowsStateIO(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.state = self.root / "state"
-        (self.state / "schedules").mkdir(parents=True, mode=0o700)
+        self.state.mkdir(mode=0o700)
+        (self.state / "schedules").mkdir(mode=0o700)
 
     def test_save_with_optional_nofollow_flag(self):
         import director_schedule as ds
@@ -927,6 +928,23 @@ class WindowsStateIO(unittest.TestCase):
         with ds.Lock(self.state, "s1"):
             ds.save(self.state, {"id": "s1", "revision": 2})
         self.assertEqual(ds.load(self.state, "s1")["revision"], 2)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows")
+    def test_native_refuses_directory_and_state_file_with_broad_read_access(self):
+        import director_schedule as ds
+
+        args = SimpleNamespace(state_dir=str(self.state))
+        ds.save(self.state, {"id": "s1", "revision": 1})
+        icacls = ds._windows_powershell().parents[2] / "icacls.exe"
+        state_file = self.state / "schedules" / "s1.json"
+        subprocess.run([str(icacls), str(state_file), "/grant", "*S-1-1-0:(R)"],
+                       check=True, capture_output=True, timeout=15)
+        with self.assertRaisesRegex(ds.Refused, "private Windows ACL"):
+            ds.load(self.state, "s1")
+        subprocess.run([str(icacls), str(self.state / "schedules"), "/grant", "*S-1-1-0:(R)"],
+                       check=True, capture_output=True, timeout=15)
+        with self.assertRaisesRegex(ds.Refused, "private Windows ACL"):
+            ds.state_dir(args)
 
 
 if __name__ == "__main__":

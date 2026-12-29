@@ -1503,3 +1503,14 @@ jobs:
         with:
           node-version: '22'
       - run: node --test launcher/
+
+  director-windows:
+    name: Director — Windows schedule state
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Exercise native ACLs and schedule locks
+        run: python core/scripts/test_director_schedule.py WindowsStateIO

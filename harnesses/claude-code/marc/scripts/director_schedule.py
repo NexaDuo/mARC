@@ -107,20 +107,30 @@ def _is_link(path):
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-_WINDOWS_PRIVATE_DIR = r"""
+_WINDOWS_PRIVATE_ACL = r"""
 $ErrorActionPreference = 'Stop'
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$trusted = @($user, 'S-1-5-18', 'S-1-5-32-544')
-$acl = [System.IO.Directory]::GetAccessControl($env:MARC_SCHEDULE_ACL_PATH)
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$user = $identity.User.Value
+$administrators = 'S-1-5-32-544'
+$principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+$isAdministrator = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+$trusted = @($user, 'S-1-5-18', $administrators, 'S-1-3-4')
+if ($env:MARC_SCHEDULE_ACL_FILE -eq '1') {
+    $acl = [System.IO.File]::GetAccessControl($env:MARC_SCHEDULE_ACL_PATH)
+} else {
+    $acl = [System.IO.Directory]::GetAccessControl($env:MARC_SCHEDULE_ACL_PATH)
+}
 $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new(
     $acl.GetSecurityDescriptorBinaryForm(), 0)
-if ($descriptor.Owner.Value -ne $user -or $null -eq $descriptor.DiscretionaryAcl) { exit 1 }
-# FILE_GENERIC_WRITE data/attribute bits, delete/ACL/owner, and GENERIC_WRITE/ALL.
-$write = 0x500D0156
+$owner = $descriptor.Owner.Value
+if (($owner -ne $user -and -not ($owner -eq $administrators -and $isAdministrator)) `
+    -or $null -eq $descriptor.DiscretionaryAcl) { exit 1 }
 foreach ($ace in $descriptor.DiscretionaryAcl) {
     if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) { exit 1 }
-    if ($ace.AceQualifier -eq 'AccessAllowed' -and ($ace.AccessMask -band $write) -ne 0 `
-        -and $ace.SecurityIdentifier.Value -notin $trusted) { exit 1 }
+    $sid = $ace.SecurityIdentifier.Value
+    # CREATOR OWNER is a placeholder inherited as the new object's verified owner.
+    if ($sid -eq 'S-1-3-0' -and ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+    if ($ace.AceQualifier -eq 'AccessAllowed' -and $sid -notin $trusted) { exit 1 }
 }
 exit 0
 """
@@ -136,19 +146,24 @@ def _windows_powershell():
     return Path(directory.value) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 
+def _check_windows_acl(path, *, file=False):
+    powershell = _windows_powershell()
+    env = dict(os.environ, MARC_SCHEDULE_ACL_PATH=str(path.absolute()),
+               MARC_SCHEDULE_ACL_FILE="1" if file else "0")
+    try:
+        result = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PRIVATE_ACL],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f"cannot verify private Windows state at {path.name!r}") from error
+    if result.returncode:
+        raise Refused(f"state path {path.name!r} requires a private Windows ACL")
+
+
 def _check_private_dir(path):
     if _WINDOWS:
-        powershell = _windows_powershell()
-        env = dict(os.environ, MARC_SCHEDULE_ACL_PATH=str(path.absolute()))
-        try:
-            result = subprocess.run(
-                [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PRIVATE_DIR],
-                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise Refused(f"cannot verify private Windows state directory {path.name!r}") from error
-        if result.returncode:
-            raise Refused(f"state dir {path.name!r} requires a private Windows ACL")
+        _check_windows_acl(path)
         return
     info = path.stat()
     if (hasattr(os, "getuid") and info.st_uid != os.getuid()) or info.st_mode & 0o022:
@@ -188,6 +203,8 @@ def load(sd, sid):
         raise Refused(f"state file is a symlink: {sid}")
     if not p.is_file():
         raise Refused(f"unknown schedule {sid}")
+    if _WINDOWS:
+        _check_windows_acl(p, file=True)
     return json.loads(p.read_text())
 
 
@@ -199,6 +216,8 @@ def save(sd, rec):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w") as fh:
+            if _WINDOWS:
+                _check_windows_acl(tmp, file=True)
             fh.write(json.dumps(rec, indent=2, sort_keys=True))
             fh.flush()
             os.fsync(fh.fileno())
@@ -259,7 +278,10 @@ class Lock:
     def __enter__(self):
         if _is_link(self.dir) or not self.dir.is_dir():
             raise Refused("unknown schedule (no schedules dir)")
-        fd = _open_lock(self.path)
+        try:
+            fd = _open_lock(self.path)
+        except OSError as error:
+            raise Refused("could not safely open the schedule lock") from error
         self.fh = os.fdopen(fd, "r+b")
         try:
             if _WINDOWS:
