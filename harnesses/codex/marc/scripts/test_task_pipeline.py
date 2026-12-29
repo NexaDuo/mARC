@@ -139,9 +139,17 @@ class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
+        self._bin = tempfile.TemporaryDirectory()
+        self.codex_bin = Path(self._bin.name) / ("codex.cmd" if os.name == "nt" else "codex")
+        self.codex_bin.write_text("#!/bin/sh\nexit 0\n")
+        self.codex_bin.chmod(0o700)
 
     def tearDown(self):
+        self._bin.cleanup()
         self._tmp.cleanup()
+
+    def fixture_which(self, name):
+        return str(self.codex_bin) if name == "codex" else name
 
     def run_fake(self, *rounds, **setup):
         t = _task(self.tmp, cls=FakeTask).setup(rounds, **setup)
@@ -292,7 +300,7 @@ class TestReviewer(Base):
             return 0
 
         t = _task(self.tmp)
-        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", self.fixture_which):
             v = t.review("sec", "abc123")
         cmd, kw = calls[0]
         self.assertTrue(v.clean)
@@ -314,12 +322,26 @@ class TestReviewer(Base):
 
     def test_codex_reviewer_is_read_only_and_ignores_agents_md(self):
         t = _task(self.tmp, config=_config(codex_review={"rev": True, "sec": False}))
-        with mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "which", self.fixture_which):
             cmd = t.review_cmd("rev")
             self.assertEqual(t.review_cmd("sec")[0], "claude")
         self.assertIn("project_doc_max_bytes=0", cmd)
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
         self.assertEqual(cmd[cmd.index("-C") + 1], str(t.review_dir))
+
+    def test_writer_and_reviewer_reject_untrusted_codex_paths(self):
+        t = _task(self.tmp, config=_config(codex_review={"rev": True}))
+        _git(self.tmp, "init", "-q")
+        t.worktree.mkdir()
+        local = t.worktree / self.codex_bin.name
+        local.write_text("fixture")
+        local.chmod(0o700)
+        for bad in (local, self.tmp / "missing" / self.codex_bin.name):
+            with mock.patch.object(tp, "which", return_value=str(bad)):
+                with self.assertRaisesRegex(tp.TaskError, "unavailable or untrusted"):
+                    t.codex_cmd("medium", t.file("codex.out"))
+                with self.assertRaisesRegex(tp.TaskError, "unavailable or untrusted"):
+                    t.review_cmd("rev")
 
     def test_codex_reviewer_crash_never_reuses_an_old_report(self):
         t = _task(self.tmp, config=_config(codex_review={"rev": True, "sec": True}))
@@ -329,7 +351,7 @@ class TestReviewer(Base):
             kw["out"].write_text("")
             return 1
 
-        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", self.fixture_which):
             v = t.review("rev", "abc")
         self.assertFalse(v.ok)
         self.assertIn("codex exit 1", v.error)
@@ -548,7 +570,7 @@ class TestLoop(Base):
         events, real_run = [], tp.run_to_file
 
         def fake_run(cmd, **kw):
-            if cmd[0] == "codex":  # the sandboxed writer: edits files, runs nothing
+            if cmd[0] == str(self.codex_bin):  # the sandboxed writer: edits files, runs nothing
                 events.append(("codex", cmd, kw["stdin"].read_text()))
                 t.changed = True
                 kw["out"].write_text("")
@@ -556,7 +578,7 @@ class TestLoop(Base):
             events.append(("suite", cmd, kw.get("cwd")))
             return real_run(cmd, **kw)
 
-        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", self.fixture_which):
             self.assertEqual(t.run(), tp.EXIT_OK)
         self.assertEqual([e[0] for e in events], ["codex", "suite", "codex", "suite"])
         self.assertEqual(counter.read_text(), "xx")  # the pipeline ran the suite twice
@@ -718,7 +740,7 @@ class TestLoop(Base):
             kw["out"].write_text('{"type":"error","message":"stream disconnected"}\n')
             return 1
 
-        with mock.patch.object(tp, "run_to_file", crash), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", crash), mock.patch.object(tp, "which", self.fixture_which):
             t.git = lambda *a, **kw: "sha1"
             with self.assertRaisesRegex(tp.TaskError, "exit 1"):
                 t.codex("low", "x", "impl")
@@ -729,7 +751,7 @@ class TestLoop(Base):
             heads.pop(0)
             return 0
 
-        with mock.patch.object(tp, "run_to_file", commits), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", commits), mock.patch.object(tp, "which", self.fixture_which):
             t.git = lambda *a, **kw: heads[0]
             with self.assertRaisesRegex(tp.TaskError, "committed"):
                 t.codex("low", "x", "fix-1")
@@ -749,7 +771,7 @@ class TestCodexProfile(Base):
             return 1 if limited else 0
 
         t.git = lambda *a, **kw: "sha1"
-        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "run_to_file", fake_run), mock.patch.object(tp, "which", self.fixture_which):
             t.codex("high", "x", "impl")
         return cmds
 
@@ -764,7 +786,7 @@ class TestCodexProfile(Base):
         # per-step effort is unchanged from #373.
         t = _task(self.tmp)
         cmds = self.capture(t)
-        self.assertEqual(cmds, [["codex", "exec", "-m", "gpt-6.1-sol", "--json", "-c",
+        self.assertEqual(cmds, [[str(self.codex_bin), "exec", "-m", "gpt-6.1-sol", "--json", "-c",
                                  "model_reasoning_effort=high",
                                  "--sandbox", "workspace-write", "-C", str(t.worktree),
                                  "-o", str(t.file("impl.out")), "-"]])
@@ -775,7 +797,7 @@ class TestCodexProfile(Base):
         # #385 precedence: a profile's own model wins, so no -m is passed with it.
         t = _task(self.tmp, config=_config(codex_profile="local"))
         cmds = self.capture(t)
-        self.assertEqual(cmds, [["codex", "exec", "-p", "local", "--json", "-c",
+        self.assertEqual(cmds, [[str(self.codex_bin), "exec", "-p", "local", "--json", "-c",
                                  "model_reasoning_effort=high", "--sandbox", "workspace-write",
                                  "-C", str(t.worktree), "-o", str(t.file("impl.out")), "-"]])
         self.assertNotIn("-m", cmds[0])
@@ -817,10 +839,10 @@ class TestCodexProfile(Base):
                          ("local", {"rev": True, "sec": True}))
         t = _task(self.tmp, config=config)
         plain = _task(self.tmp, config=_config(codex_review={"rev": True, "sec": True}))
-        with mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "which", self.fixture_which):
             for kind in tp.KINDS:
                 cmd = t.review_cmd(kind)
-                self.assertEqual(cmd[:2], ["codex", "exec"])
+                self.assertEqual(cmd[:2], [str(self.codex_bin), "exec"])
                 self.assertNotIn("-p", cmd)
                 self.assertNotIn("local", cmd)
                 self.assertEqual(cmd, plain.review_cmd(kind))
@@ -829,7 +851,7 @@ class TestCodexProfile(Base):
     def test_claude_reviewers_never_get_the_profile(self):
         t = _task(self.tmp, config=_config(codex_profile="local"))
         plain = _task(self.tmp)
-        with mock.patch.object(tp, "which", lambda n: n):
+        with mock.patch.object(tp, "which", self.fixture_which):
             for kind in tp.KINDS:
                 self.assertEqual(t.review_cmd(kind), plain.review_cmd(kind))
                 self.assertNotIn("local", t.review_cmd(kind))

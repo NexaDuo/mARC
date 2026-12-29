@@ -79,6 +79,13 @@ def check(cond: bool, msg: str) -> None:
         _failures.append(msg)
 
 
+
+_fixture_codex = ""
+
+
+def fixture_which(binary: str) -> str:
+    return _fixture_codex if binary == "codex" else f"/usr/bin/{binary}"
+
 def test_command_generation() -> None:
     print("\n--- Test: Command generation for all harnesses ---")
     prompt = "Review PR #42 for vulnerabilities and logic bugs"
@@ -165,7 +172,7 @@ def test_command_generation() -> None:
 
 def test_default_hybrid_matrix() -> None:
     print("\n--- Test: Default hybrid specialization matrix (#241) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
 
     expected_matrix = {
         "claude-code": {
@@ -239,7 +246,7 @@ def test_default_hybrid_matrix() -> None:
 
 def test_route_resolution_from_toml() -> None:
     print("\n--- Test: Route resolution from team.toml ---")
-    always_which = lambda bin_name: f"/usr/bin/{bin_name}"
+    always_which = fixture_which
     dummy_env_cc = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
     dummy_env_agy = {"ANTIGRAVITY_CONVERSATION_ID": "conv-123"}
     dummy_env_copilot = {"COPILOT_PLUGIN_DATA": "/data"}
@@ -386,7 +393,7 @@ def test_native_harness_detection() -> None:
         return "/bin/copilot" if b == "copilot" else None
 
     def which_only_codex(b):
-        return "/bin/codex" if b == "codex" else None
+        return _fixture_codex if b == "codex" else None
 
     check(detect_native_harness({}, which_only_agy) == "antigravity", "detects antigravity from PATH when env unset")
     check(detect_native_harness({}, which_only_copilot) == "copilot", "detects copilot from PATH when env unset")
@@ -481,7 +488,7 @@ def test_cli_availability_and_fallback() -> None:
 
 def test_dry_run_and_execution() -> None:
     print("\n--- Test: Dry-run and execution mocking ---")
-    always_which = lambda b: f"/bin/{b}"
+    always_which = fixture_which
     env = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
 
     # Dry-run
@@ -533,7 +540,7 @@ def test_dry_run_and_execution() -> None:
 
 def test_timeout_handling() -> None:
     print("\n--- Test: Timeout handling ---")
-    always_which = lambda b: f"/bin/{b}"
+    always_which = fixture_which
     env = {"CLAUDE_PLUGIN_ROOT": "/plugin"}
 
     def timeout_runner(*args, **kwargs):
@@ -597,7 +604,7 @@ def _capture_stderr(fn, *args, **kwargs):
 def test_read_only_roles_fail_closed() -> None:
     """Regression for #323: read-only roles never dispatch to antigravity."""
     print("\n--- Test: read-only roles never route to antigravity (#323) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
 
     def which_only_agy(b):
         return "/usr/bin/agy" if b == "agy" else None
@@ -680,7 +687,7 @@ def test_read_only_roles_fail_closed() -> None:
     #    either, so a read-only role fails closed rather than landing on copilot or agy.
     _, err, exc = _capture_stderr(
         resolve_route, "rev", "antigravity", None, env_copilot,
-        lambda b: f"/usr/bin/{b}" if b in ("copilot", "agy") else None,
+        lambda b: fixture_which(b) if b in ("copilot", "agy") else None,
     )
     check(isinstance(exc, ReadOnlyRoutingError),
           f"read-only role with only copilot/agy available fails closed ({exc!r})")
@@ -885,13 +892,13 @@ def test_codex_readonly_opt_in() -> None:
     env_codex = {"CODEX_PROJECT_DIR": "/x"}
 
     def all_which(b):
-        return f"/bin/{b}"
+        return fixture_which(b)
 
     def no_codex(b):
         return None if b == "codex" else f"/bin/{b}"
 
     def only_codex(b):
-        return "/bin/codex" if b == "codex" else None
+        return _fixture_codex if b == "codex" else None
 
     def res(role, harness, toml_text, env, which):
         """Returns (route_dict_or_None, exception_or_None)."""
@@ -1060,7 +1067,7 @@ def test_codex_readonly_opt_in() -> None:
 def test_role_normalization_fail_closed() -> None:
     """Regression for #323 review: near-miss role spellings can't bypass the guard."""
     print("\n--- Test: role normalization and unknown-role rejection (#323) ---")
-    always_which = lambda b: f"/usr/bin/{b}"
+    always_which = fixture_which
     env_agy = {"ANTIGRAVITY_CONVERSATION_ID": "conv-123"}
 
     cases = {"Rev": "rev", "REV": "rev", " rev": "rev", "@rev": "rev", "rev ": "rev",
@@ -1567,7 +1574,7 @@ def test_model_matrix_385() -> None:
 
         # 6. The detached runner re-derives the same argv from the checkout (#352).
         prepared = prepare_dispatch("dev", prompt, harness="codex", dry_run=True,
-                                    which_fn=lambda b: f"/usr/bin/{b}", cwd=Path(d))
+                                    which_fn=fixture_which, cwd=Path(d))
         spec = {"prompt": prompt, "cwd": d, "prepared": prepared}
         check(_validate_spec(spec)["command"][6:8] == ["-p", "local"], "runner re-check accepts the profile argv")
         tampered = dict(prepared, command=prepared["command"][:6] + ["-p", "other"] + prepared["command"][8:])
@@ -1589,7 +1596,7 @@ def test_model_matrix_385() -> None:
             except ModelPinError:
                 check(True, f"{table} {bad} raises ModelPinError")
             res, _, exc = _capture_stderr(prepare_dispatch, role, prompt, harness, True, None, None,
-                                          lambda b: f"/usr/bin/{b}", Path(d))
+                                          fixture_which, Path(d))
             check(exc is None and res["exit_code"] == 2 and res["command"] == [],
                   f"prepare_dispatch refuses {table} {bad} with exit 2")
 
@@ -1599,16 +1606,16 @@ def test_model_matrix_385() -> None:
             '[orchestration.codex_profiles]\nsre = "-c bad"\n'
             '[orchestration.antigravity_models]\ndesign = "--bad"\n', encoding="utf-8")
         res, err, exc = _capture_stderr(prepare_dispatch, "sre", prompt, "antigravity", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 0 and res["command"][2:4] == ["--model", "gemini-4-argon-high"]
               and "codex_profiles" not in err,
               f"bad codex_profiles.sre does not block agy sre: {res.get('exit_code')} {err!r}")
         res, err, exc = _capture_stderr(prepare_dispatch, "design", prompt, "codex", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 0 and "-m" in res["command"] and "antigravity_models" not in err,
               f"bad antigravity_models.design does not block codex design: {res.get('exit_code')} {err!r}")
         res, err, exc = _capture_stderr(prepare_dispatch, "sre", prompt, "codex", True, None, None,
-                                        lambda b: f"/usr/bin/{b}", Path(d))
+                                        fixture_which, Path(d))
         check(exc is None and res["exit_code"] == 2 and "codex_profiles" in err,
               "bad codex_profiles.sre still fails closed for a codex sre dispatch")
 
@@ -1632,7 +1639,7 @@ def test_model_matrix_385() -> None:
         old = os.getcwd()
         os.chdir(d)
         try:
-            res = dispatch("sre", prompt, harness="antigravity", which_fn=lambda b: f"/usr/bin/{b}",
+            res = dispatch("sre", prompt, harness="antigravity", which_fn=fixture_which,
                            runner_fn=runner)
         finally:
             os.chdir(old)
@@ -1731,7 +1738,7 @@ def test_codex_writer_timeout_sandbox_partial_401() -> None:
 def _test_codex_writer_401() -> None:
     print("\n--- Test: codex writer timeout, user-level sandbox widening, partial work (#401) ---")
     prompt = "Do the task"
-    which = lambda b: f"/usr/bin/{b}"
+    which = fixture_which
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(os.path.realpath(tmp))
@@ -2080,7 +2087,7 @@ def _test_codex_writer_401() -> None:
         wt = managed / "ab12" / "repo"
         wt2 = managed / "cd34" / "repo"
         foreign = d / "other-operator-wt"
-        which = lambda b: f"/usr/bin/{b}"
+        which = fixture_which
 
         def run(runner):
             old = os.getcwd()
@@ -2445,7 +2452,7 @@ def test_harness_detect_409_fixes() -> None:
                   f"version output sanitised ({v!r})")
 
         # SEC-2 residual: group-writable dirs, injected stat (no real chown). Exception only when
-        # owner is root/you AND group is gid 0, a system gid (<1000) or your primary gid.
+        # owner is root/you AND the group is root, primary, or locally configured.
         import types
         me_u, me_g = 1000, 1000
 
@@ -2454,8 +2461,9 @@ def test_harness_detect_409_fixes() -> None:
 
         def _hz(uid: int, gid: int, mode: int = 0o40775) -> Optional[str]:
             return _binary_hazard(paths["codex"], str(repo), None, stat_fn=lambda _p: _st(uid, gid, mode),
-                                  ids=(me_u, me_g))
-        check(_hz(0, 50) is None, "2775 root:staff-like dir is accepted")
+                                  ids=(me_u, me_g), gid_max_fn=lambda: 499)
+        check(_hz(0, 50) is None, "a group below the configured system ceiling is accepted")
+        check("group-writable" in (_hz(0, 500) or ""), "ordinary gid 500 is rejected with a ceiling of 499")
         check(_hz(0, 0) is None and _hz(me_u, me_g) is None, "root:root and own-user own-group group-writable dirs accepted")
         check("group-writable" in (_hz(0, 5000) or ""), "group-writable root dir of a non-system, non-primary group is rejected")
         check("owned by another user" in (_hz(2000, 50) or ""), "group-writable dir owned by another non-root user is rejected")
@@ -2509,6 +2517,87 @@ def test_harness_detect_409_fixes() -> None:
         except ImportError:
             pass
 
+
+
+def test_checked_codex_dispatch_414() -> None:
+    import dispatch_agent as da
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        repo = root / "repo"
+        _init_repo(repo)
+        fixture = _fake_bin(root / "trusted", "codex")
+        inside = _fake_bin(repo / "bin", "codex")
+        route = resolve_route_detailed("dev", "codex", which_fn=lambda _: fixture, cwd=str(repo))
+        for bad in (None, str(root / "missing" / "codex"), inside):
+            with patch.object(da, "resolve_route_detailed", return_value=route):
+                result = prepare_dispatch("dev", "probe", "codex", dry_run=True,
+                                          which_fn=lambda _: bad, cwd=repo)
+            check(result.get("exit_code") == 2 and not result.get("command"),
+                  "prepare refuses a missing or untrusted executable after selecting Codex")
+
+        prepared = prepare_dispatch("dev", "probe", "codex", dry_run=True,
+                                    which_fn=lambda _: fixture, cwd=repo)
+        for bad in (inside, str(root / "missing" / "codex"), "bin/codex"):
+            spec = {"cwd": str(repo), "prompt": "probe",
+                    "prepared": dict(prepared, command=[bad, *prepared["command"][1:]])}
+            _, _, error = _capture_stderr(_validate_spec, spec)
+            check(isinstance(error, ReadOnlyRoutingError),
+                  "runner refuses missing, checkout-local or relative stored executable")
+        legacy = {"cwd": str(repo), "prompt": "probe",
+                  "prepared": dict(prepared, command=["codex", *prepared["command"][1:]])}
+        legacy["prepared"].pop("codex_executable_identity")
+        with patch.object(da.shutil, "which", return_value=fixture):
+            upgraded = _validate_spec(legacy)
+        check(upgraded["command"][0] == fixture and legacy["prepared"]["command"][0] == "codex",
+              "legacy job uses checked absolute executable without mutating the stored spec")
+        for bad in (None, inside):
+            with patch.object(da.shutil, "which", return_value=bad):
+                _, _, error = _capture_stderr(_validate_spec, legacy)
+            check(isinstance(error, ReadOnlyRoutingError) and "legacy job" in str(error),
+                  "legacy job reports failed trust resolution")
+        linked = root / "linked"
+        _git_env_run("worktree", "add", "--detach", str(linked), "HEAD", cwd=repo)
+        chosen, why = da._checked_codex_path(inside, str(linked))
+        check(chosen is None and "checkout" in (why or ""),
+              "a linked worktree also distrusts the main checkout's executables")
+        insecure = _fake_bin(root / "insecure", "codex")
+        Path(insecure).chmod(0o777)
+        if os.name != "nt":
+            chosen, why = da._checked_codex_path(insecure, str(repo))
+            check(chosen is None and "world-writable" in (why or ""),
+                  "an executable with writable file mode is refused inside a private directory")
+        launcher = MagicMock()
+        result = da.execute_prepared(dict(prepared, command=["codex", *prepared["command"][1:]]),
+                                     runner_fn=launcher)
+        check(not result["success"] and not launcher.called, "launch boundary rejects a bare Codex argv")
+
+        replacement = Path(fixture).with_name("replacement")
+        replacement.write_text("#!/bin/sh\nexit 0\n")
+        replacement.chmod(0o700)
+        os.replace(replacement, fixture)
+        pinned = {"cwd": str(repo), "prompt": "probe", "prepared": prepared}
+        _, _, error = _capture_stderr(_validate_spec, pinned)
+        check(isinstance(error, ReadOnlyRoutingError) and "changed" in str(error),
+              "queued spec refuses a different inert executable at the pinned path")
+        result = da.execute_prepared(prepared, runner_fn=launcher)
+        check(not result["success"] and not launcher.called and "changed" in result["error"],
+              "launch boundary refuses a replaced pinned executable before calling the runner")
+
+        defs = root / "login.defs"
+        defs.write_text("SYS_GID_MAX 999\nGID_MIN 500 # local accounts\n")
+        check(da._system_gid_max(str(defs)) == 499, "ordinary group floor also caps the system group range")
+        defs.write_text("GID_MIN 500\n")
+        check(da._system_gid_max(str(defs)) == 499, "login.defs floor works without quoted system defaults")
+        defs.write_text("SYS_GID_MAX invalid\n")
+        check(da._system_gid_max(str(defs)) is None
+              and da._system_gid_max(str(root / "missing")) is None,
+              "invalid or absent login.defs falls back to root and primary")
+        mode = MagicMock(st_uid=0, st_gid=50, st_mode=0o40775)
+        hazard = da._binary_hazard(fixture, str(repo), None, stat_fn=lambda _: mode,
+                                   ids=(1000, 1000), gid_max_fn=lambda: None)
+        check("group-writable" in (hazard or ""), "fallback rejects arbitrary low-numbered GIDs")
 
 def test_json_output_508() -> None:
     """Machine-readable harness output is parsed defensively into result fields (#508)."""
@@ -2622,7 +2711,7 @@ def test_json_output_508() -> None:
 
     def boom(cmd: Any, **kw: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd, 1, output=codex_ok)
-    res = da.execute_prepared(dict(base, harness="codex"), runner_fn=boom)
+    res = da.execute_prepared(dict(base, harness="codex", command=[_fixture_codex]), runner_fn=boom)
     check(res["timed_out"] is True and res["exit_code"] == 124 and res["harness_session_id"] == "t-1",
           "timeout path keeps exit semantics and parses partial stdout")
 
@@ -2663,7 +2752,8 @@ def test_codex_usage_limit_status() -> None:
     base = {"role": "rev", "harness": "codex", "codex_readonly_opt_in": True,
             "command": ["codex"], "default_timeout": 5}
     def run(stdout="", stderr="", rc=1, harness="codex"):
-        return da.execute_prepared(dict(base, harness=harness),
+        return da.execute_prepared(dict(base, harness=harness,
+                                        command=[_fixture_codex] if harness == "codex" else base["command"]),
             runner_fn=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, stderr))
 
     error = json.dumps({"type": "turn.failed", "error": {
@@ -3221,7 +3311,9 @@ def test_job_retention():
 
 
 def main() -> int:
+    global _fixture_codex
     with tempfile.TemporaryDirectory() as _iso, _IsoEnv(Path(_iso)):
+        _fixture_codex = _fake_bin(Path(_iso) / "fixture-bin", "codex")
         return _run_all()
 
 
@@ -3244,6 +3336,7 @@ def _run_all() -> int:
     test_codex_writer_timeout_sandbox_partial_401()
     test_harness_detect_409()
     test_harness_detect_409_fixes()
+    test_checked_codex_dispatch_414()
     test_json_output_508()
     test_codex_usage_limit_status()
     test_dispatch_role_usage()

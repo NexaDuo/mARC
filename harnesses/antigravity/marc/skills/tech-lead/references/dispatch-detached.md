@@ -10,6 +10,16 @@ Write the spec to a session scratch dir outside the working tree, mode `0600`, a
 pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
 spec file inside the tree can be committed by accident.
 
+**Codex executable checks.** New jobs pin the checked absolute executable and its file identity.
+When a legacy queued job names bare `codex`, the runner resolves it on PATH,
+checks it and launches the resulting absolute path. The runner rechecks the
+path and available file identity immediately before launch. This check assumes
+the trusted installation is stable while the OS opens the executable.
+Group-writable paths use local
+`SYS_GID_MAX` and `GID_MIN` limits in `/etc/login.defs` when available.
+Root and the current user's primary group are the fallback. (origin: #414 · 2026-12-28)
+
+
 Exit codes of `wait`: `0` every job succeeded; `1` a job `failed`, `timed_out` or
 was `lost` (its runner died without a result), or reported `usage_limit`; `2` usage error, unknown job id or
 an unusable job store; `75` the wait timed out and the job is still `running`.
