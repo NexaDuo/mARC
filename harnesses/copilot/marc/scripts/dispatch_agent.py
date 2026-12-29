@@ -3668,7 +3668,7 @@ def _main_wait(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="dispatch_agent.py wait",
         description=("Block until dispatch job(s) finish. Exit 0 all succeeded, 1 any failed/"
-                     "timed_out/usage_limit/cancelled/lost, 2 usage error or unknown job, 75 still running: call wait again."),
+                     "timed_out/usage_limit/cancelled/lost/unknown, 2 invalid input or job ID, 75 still running: call wait again."),
     )
     parser.add_argument("job_ids", nargs="+")
     parser.add_argument("--timeout", type=float, default=DEFAULT_WAIT_TIMEOUT,

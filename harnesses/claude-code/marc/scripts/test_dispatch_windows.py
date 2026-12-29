@@ -207,6 +207,8 @@ class WindowsDispatch(unittest.TestCase):
         job = json.loads(run.stdout)
         self.handles_for_fixture()
         cli = [sys.executable, str(Path(dispatch.__file__).resolve())]
+        help_text = subprocess.check_output([*cli, "wait", "--help"], text=True, timeout=10)
+        self.assertIn("cancelled/lost/unknown", help_text)
         wait = subprocess.run(
             [*cli, "wait", job["job_id"], "--timeout", "0", "--store", str(self.store)],
             capture_output=True, text=True, timeout=15,
