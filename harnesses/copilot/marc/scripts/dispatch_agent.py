@@ -2100,7 +2100,19 @@ def _is_test_invocation(command: str) -> bool:
     if not argv or any(char in command for char in ";&|<>$`\n"):
         return False
     program, args = os.path.basename(argv[0]), argv[1:]
-    if {"-h", "--help", "--version", "--collect-only", "--co", "--show-only", "-N"}.intersection(args):
+    # Exclude option forms known to inspect, list, compile, or skip tests.
+    inspection_flags = {
+        "cargo": {"--no-run", "--list"},
+        "ctest": {"-N", "--show-only"},
+        "dotnet": {"-t", "--list-tests"},
+        "go": {"-c", "-list"},
+        "make": {"-n", "--dry-run", "--just-print", "--recon", "-q", "--question"},
+        "mvn": {"-DskipTests", "-Dmaven.test.skip"},
+    }
+    options = {arg.split("=", 1)[0] for arg in args}
+    if options & ({"-h", "--help", "-V", "--version", "--collect-only", "--co",
+                   "--fixtures", "--fixtures-per-test", "--setup-plan", "--setup-only"}
+                  | inspection_flags.get(program, set())):
         return False
     if program in ("pytest", "ctest"):
         return True
@@ -2197,7 +2209,7 @@ def _run_audit_metrics(result: dict) -> dict:
         tools.add(ident)
     if intact and completed and not pending and result.get("success") is True:
         metrics["tool_calls"] = len(tools)
-        # Positive values are counts of recognized commands, a lower bound.
+        # Positive values are estimated counts of recognized commands.
         # No identified test among unclassified commands does not establish zero.
         if tests or not unclassified_command:
             metrics["test_invocations"] = len(tests)
@@ -2224,8 +2236,8 @@ def _dispatch_audit_enabled(prepared: dict, cwd: Path) -> bool:
     return isinstance(config, dict) and config.get("enabled") is True
 
 
-def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
-                           *, detached: bool = False) -> None:
+def _record_dispatch_audit(result: dict, cwd: Optional[Path], started: float, run_id: str,
+                           *, job_store: Optional[Path] = None) -> None:
     """Record only allowlisted run metadata for an opted-in external writer."""
     role = result.get("role")
     role = CANONICAL_ROLES.get(role) if isinstance(role, str) else None
@@ -2237,7 +2249,7 @@ def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
         row = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
             "started_at": started,
-            "job_id" if detached else "run_id": run_id,
+            "job_id" if job_store is not None else "run_id": run_id,
             "step": "dispatch",
             "harness": harness,
             "role": role,
@@ -2246,14 +2258,15 @@ def _record_dispatch_audit(result: dict, cwd: Path, started: float, run_id: str,
             "usage": "available" if any(key.endswith("_tokens") for key in metrics) else "unavailable",
             **metrics,
         }
-        directory = jobs_root(cwd).parent / "usage"
+        store = job_store if job_store is not None else jobs_root(cwd)
+        directory = store.parent / "usage"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or (
             hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077)
         ):
             raise OSError("unsafe dispatch audit directory")
-        name = f"job-{run_id}.json" if detached else f"{run_id}.json"
+        name = f"job-{run_id}.json" if job_store is not None else f"{run_id}.json"
         _write_json_atomic(directory / name, row)
     except (OSError, ValueError, OverflowError):
         print("[mARC dispatch] warning: dispatch audit unavailable", file=sys.stderr)
@@ -2894,7 +2907,7 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
         meta = _read_json(job_dir / "job.json") or {}
         started = meta.get("started_at")
         if type(started) in (int, float) and 0 <= started < _INT_CAP:
-            _record_dispatch_audit(result, Path.cwd(), started, job_dir.name, detached=True)
+            _record_dispatch_audit(result, None, started, job_dir.name, job_store=root)
     return EXIT_OK
 
 

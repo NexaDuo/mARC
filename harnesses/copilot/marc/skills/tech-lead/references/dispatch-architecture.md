@@ -29,17 +29,17 @@ the number of issues matching a trigger are unknown to this report.
 The trusted decision marker remains the evidence of posted advice.
 (origin: #396 · 2026-12-18)
 
-On Python 3.11+ with `[telemetry] enabled = true` in the checkout, writer
-dispatches record a compact per-run audit in the clone's mARC `usage/` directory. Detached
-runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
-The runner publishes the terminal job result before writing the best-effort
-audit. A runner interrupted before publication can leave no audit. Job pruning
-does not remove these opt-in ledger entries. Audit files have their own read
-limit and contain only usage metadata and the outcome. Use `dispatch_role_usage.py --runs`
-with the normal report window for both kinds. Token and command counters
-without structured evidence are unavailable. Antigravity JSON exposes token
-counts but no tool or test events. Codex test counts are a lower bound from
-recognized command events. An unclassified command means zero tests cannot
-be confirmed. The report counts malformed or unreadable ledger entries as
-skipped audits. Pipeline task usage stays in its
-existing ledger. (origin: #376 · 2026-12-21)
+On Python 3.11+, a TOML boolean `[telemetry] enabled = true` in the checkout
+opts writers into a per-run audit in the clone's mARC `usage/` directory.
+Detached runs use `job-<job_id>.json`; synchronous runs use `<run_id>.json`.
+The runner publishes the terminal job result before attempting the audit.
+An immediate report can omit that audit, and an interruption before the audit
+write can leave the entry absent. Job pruning does not remove ledger entries.
+
+Use `dispatch_role_usage.py --runs` to read both kinds in the normal report
+window. Codex input includes cache reads; Claude and Antigravity report those
+separately. Antigravity JSON has no tool or test events. Codex test counts
+estimate recognized test-runner command events. They do not establish that any
+individual tests ran. Unclassified commands prevent an inferred zero. The
+report counts malformed or unreadable ledger entries as skipped audits.
+Pipeline task usage stays in its existing ledger. (origin: #376 · 2026-12-21)

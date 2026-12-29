@@ -2945,11 +2945,11 @@ def test_dispatch_run_audit():
             ledger = (jobs.parent / "usage" / f"{ident}.json").read_text()
             check("[redacted]" not in ledger and "private prompt" not in ledger,
                   "audit ledger excludes transcript content")
-            da._record_dispatch_audit(result, cwd, 1.0, ident, detached=True)
+            da._record_dispatch_audit(result, None, 1.0, ident, job_store=jobs)
             job_audit = jobs.parent / "usage" / f"job-{ident}.json"
             check(json.loads(job_audit.read_text())["job_id"] == ident, "detached audit uses the job ID")
             no_usage = {"role": "dev", "harness": "antigravity", "stdout": "no structured output"}
-            da._record_dispatch_audit(no_usage, cwd, 1.0, ident, detached=True)
+            da._record_dispatch_audit(no_usage, None, 1.0, ident, job_store=jobs)
             row = json.loads(job_audit.read_text())
             check(row["usage"] == "unavailable" and "input_tokens" not in row,
                   "missing usage is explicit without zeros")
@@ -3025,6 +3025,15 @@ def test_dispatch_run_audit():
                       and [row["job_id"] for row in expanded["runs"]] == [result_path.parent.name],
                       "result at the legacy read limit contributes to both reports")
 
+def test_dispatch_audit_metrics():
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+    from unittest.mock import patch
+
+    for command in ("cargo test --no-run", "cargo test -- --list", "go test -c",
+                    "dotnet test --list-tests", "make test -n", "make test --dry-run",
+                    "pytest --fixtures", "pytest -V", "mvn test -DskipTests=true"):
+        check(not da._is_test_invocation(command), f"non-running test command is unclassified: {command}")
     events = [
         {"type": "turn.started"},
         {"type": "item.started", "item": {"id": "x", "type": "command_execution"}},
@@ -3231,6 +3240,7 @@ def _run_all() -> int:
     test_codex_usage_limit_status()
     test_dispatch_role_usage()
     test_dispatch_run_audit()
+    test_dispatch_audit_metrics()
 
     if _failures:
         print(f"\n{len(_failures)} failure(s):")
