@@ -37,6 +37,16 @@ env:
   COPILOT_CLI_VERSION: "1.0.72"
 
 jobs:
+  dispatch-usage-windows:
+    name: Dispatch — Windows role-usage readback
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python core/scripts/test_dispatch_role_usage_windows.py
+
   # ---------------------------------------------------------------------------
   # Tier 1 — structural. Hard gate, no secret, no `claude` install needed except
   # for `plugin validate`.
@@ -1492,6 +1502,16 @@ jobs:
           done
           echo "Upgrade path: plugin successfully upgrades from main release to PR version."
 
+  task-pipeline-windows:
+    name: Task pipeline — Windows timeout cleanup
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python core/scripts/test_task_pipeline_windows_timeout.py
+
   schtasks-preview-windows:
     name: Director — Windows schtasks preview
     runs-on: windows-latest
@@ -1513,3 +1533,14 @@ jobs:
         with:
           node-version: '22'
       - run: node --test launcher/
+
+  director-windows:
+    name: Director — Windows schedule state
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Exercise native ACLs and schedule locks
+        run: python core/scripts/test_director_schedule.py WindowsStateIO
