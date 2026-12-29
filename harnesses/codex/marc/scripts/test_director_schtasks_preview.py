@@ -52,7 +52,10 @@ class SchedulePreviewTests(unittest.TestCase):
             for shell in (["cmd.exe", "/d", "/v:on", "/c"],
                           ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]):
                 with self.subTest(shell=shell[0]):
-                    result = subprocess.run([*shell, line], capture_output=True, text=True, timeout=15)
+                    # PowerShell's -Command wrapper otherwise maps a native
+                    # nonzero exit to 1 instead of returning what the shell saw.
+                    script = line if shell[0] == "cmd.exe" else line + "; exit $LASTEXITCODE"
+                    result = subprocess.run([*shell, script], capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 7, result.stderr)
                     self.assertEqual(json.loads(result.stdout), markers)
 
