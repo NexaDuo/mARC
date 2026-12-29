@@ -47,8 +47,12 @@ class SchedulePreviewTests(unittest.TestCase):
         with patch.object(schedule.os, "name", "posix"):
             preview = schedule.backend_lines(*args, "x" * 270, "binding")
             self.assertIn("Reprint on native Windows", preview["note"])
-        with self.assertRaisesRegex(schedule.Refused, "expand environment variables"):
-            schedule.backend_lines(*args, r"C:\%TEMP%\state", "binding")
+        for state, binding in ((r"C:\%TEMP%\state", "binding"),
+                               (r"C:\50% done\state", r"C:\50% done\binding.json")):
+            with self.assertRaisesRegex(schedule.Refused, "expand environment variables"):
+                schedule.backend_lines(*args, state, binding)
+        with self.assertRaisesRegex(schedule.Refused, "spec has characters"):
+            schedule.backend_lines("s1", '/SC ONEVENT /MO "event query"', "schtasks", "UTC", "state", "binding")
         onevent = schedule.backend_lines("s1", "/SC ONEVENT /EC System", "schtasks", "UTC", "state", "binding")
         self.assertIn("/EC", onevent["install_argv"])
         for extra in ("/TR alt", "-s remote"):
@@ -66,15 +70,23 @@ class SchedulePreviewTests(unittest.TestCase):
             markers = [r'C:\state & data !caret^ %SystemRoot%\owner\'s.txt',
                        'nested "quoted" action', "O’Brien ‘Alpha’ ‚Beta‛", "非ASCII", ""]
             line = schedule._windows_command_preview([sys.executable, str(probe), *markers])
+            lookup = schedule._windows_command_preview(["where.exe", "cmd.exe"])
+
+            def run(shell, command):
+                # PowerShell's -Command wrapper otherwise maps a native
+                # nonzero exit to 1 instead of returning what the shell saw.
+                script = command if shell[0] == "cmd.exe" else command + "; exit $LASTEXITCODE"
+                return subprocess.run([*shell, script], capture_output=True, text=True, timeout=15)
+
             for shell in (["cmd.exe", "/d", "/v:on", "/c"],
                           ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]):
                 with self.subTest(shell=shell[0]):
-                    # PowerShell's -Command wrapper otherwise maps a native
-                    # nonzero exit to 1 instead of returning what the shell saw.
-                    script = line if shell[0] == "cmd.exe" else line + "; exit $LASTEXITCODE"
-                    result = subprocess.run([*shell, script], capture_output=True, text=True, timeout=15)
+                    result = run(shell, line)
                     self.assertEqual(result.returncode, 7, result.stderr)
                     self.assertEqual(json.loads(result.stdout), markers)
+                    system = run(shell, lookup)
+                    self.assertEqual(system.returncode, 0, system.stderr)
+                    self.assertIn("cmd.exe", system.stdout.lower())
 
 
 if __name__ == "__main__":

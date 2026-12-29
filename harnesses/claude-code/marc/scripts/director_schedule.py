@@ -289,7 +289,7 @@ def backend_lines(sid, spec, backend, tz, sd, binding_path):
     python = os.path.abspath(sys.executable) if os.name == "nt" else "python.exe"
     cmd = subprocess.list2cmdline([python, *argv[1:]])
     if re.search(r"%[^%]+%", cmd):
-        raise Refused("schtasks may expand environment variables in action paths; use literal paths without %...%")
+        raise Refused("schtasks may expand environment variables between two separated percent signs in the action")
     units = len(cmd.encode("utf-16-le")) // 2
     if os.name == "nt" and units > 261:
         sizes = ", ".join(f"{name} {len(value.encode('utf-16-le')) // 2}" for name, value in
