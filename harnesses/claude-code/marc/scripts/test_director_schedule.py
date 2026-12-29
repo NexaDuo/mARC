@@ -185,7 +185,7 @@ class PlanTest(Base):
         self.assertFalse(self.sd.exists())
 
     def test_backends_and_guards(self):
-        for b, needle in (("systemd", "systemd-run"), ("schtasks", "schtasks /Create")):
+        for b, needle in (("systemd", "systemd-run"), ("schtasks", "powershell.exe -NoProfile")):
             d = self.plan(sid="b" + b, extra=("--backend", b, "--backend-spec", "/SC DAILY /ST 09:00"))
             self.assertIn(needle, d["os_entry_install_after_opt_in"])
         r = self.run_cli("plan", "--state-dir", str(self.sd), "--harness", "codex", "--server", "ws://box:7")
