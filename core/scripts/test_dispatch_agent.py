@@ -1183,6 +1183,233 @@ def _pid_gone(pid: int, within: float) -> bool:
     return False
 
 
+
+def test_cooperative_cancel_jobs() -> None:
+    import time
+    import dispatch_agent as da
+    import dispatch_role_usage as report
+
+    if da.fcntl is None:
+        return
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        repo = tmp / "repo"
+        _init_repo(repo)
+        (repo / "team.toml").write_text("[telemetry]\nenabled = true\n")
+        bin_dir = tmp / "bin"
+        _make_stub_bin(bin_dir, ["copilot", "codex"])
+        # This target ignores TERM so the runner must use its bounded KILL
+        # fallback. The fixture starts no unmanaged descendant.
+        stub = bin_dir / "codex"
+        stub.write_text(stub.read_text().replace("for key in", """if opts.get("ignore_term"):
+    import signal, subprocess
+    from pathlib import Path
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    wt = Path(os.environ["CODEX_HOME"]) / "worktrees" / "target"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "worktree", "add", "--detach", "-q", str(wt), "HEAD"], check=True)
+    (wt / "partial.txt").write_text("fixture")
+for key in""", 1))
+        env = _job_env(bin_dir)
+        env["CODEX_HOME"] = str(tmp / "codex-home")
+        job_root = repo / ".git" / "marc" / "jobs"
+        active = []
+        try:
+            for label, seconds, extra in (("target", 8, "ignore_term=1"), ("sibling", 2, "")):
+                pidfile = tmp / label
+                launch = _cli(["start", "--role", "dev", "--harness", "codex" if extra else "copilot",
+                               "--prompt", f"sleep={seconds} pidfile={pidfile} {extra}"], repo, env)
+                check(launch.returncode == 0, f"cancel fixture {label} starts")
+                if launch.returncode:
+                    return
+                job = json.loads(launch.stdout)
+                active.append(job["job_id"])
+                deadline = time.monotonic() + 3
+                while not pidfile.exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                check(pidfile.exists(), f"cancel fixture {label} entered the harness")
+            target, sibling = active
+            target_dir = job_root / target
+            meta_path = target_dir / "job.json"
+            data = json.loads(meta_path.read_text())
+            data["pid"] = int((tmp / "sibling").read_text())  # unrelated PID, never used
+            meta_path.write_text(json.dumps(data))
+            cancel = _cli(["cancel", target, "--timeout", "4"], repo, env)
+            result = json.loads((target_dir / "result.json").read_text())
+            check(cancel.returncode == 0 and json.loads(cancel.stdout)["status"] == "cancelled"
+                  and result["status"] == "cancelled" and result["success"] is False,
+                  "cooperative cancel reaps the TERM-resistant target and records cancelled")
+            if sys.version_info >= (3, 11):
+                audit = job_root.parent / "usage" / f"job-{target}.json"
+                deadline = time.monotonic() + 3
+                while not audit.exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                runs = report.report(job_root, 1, include_runs=True)["runs"]
+                check(any(row.get("job_id") == target and row["exit"] == 1 for row in runs),
+                      "opted-in cancelled writer retains a separate run audit")
+            partial_paths = result.get("partial_work", {}).get("worktrees", [])
+            check(len(partial_paths) == 1 and "partial.txt" in partial_paths[0]["git_status"],
+                  "cancel retains attributable partial work with the Codex writer result")
+            check(report.report(job_root, 1)["roles"]["dev"]["statuses"].get("cancelled") == 1,
+                  "role usage report preserves cancelled as a terminal status")
+            wait = _cli(["wait", target, "--timeout", "0"], repo, env)
+            check(wait.returncode == 1 and json.loads(wait.stdout)["status"] == "cancelled",
+                  "wait returns 1 for a cancelled job")
+            again = _cli(["cancel", target, "--timeout", "0"], repo, env)
+            check(again.returncode == 0 and json.loads(again.stdout)["status"] == "cancelled",
+                  "repeated cancel is idempotent")
+            done = _cli(["wait", sibling, "--timeout", "5"], repo, env)
+            check(done.returncode == 0 and not (job_root / sibling / da.CANCEL_NAME).exists(),
+                  "sibling runs to success even when its PID appears in target metadata")
+            complete = _cli(["cancel", sibling], repo, env)
+            check(complete.returncode == 0 and not (job_root / sibling / da.CANCEL_NAME).exists(),
+                  "cannot create a request for an already finished job")
+
+            legacy = job_root / "20261228-010000-aabbccdd"
+            legacy.mkdir(mode=0o700)
+            da._write_json_atomic(legacy / "job.json", {"job_id": legacy.name})
+            lock = legacy / da.LOCK_NAME
+            with lock.open("w") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                da.fcntl.flock(fh, da.fcntl.LOCK_EX)
+                old = _cli(["cancel", legacy.name, "--timeout", "0.1", "--store", str(job_root)], tmp, env)
+                check(old.returncode == 75 and json.loads(old.stdout)["status"] == "cancel_pending"
+                      and not (legacy / "result.json").exists(),
+                      "no confirmation from a legacy or stuck runner remains pending without a fabricated result")
+            missing = _cli(["cancel", legacy.name, "--timeout", "0"], repo, env)
+            check(missing.returncode == 1 and json.loads(missing.stdout)["status"] == "lost",
+                  "cancel reports a released lock without a terminal result as lost")
+            import threading
+
+            ignored = job_root / "20261228-010002-aabbccdd"
+            ignored.mkdir(mode=0o700)
+            da._write_json_atomic(ignored / "job.json", {"job_id": ignored.name})
+
+            def finish_without_cancelling():
+                stop = time.monotonic() + 3
+                while not (ignored / da.CANCEL_NAME).exists() and time.monotonic() < stop:
+                    time.sleep(0.025)
+                if (ignored / da.CANCEL_NAME).exists():
+                    da._write_json_atomic(ignored / "result.json", {"success": True, "status": "succeeded"})
+
+            with (ignored / da.LOCK_NAME).open("w") as owner:
+                os.fchmod(owner.fileno(), 0o600)
+                da.fcntl.flock(owner, da.fcntl.LOCK_EX)
+                observer = threading.Thread(target=finish_without_cancelling)
+                observer.start()
+                try:
+                    outcome = _cli(["cancel", ignored.name, "--timeout", "3"], repo, env)
+                finally:
+                    observer.join()
+            check(outcome.returncode == 1 and json.loads(outcome.stdout)["status"] == "succeeded",
+                  "legacy success after a request reports the job result without confirming cancellation")
+            finishing = job_root / "20261228-010003-aabbccdd"
+            finishing.mkdir(mode=0o700)
+            da._write_json_atomic(finishing / "job.json", {"job_id": finishing.name})
+            with (finishing / da.LOCK_NAME).open("w") as owner, (finishing / da.CANCEL_CONTROL).open("w") as control:
+                os.fchmod(owner.fileno(), 0o600)
+                os.fchmod(control.fileno(), 0o600)
+                da.fcntl.flock(owner, da.fcntl.LOCK_EX)
+                da.fcntl.flock(control, da.fcntl.LOCK_EX)
+                busy_cancel = _cli(["cancel", finishing.name, "--timeout", "0"], repo, env)
+                check(busy_cancel.returncode == 75 and not json.loads(busy_cancel.stdout)["request_registered"],
+                      "control timeout returns pending with an unregistered request")
+                with subprocess.Popen([sys.executable, SCRIPT, "cancel", finishing.name, "--timeout", "3"],
+                                      cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) as caller:
+                    time.sleep(0.15)
+                    check(caller.poll() is None and not (finishing / da.CANCEL_NAME).exists(),
+                          "cancel cannot race past a runner publishing its result")
+                    da._write_json_atomic(finishing / "result.json", {"success": True, "status": "succeeded"})
+                    da.fcntl.flock(control, da.fcntl.LOCK_UN)
+                    out, _ = caller.communicate(timeout=5)
+            check(caller.returncode == 0 and json.loads(out)["status"] == "succeeded"
+                  and not (finishing / da.CANCEL_NAME).exists(),
+                  "terminal publication wins before marker creation and needs no cancellation")
+            started_file = tmp / "busy"
+            launch = _cli(["start", "--role", "dev", "--harness", "copilot",
+                           "--prompt", f"sleep=1 pidfile={started_file}"], repo, env)
+            check(launch.returncode == 0, "control-lock fixture runner starts")
+            if launch.returncode == 0:
+                busy = json.loads(launch.stdout)["job_id"]
+                active.append(busy)
+                busy_dir = job_root / busy
+                control_fd = os.open(busy_dir / da.CANCEL_CONTROL, os.O_WRONLY | os.O_CREAT, 0o600)
+                with os.fdopen(control_fd, "w") as holder:
+                    da.fcntl.flock(holder, da.fcntl.LOCK_EX)
+                    waited = _cli(["wait", busy, "--timeout", "9"], repo, env)
+                    busy_result = json.loads((busy_dir / "result.json").read_text())
+                check(waited.returncode == 0 and busy_result.get("cancel_coordination") == "unavailable"
+                      and busy_result["status"] == "succeeded" and "stub-report: done" in busy_result["stdout"],
+                      "a stalled control lock cannot discard the runner's full terminal result")
+            large = job_root / "20261228-010004-aabbccdd"
+            large.mkdir(mode=0o700)
+            da._write_json_atomic(large / "job.json", {"job_id": large.name})
+            (large / da.LOCK_NAME).touch(mode=0o600)
+            with (large / "result.json").open("wb") as full:
+                os.fchmod(full.fileno(), 0o600)
+                full.write(b'{"success":false,"cancelled":true}')
+                for _ in range(33):
+                    full.write(b" " * (1024 * 1024))
+            old_large = _cli(["cancel", large.name, "--timeout", "0"], repo, env)
+            check(old_large.returncode == 0 and json.loads(old_large.stdout)["status"] == "finished",
+                  "oversized legacy result remains terminal without loading its full output")
+            da._write_json_atomic(large / da.CANCEL_TERMINAL, {"job_id": large.name, "status": "cancelled"})
+            new_large = _cli(["cancel", large.name, "--timeout", "0"], repo, env)
+            check(new_large.returncode == 0 and json.loads(new_large.stdout)["status"] == "cancelled"
+                  and not (large / da.CANCEL_NAME).exists(),
+                  "bounded status metadata handles oversized cancelled result without creating a request")
+            outside = tmp / "outside"
+            outside.mkdir()
+            alias = job_root / "20261228-010001-aabbccdd"
+            alias.symlink_to(outside, target_is_directory=True)
+            bad = _cli(["cancel", alias.name, "--timeout", "0"], repo, env)
+            check(bad.returncode == 2 and not list(outside.iterdir()), "cancel refuses symlinked job directories")
+        finally:
+            # Fixture jobs are bounded, and only these exact IDs are waited.
+            if active:
+                _cli(["wait", *active, "--timeout", "10"], repo, env)
+
+def test_cancel_group_exits_on_term() -> None:
+    import signal
+    import dispatch_agent as da
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    if da.fcntl is None:
+        return
+    cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        cancelled = False
+        try:
+            da._cancel_own_group(proc, cmd, 10)
+        except da._RunnerCancelled as result:
+            cancelled = result.failure is None
+        check(cancelled and proc.returncode == -signal.SIGTERM,
+              "TERM-responsive child is reaped as cancelled")
+    # Model XNU's EPERM for a zombie-only group using an inert fake process.
+    cases = (
+        (None, PermissionError(), [ProcessLookupError()], True),
+        (PermissionError(), PermissionError(), [None, ProcessLookupError()], True),
+        (None, PermissionError(), [PermissionError()] * 5, False),
+    )
+    for term, kill, probes, confirm in cases:
+        fake = SimpleNamespace(pid=100, returncode=-signal.SIGTERM)
+        output = subprocess.TimeoutExpired(cmd, 10, output="fixture", stderr="")
+        with (patch.object(da.sys, "platform", "darwin"),
+              patch.object(da.os, "killpg", side_effect=[term, kill, *probes]) as signals,
+              patch.object(da.time, "sleep"), patch.object(da, "_reap_after_kill", return_value=output)):
+            result = None
+            try:
+                da._cancel_own_group(fake, cmd, 10)
+            except da._RunnerCancelled as cancelled:
+                result = cancelled
+            check(result is not None and result.stdout == "fixture" and (result.failure is None) == confirm
+                  and [call.args[1] for call in signals.call_args_list] == [signal.SIGTERM, signal.SIGKILL, *([0]*len(probes))],
+                  "Darwin cancellation confirms absence with bounded probes and retains the output")
+
+
 def test_start_wait_jobs() -> None:
     """start/wait detached jobs with a real stub subprocess (#352)."""
     import signal
@@ -3239,6 +3466,14 @@ def test_job_retention():
             return path
 
         old = make_job(1)
+        (old / da.CANCEL_NAME).touch()
+        (old / da.CANCEL_CONTROL).touch()
+        (old / da.CANCEL_TERMINAL).write_text(json.dumps({"job_id": old.name, "status": "cancelled"}))
+        old_result = old / "result.json"
+        then = old_result.stat().st_mtime
+        old_result.write_text(json.dumps({"job_id": old.name, "status": "cancelled",
+                                          "success": False, "exit_code": 1, "cancelled": True}))
+        os.utime(old_result, (then, then))
         running = make_job(2)
         recent = make_job(3, age=1)
         lost = make_job(4, result=False)
@@ -3263,8 +3498,12 @@ def test_job_retention():
             da.fcntl.flock(held, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
             check(da.prune_jobs(root, dry_run=True)["jobs"] == [old.name] and old.exists(),
                   "retention dry-run reports only eligible old jobs")
+            with (old / da.CANCEL_CONTROL).open("rb") as control:
+                da.fcntl.flock(control, da.fcntl.LOCK_EX | da.fcntl.LOCK_NB)
+                check(da.prune_jobs(root)["jobs"] == [] and old.exists(),
+                      "retention defers a job with held cancellation control")
             check(da.prune_jobs(root)["jobs"] == [old.name] and not old.exists(),
-                  "retention removes old terminal jobs")
+                  "retention removes a cancelled terminal job and its coordination files")
         check(all((p / "spec.json").exists() for p in
                   (running, recent, lost, unknown, malformed, linked, wrong_type, contradictory)),
               "retention preserves running, recent, lost, unexpected and malformed jobs")
@@ -3331,6 +3570,8 @@ def _run_all() -> int:
     test_codex_readonly_opt_in()
     test_model_matrix_385()
     test_start_wait_jobs()
+    test_cooperative_cancel_jobs()
+    test_cancel_group_exits_on_term()
     test_job_retention()
     test_arch_role_388()
     test_codex_writer_timeout_sandbox_partial_401()

@@ -23,11 +23,14 @@ Detached jobs (#352): start a dispatch without blocking, then wait with one call
          #323 read-only guard run before anything is spawned (refusal exits 2, no job).
     python3 dispatch_agent.py wait <job_id>... [--timeout S] [--any] [--store DIR]
       -> silent while blocking; then one JSON line per job: job_id, status
-         (succeeded|failed|timed_out|usage_limit|running|lost), exit_code, duration_sec, result_path.
+         (succeeded|failed|timed_out|usage_limit|cancelled|running|lost), exit_code, duration_sec, result_path.
          usage_limit includes retry_at when Codex supplies it.
-         Exit 0 all succeeded; 1 any failed/timed_out/usage_limit/lost (others may still be
+         Exit 0 all succeeded; 1 any failed/timed_out/usage_limit/cancelled/lost (others may still be
          running); 2 usage error, unknown job id or unusable job store; 75 timeout
          reached with job(s) still running (call wait again).
+    python3 dispatch_agent.py cancel <job_id> [--timeout S] [--store DIR]
+      -> requests cooperative cancellation, waits for a result, and never uses saved PIDs.
+         Exit 0 cancelled/already terminal, 1 unconfirmed/lost, 2 usage, 75 pending.
     The full dispatch() result JSON is written atomically to result_path, under
     $(git rev-parse --git-common-dir)/marc/jobs/<job_id>/ (outside every working tree),
     or ${XDG_STATE_HOME:-~/.local/state}/marc/jobs/ outside a git repository.
@@ -100,7 +103,7 @@ Routing resolution:
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+import contextlib
 import atexit
 import json
 import math
@@ -115,6 +118,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from functools import partial
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -1829,7 +1833,7 @@ def _codex_managed_root() -> str:
 
 
 def _collect_partial_work(before: Optional[set], started_at: Optional[float] = None) -> Dict[str, Any]:
-    """After a Codex timeout: worktrees that appeared during the run, never silently dropped (#401).
+    """Worktrees that appeared before a Codex timeout or cancellation (#401, #496).
 
     A new worktree whose realpath is under the managed root (`realpath(${CODEX_HOME:-~/.codex})
     /worktrees`, compared by path prefix) AND whose directory was created after the run
@@ -1859,7 +1863,7 @@ def _collect_partial_work(before: Optional[set], started_at: Optional[float] = N
     candidates = [{"path": p, "attributed": False} for p in others]
     if not managed and not candidates:
         return {"worktrees": [], "candidates": [],
-                "note": "no new git worktree appeared during the run; Codex may have timed out "
+                "note": "no new git worktree appeared during the run; Codex may have stopped "
                         "before creating it"}
     if len(managed) != 1:
         candidates = [{"path": p, "attributed": False} for p in managed + others]
@@ -2376,6 +2380,17 @@ def execute_prepared(
                 result.update({"usage_limit": True,
                                "retry_at": reset.group(1).strip() if reset else None,
                                "error": limit})
+    except _RunnerCancelled as e:
+        def as_text(value):
+            return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+
+        stdout = as_text(e.stdout)
+        result.update(exit_code=1, stdout=stdout, stderr=as_text(e.stderr),
+                      success=False, cancelled=e.failure is None, error=str(e),
+                      duration_sec=round(time.time() - start_time, 3))
+        if codex_writer and e.spawned:
+            result["partial_work"] = _collect_partial_work(worktrees_before, start_time)
+        result.update(_parse_harness_output(result.get("harness"), stdout))
     except subprocess.TimeoutExpired as e:
         duration = time.time() - start_time
         stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -2442,6 +2457,13 @@ EXIT_STILL_RUNNING = 75
 _JOB_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 DEFAULT_WAIT_TIMEOUT = 25.0
 LOCK_NAME = "lock"
+CANCEL_NAME = "cancel.request"
+CANCEL_CONTROL = "cancel.lock"
+CANCEL_TERMINAL = "terminal.json"
+MAX_CANCEL_RESULT_BYTES = 32 * 1024 * 1024
+DEFAULT_CANCEL_TIMEOUT = 5.0
+CANCEL_POLL = 0.25
+CANCEL_GRACE = 0.5
 DEFAULT_JOB_RETENTION_DAYS = 7
 _MAX_PRUNE_RESULT_BYTES = 32 * 1024 * 1024
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -2455,9 +2477,15 @@ class _RunnerTerminated(Exception):
     """The runner received a termination signal while the harness was running."""
 
 
+
+class _RunnerCancelled(Exception):
+    def __init__(self, stdout="", stderr="", *, spawned=False, failure=None):
+        super().__init__(failure or "dispatch cancelled by operator")
+        self.stdout, self.stderr, self.spawned, self.failure = stdout, stderr, spawned, failure
+
 def _require_flock() -> None:
     if fcntl is None:
-        raise JobStoreError("start/wait need POSIX flock, which this platform does not provide")
+        raise JobStoreError("start/wait/cancel need POSIX flock, which this platform does not provide")
 
 
 def jobs_root(cwd: Optional[Path] = None) -> Path:
@@ -2487,19 +2515,19 @@ def _new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + os.urandom(4).hex()
 
 
-def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, data: Dict[str, Any], *, dir_fd: Optional[int] = None) -> None:
     """Write JSON via a fresh temp file + fsync + rename; readers never see a partial file."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(str(tmp), str(path))
+        os.replace(str(tmp), str(path), src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
         try:
-            os.unlink(str(tmp))
+            os.unlink(str(tmp), dir_fd=dir_fd)
         except OSError:
             pass
         raise
@@ -2539,7 +2567,123 @@ def _lock_state(job_dir: Path) -> str:
         os.close(fd)
 
 
+
+def _require_cancel_access() -> None:
+    _require_flock()
+    if not _O_NOFOLLOW or not getattr(os, "O_DIRECTORY", 0) or os.open not in os.supports_dir_fd:
+        raise JobStoreError("cancel requires descriptor-relative POSIX job storage")
+
+
+def _cancel_directory(root: Path, job_id: str) -> int:
+    """Open the precise user-owned job directory without following its name as a link."""
+    _require_cancel_access()
+    if not _valid_job_id(job_id):
+        raise JobStoreError("invalid job id")
+    flags = os.O_RDONLY | os.O_DIRECTORY | _O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        root_fd = os.open(root, flags)
+        stack.callback(os.close, root_fd)
+        job_fd = os.open(job_id, flags, dir_fd=root_fd)
+        stack.callback(os.close, job_fd)
+        for fd in (root_fd, job_fd):
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise JobStoreError("job directories must be operator-owned and not writable by others")
+        return os.dup(job_fd)
+
+
+@contextlib.contextmanager
+def _cancel_file(job_fd: int, name: str, flags: int = os.O_RDONLY):
+    fd = os.open(name, flags | _O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=job_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise JobStoreError(f"unsafe job record {name}")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _cancel_record(job_fd: int, name: str, limit: int) -> Optional[dict]:
+    try:
+        with _cancel_file(job_fd, name) as fd:
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                raw = stream.read(limit + 1)
+    except FileNotFoundError:
+        return None
+    if len(raw) > limit:
+        raise JobStoreError(f"job record {name} exceeds the read limit")
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise JobStoreError(f"invalid job record {name}") from error
+    if not isinstance(value, dict):
+        raise JobStoreError(f"invalid job record {name}")
+    return value
+
+
+
+def _cancel_result_status(job_fd: int, job_id: str) -> Optional[str]:
+    # Current runners stage the small status first, and then commit result.json.
+    # A status alone is never terminal. Legacy jobs may have only the full log.
+    try:
+        with _cancel_file(job_fd, "result.json") as result_fd:
+            size = os.fstat(result_fd).st_size
+    except FileNotFoundError:
+        return None
+    status = _cancel_record(job_fd, CANCEL_TERMINAL, 4096)
+    if status is not None and status.get("job_id") == job_id and status.get("status") in (
+            "cancelled", "succeeded", "timed_out", "usage_limit", "failed"):
+        return status["status"]
+    if size > MAX_CANCEL_RESULT_BYTES:
+        return "finished"  # a legacy result is present, but its status cannot be read within the bound
+    result = _cancel_record(job_fd, "result.json", MAX_CANCEL_RESULT_BYTES)
+    return _status_of_result(result) if result is not None else None
+
+def _has_cancel_request(job_fd: Optional[int]) -> bool:
+    if job_fd is None:
+        return False
+    try:
+        with _cancel_file(job_fd, CANCEL_NAME) as fd:
+            return os.fstat(fd).st_size == 0
+    except (OSError, JobStoreError):
+        return False
+
+
+def _publish_cancel_request(job_fd: int) -> None:
+    try:
+        with _cancel_file(job_fd, CANCEL_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL):
+            pass
+    except FileExistsError:
+        if not _has_cancel_request(job_fd):
+            raise JobStoreError("unsafe cancellation request")
+
+
+def _cancel_lock_held(lock_fd: int) -> bool:
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return False
+
+
+def _lock_cancel_control(fd: int, deadline: float) -> bool:
+    """Synchronize request creation with terminal publication for current runners."""
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.025, remaining))
+
 def _status_of_result(result: Dict[str, Any]) -> str:
+    if result.get("cancelled") is True:
+        return "cancelled"
     if result.get("success"):
         return "succeeded"
     if result.get("timed_out") is True:
@@ -2564,7 +2708,7 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
         root_fd = os.open(root, dir_flags)
     except FileNotFoundError:
         return report
-    with ExitStack() as store:
+    with contextlib.ExitStack() as store:
         store.callback(os.close, root_fd)
         root_info = os.fstat(root_fd)
         if root_info.st_uid != os.getuid() or root_info.st_mode & 0o022:
@@ -2576,7 +2720,7 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                 continue
             mutating = False
             try:
-                with ExitStack() as job:
+                with contextlib.ExitStack() as job:
                     dfd = os.open(name, dir_flags, dir_fd=root_fd)
                     job.callback(os.close, dfd)
                     info = os.fstat(dfd)
@@ -2611,7 +2755,9 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                     if not os.path.samestat(info, current):
                         continue
                     names = set(os.listdir(dfd))
-                    known = {"spec.json", "job.json", "runner.log", "result.json", LOCK_NAME}
+                    payload = ("spec.json", "job.json", "runner.log",
+                               CANCEL_NAME, CANCEL_CONTROL, CANCEL_TERMINAL)
+                    known = {*payload, "result.json", LOCK_NAME}
                     if names - known or not {"result.json", LOCK_NAME} <= names:
                         continue
                     entries = {filename: os.stat(filename, dir_fd=dfd, follow_symlinks=False)
@@ -2624,12 +2770,18 @@ def prune_jobs(root: Path, older_than: float = DEFAULT_JOB_RETENTION_DAYS,
                             or not os.path.samestat(result_info, entries["result.json"])
                             or result_info.st_mtime_ns != entries["result.json"].st_mtime_ns):
                         continue
+                    if CANCEL_CONTROL in entries:
+                        control = os.open(CANCEL_CONTROL, file_flags, dir_fd=dfd)
+                        job.callback(os.close, control)
+                        if not os.path.samestat(os.fstat(control), entries[CANCEL_CONTROL]):
+                            continue
+                        fcntl.flock(control, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     if not dry_run:
                         mutating = True
                         # Keep the visible job eligible for retry until all
                         # payload files are gone. Then move just the terminal
                         # result and lock out of the visible namespace together.
-                        for filename in ("spec.json", "job.json", "runner.log"):
+                        for filename in payload:
                             if filename in entries:
                                 os.unlink(filename, dir_fd=dfd)
                         current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
@@ -2796,11 +2948,63 @@ def _set_pdeathsig() -> None:
             pass
 
 
+def _cancel_own_group(proc: "subprocess.Popen[str]", cmd: List[str], timeout: Optional[float]) -> None:
+    """Terminate the child's process group before reaping its reserved leader PID."""
+    global _HARNESS_PGID
+    _HARNESS_PGID = None  # disable the separate external-signal handler during teardown
+    verify_gone = False
+    failure = None
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                if sys.platform != "darwin":
+                    raise
+                # Darwin can report EPERM for a group containing only zombies.
+                # Defer confirmation until after the final signal and the reap.
+                verify_gone = True
+            if sig == signal.SIGTERM:
+                # Do not poll or wait on the leader before the last signal.
+                time.sleep(CANCEL_GRACE)
+    except OSError:
+        # The leader has not been reaped and its PID still pins the group.
+        _killpg_quiet(proc.pid, signal.SIGKILL)
+        failure = "operator cancellation could not signal the child group"
+    output = _reap_after_kill(proc, cmd, timeout)
+    if proc.returncode is None:
+        failure = failure or "operator cancellation could not confirm the child exited"
+    elif verify_gone and not _cancel_group_is_gone(proc.pid):
+        failure = failure or "operator cancellation could not confirm the group exited"
+    raise _RunnerCancelled(output.stdout, output.stderr, spawned=True, failure=failure)
+
+
+def _cancel_group_is_gone(pgid: int) -> bool:
+    # Probe only; once reaped we no longer own the numeric group ID.
+    for attempt in range(5):
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        except OSError:
+            return False
+        if attempt < 4:
+            time.sleep(0.05)
+    return False
+
+
 def _run_in_own_group(cmd: List[str], capture_output: bool = True, text: bool = True,
                       timeout: Optional[float] = None,
-                      env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
+                      env: Optional[Dict[str, str]] = None,
+                      cancel_fd: Optional[int] = None) -> "subprocess.CompletedProcess[str]":
     """subprocess.run()-compatible runner that puts the harness in its own process group."""
     global _HARNESS_PGID
+    if _has_cancel_request(cancel_fd):
+        raise _RunnerCancelled()
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, start_new_session=True, env=env,
@@ -2812,13 +3016,29 @@ def _run_in_own_group(cmd: List[str], capture_output: bool = True, text: bool = 
             if _TERM_PENDING is not None:
                 # Signalled before the harness started: don't let it run.
                 raise _RunnerTerminated(f"runner terminated by signal {_TERM_PENDING}")
-            out, err = proc.communicate(timeout=timeout)
+            if cancel_fd is None:
+                out, err = proc.communicate(timeout=timeout)
+            else:
+                deadline = time.monotonic() + timeout if timeout is not None else math.inf
+                while True:
+                    if _has_cancel_request(cancel_fd):
+                        _cancel_own_group(proc, cmd, timeout)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    try:
+                        out, err = proc.communicate(timeout=min(CANCEL_POLL, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            raise
         except subprocess.TimeoutExpired:
             _kill_harness_group(signal.SIGKILL)
             raise _reap_after_kill(proc, cmd, timeout)
         except BaseException:
-            _kill_harness_group(signal.SIGKILL)
-            proc.wait()
+            if _HARNESS_PGID is not None:
+                _kill_harness_group(signal.SIGKILL)
+                proc.wait()
             raise
         return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     finally:
@@ -2958,25 +3178,51 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
             _PRCTL = ctypes.CDLL(None, use_errno=True).prctl
         except Exception:
             _PRCTL = None
+    # Keep child leaders waitable so their PIDs cannot be reused before
+    # cancellation finishes signalling the group.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, _on_term_signal)
     atexit.register(_kill_harness_group)
 
     spec = _read_json(job_dir / "spec.json") or {}
     prepared: Any = spec.get("prepared")
+    cancel_fd = None
+    with contextlib.ExitStack() as stack:
+        try:
+            fd = _cancel_directory(root, job_dir.name)
+            stack.callback(os.close, fd)
+            with _cancel_file(fd, LOCK_NAME) as verified:
+                if os.path.samestat(os.fstat(verified), os.fstat(lock_fd)):
+                    control_fd = stack.enter_context(_cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT))
+                    cancel_fd = fd
+        except (OSError, JobStoreError):
+            pass  # only validated job directories support cancellation
+        try:
+            prepared = _validate_spec(spec)
+            result = execute_prepared(prepared, timeout=float(spec.get("timeout", 300.0)),
+                                      runner_fn=partial(_run_in_own_group, cancel_fd=cancel_fd))
+        except Exception as e:  # never leave a job without a result
+            base = prepared if isinstance(prepared, dict) else {}
+            result = dict(base, exit_code=2 if isinstance(e, (ReadOnlyRoutingError, ModelPinError)) else 1,
+                          stdout="", stderr=f"[mARC dispatch] Error: {e}",
+                          success=False, error=str(e), duration_sec=0.0)
+        result["job_id"] = spec.get("job_id", job_dir.name)
+        result["status"] = _status_of_result(result)
+        if cancel_fd is None:
+            _write_json_atomic(job_dir / "result.json", result)
+        else:
+            if not _lock_cancel_control(control_fd, time.monotonic() + DEFAULT_CANCEL_TIMEOUT):
+                # An abandoned caller must not be able to discard a ready
+                # result. The result still records actual runner teardown.
+                result["cancel_coordination"] = "unavailable"
+            try:
+                _write_json_atomic(Path(CANCEL_TERMINAL),
+                                   {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
+            except OSError:
+                print("[mARC dispatch] warning: compact cancellation status unavailable", file=sys.stderr)
+            _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
     audit_enabled = spec.get("audit_enabled") is True
-    try:
-        prepared = _validate_spec(spec)
-        result = execute_prepared(prepared, timeout=float(spec.get("timeout", 300.0)),
-                                  runner_fn=_run_in_own_group)
-    except Exception as e:  # never leave a job without a result
-        base = prepared if isinstance(prepared, dict) else {}
-        result = dict(base, exit_code=2 if isinstance(e, (ReadOnlyRoutingError, ModelPinError)) else 1,
-                      stdout="", stderr=f"[mARC dispatch] Error: {e}",
-                      success=False, error=str(e), duration_sec=0.0)
-    result["job_id"] = spec.get("job_id", job_dir.name)
-    result["status"] = _status_of_result(result)
-    _write_json_atomic(job_dir / "result.json", result)
     if audit_enabled:
         meta = _read_json(job_dir / "job.json") or {}
         started = meta.get("started_at")
@@ -3024,8 +3270,8 @@ def wait_jobs(
     """Block (silently) until the jobs finish or `timeout` elapses (#352).
 
     Exit code: 0 all waited jobs succeeded (with --any: at least one finished,
-    and every finished one succeeded); 1 any finished job failed, timed out, hit a usage limit or
-    was lost (other jobs may still be running: check the status lines); 75
+    and every finished one succeeded); 1 any finished job failed, timed out, hit a usage limit,
+    was cancelled or was lost (other jobs may still be running: check the status lines); 75
     timeout reached with job(s) still running and none failed.
     """
     _require_flock()
@@ -3049,6 +3295,61 @@ def wait_jobs(
         return EXIT_STILL_RUNNING, summaries
     return EXIT_OK, summaries
 
+
+
+def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
+               root: Optional[Path] = None) -> Tuple[int, Dict[str, Any]]:
+    """Request cancellation by job-directory marker. The runner alone signals its child."""
+    if not math.isfinite(timeout) or timeout < 0:
+        raise JobStoreError("cancel timeout must be finite and non-negative")
+    root = root or jobs_root()
+    fd = _cancel_directory(root, job_id)
+    summary = {"job_id": job_id, "result_path": str(root / job_id / "result.json")}
+    try:
+        meta = _cancel_record(fd, "job.json", 65_536)
+        if meta is None or meta.get("job_id") != job_id:
+            raise JobStoreError("job metadata does not match the requested id")
+        deadline = time.monotonic() + timeout
+        with _cancel_file(fd, LOCK_NAME) as lock_fd:
+            status = _cancel_result_status(fd, job_id)
+            if status is not None:
+                return EXIT_OK, dict(summary, status=status)
+            with _cancel_file(fd, CANCEL_CONTROL, os.O_RDWR | os.O_CREAT) as control_fd:
+                if not _lock_cancel_control(control_fd, deadline):
+                    status = _cancel_result_status(fd, job_id)
+                    if status is not None:
+                        return EXIT_OK, dict(summary, status=status)
+                    return EXIT_STILL_RUNNING, dict(
+                        summary, status="cancel_pending",
+                        request_registered=False,
+                        message="cancellation was not registered before the coordination timeout")
+                held = _cancel_lock_held(lock_fd)
+                status = _cancel_result_status(fd, job_id)
+                if status is not None:
+                    return EXIT_OK, dict(summary, status=status)
+                if not held:
+                    return EXIT_FAILED, dict(summary, status="lost",
+                                             message="runner exited without a result. Ask the owner to inspect the job.")
+                _publish_cancel_request(fd)
+            while True:
+                held = _cancel_lock_held(lock_fd)
+                status = _cancel_result_status(fd, job_id)
+                if status is not None:
+                    if status != "cancelled":
+                        return EXIT_FAILED, dict(summary, status=status,
+                                                message="job finished without confirming cancellation")
+                    return EXIT_OK, dict(summary, status=status)
+                if not held:
+                    return EXIT_FAILED, dict(summary, status="lost",
+                                             message="runner exited without a result. Ask the owner to inspect the job.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return EXIT_STILL_RUNNING, dict(
+                        summary, status="cancel_pending",
+                        message="runner has not confirmed cancellation. Ask the owner to inspect the job if it remains pending.")
+                time.sleep(min(CANCEL_POLL, remaining))
+    finally:
+        os.close(fd)
 
 def _compact(data: Dict[str, Any]) -> str:
     return json.dumps(data, separators=(",", ":"))
@@ -3107,7 +3408,7 @@ def _main_wait(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="dispatch_agent.py wait",
         description=("Block until dispatch job(s) finish. Exit 0 all succeeded, 1 any failed/"
-                     "timed_out/usage_limit/lost, 2 usage error or unknown job, 75 still running: call wait again."),
+                     "timed_out/usage_limit/cancelled/lost, 2 usage error or unknown job, 75 still running: call wait again."),
     )
     parser.add_argument("job_ids", nargs="+")
     parser.add_argument("--timeout", type=float, default=DEFAULT_WAIT_TIMEOUT,
@@ -3132,6 +3433,25 @@ def _main_wait(argv: List[str]) -> int:
         print(_compact(s))
     return code
 
+
+
+def _main_cancel(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="dispatch_agent.py cancel", description=(
+        "Request cooperative job cancellation. Exit 0 cancelled or already terminal, "
+        "1 unconfirmed/lost, 2 invalid job/store, 75 pending."))
+    parser.add_argument("job_id")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_CANCEL_TIMEOUT,
+                        help=f"Seconds to wait for confirmation. Default: {DEFAULT_CANCEL_TIMEOUT:g}")
+    parser.add_argument("--store", help="Job store directory from start's result_path")
+    args = parser.parse_args(argv)
+    try:
+        root = Path(args.store).expanduser().absolute() if args.store else jobs_root()
+        code, summary = cancel_job(args.job_id, args.timeout, root)
+    except (OSError, JobStoreError) as error:
+        sys.stderr.write(f"[mARC dispatch] Error: cannot cancel job: {error}\n")
+        return EXIT_USAGE
+    print(_compact(summary))
+    return code
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -3187,6 +3507,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _main_prune(argv[1:])
     if argv and argv[0] == "wait":
         return _main_wait(argv[1:])
+    if argv and argv[0] == "cancel":
+        return _main_cancel(argv[1:])
     if argv and argv[0] == "harnesses":
         return _main_harnesses(argv[1:])
     if argv and argv[0] in ("task", "task-usage"):
