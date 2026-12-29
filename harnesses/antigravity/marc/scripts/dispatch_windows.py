@@ -103,15 +103,22 @@ def lock_file(directory: Path):
 
 
 @contextmanager
-def byte_lock(fd: int, offset: int, *, exclusive: bool, count: int = 1):
+def byte_lock(fd: int, offset: int, *, exclusive: bool, count: int = 1, wait_for: float = 0):
     import msvcrt
 
     handle = msvcrt.get_osfhandle(fd)
     position = Overlapped(offset=offset)
     flags = 3 if exclusive else 1  # LOCKFILE_FAIL_IMMEDIATELY | optional EXCLUSIVE
-    locked = api().LockFileEx(handle, flags, 0, count, 0, ctypes.byref(position))
-    if not locked and ctypes.get_last_error() != 33:  # ERROR_LOCK_VIOLATION
-        checked(locked)
+    deadline = time.monotonic() + wait_for
+    while True:
+        locked = api().LockFileEx(handle, flags, 0, count, 0, ctypes.byref(position))
+        if locked:
+            break
+        if ctypes.get_last_error() != 33:  # ERROR_LOCK_VIOLATION
+            checked(locked)
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.025)
     try:
         yield bool(locked)
     finally:
@@ -188,13 +195,22 @@ def executable(name: str) -> str:
     raise OSError("native detached dispatch needs an absolute .exe on PATH; batch shims are unsupported")
 
 
+def base_python() -> str:
+    # Windows venv launchers can spawn the real interpreter before the launch
+    # handle is assigned. Use CPython's base executable for our stdlib scripts.
+    path = getattr(sys, "_base_executable", None)
+    if not path or not os.path.isabs(path):
+        raise OSError("native detached dispatch cannot determine its base Python executable")
+    return executable(os.path.realpath(path))
+
+
 def run_contained(cmd, *, capture_output, text, timeout, cancelled, cancellation_error, ready, env=None):
     target = executable(cmd[0])
     with job_object() as job:
         if cancelled():
             raise cancellation_error()
         process = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _BOOTSTRAP, target, *cmd[1:]],
+            [base_python(), "-I", "-S", "-c", _BOOTSTRAP, target, *cmd[1:]],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=False, creationflags=subprocess.CREATE_NO_WINDOW, env=env,
         )

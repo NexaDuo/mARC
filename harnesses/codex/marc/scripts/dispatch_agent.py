@@ -3314,7 +3314,10 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
         raise JobStoreError("cancel timeout must be finite and non-negative")
     root = root or jobs_root()
     if os.name == "nt":
-        return _cancel_windows_job(job_id, timeout, root)
+        try:
+            return _cancel_windows_job(job_id, timeout, root)
+        except OSError as error:
+            raise JobStoreError(f"cannot cancel Windows job {job_id}: {error}") from error
     fd = _cancel_directory(root, job_id)
     summary = {"job_id": job_id, "result_path": str(root / job_id / "result.json")}
     try:
@@ -3368,14 +3371,17 @@ def _windows_job_directory(stack, root: Path, job_id: str, *, private=False):
 
     if not _valid_job_id(job_id):
         raise JobStoreError("invalid job id")
-    store = directory(stack, root, private=private)
-    return directory(stack, job_id, store, private=private)
+    try:
+        store = directory(stack, root, private=private)
+        return directory(stack, job_id, store, private=private)
+    except OSError as error:
+        raise JobStoreError(f"cannot access Windows job {job_id}: {error}") from error
 
 
 def _start_windows_job(root, workdir, prepared, prompt, timeout):
     from dispatch_role_usage import read_record
     from dispatch_windows import START_BYTE, RUNNER_BYTE, START_TIMEOUT, PROTOCOL
-    from dispatch_windows import byte_lock, directory, executable, lock_file, lock_held
+    from dispatch_windows import base_python, byte_lock, directory, executable, lock_file, lock_held
 
     if not math.isfinite(timeout) or timeout < 0:
         raise JobStoreError("dispatch timeout must be finite and non-negative")
@@ -3411,7 +3417,7 @@ def _start_windows_job(root, workdir, prepared, prompt, timeout):
             _write_json_atomic(folder / "job.json", meta)
             with (folder / "runner.log").open("xb") as log:
                 proc = subprocess.Popen(
-                    [sys.executable, "-E", "-s", "-S", os.path.abspath(__file__), "_run", str(job_dir)],
+                    [base_python(), "-E", "-s", "-S", os.path.abspath(__file__), "_run", str(job_dir)],
                     cwd=workdir, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, bufsize=0,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
@@ -3462,7 +3468,7 @@ def _run_windows_job(job_dir_arg):
         with contextlib.ExitStack() as stack:
             folder = _windows_job_directory(stack, root, path.name, private=True)
             fd = stack.enter_context(lock_file(folder))
-            if not stack.enter_context(byte_lock(fd, RUNNER_BYTE, exclusive=True)):
+            if not stack.enter_context(byte_lock(fd, RUNNER_BYTE, exclusive=True, wait_for=1.0)):
                 raise OSError("job already has a live runner")
             _, existing_state = read_record(folder, "result.json", MAX_CANCEL_RESULT_BYTES)
             if existing_state != "missing":
