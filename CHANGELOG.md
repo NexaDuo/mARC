@@ -8,6 +8,48 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.29] - 2026-12-29
+
+### Added
+- Dispatch can preview and prune expired terminal jobs while preserving active
+  or unverified jobs (#568).
+- External writer dispatch can record opt-in per-run audits with observed usage
+  and test-runner evidence. Detached audits remain separate from result data (#569).
+- Codex warns once when a session crosses the configured token peak threshold (#570).
+- Detached dispatch supports cooperative cancellation of one job. Cancellation
+  succeeds only after the runner confirms process-group teardown (#576).
+- The role-usage report reads retained results and audit rows on native Windows.
+  Without a terminal result, Windows runner liveness remains unknown (#582).
+
+### Changed
+- Formal ADVISE findings are preserved in the reviewed PR when repository policy
+  calls for a durable record (#564).
+- Documented Copilot hook portability and the limits of its usage telemetry (#565).
+- Documented board coordination across current and legacy claim markers (#566).
+- Claim recovery rechecks the exact claim and requires verified session absence.
+  The recovery leaves an audit trail (#567).
+
+### Fixed
+- The token sentinel bounds transcript reads and isolates its debounce state (#563).
+- Codex dispatch reports sandbox denials. Fix commits keep machine-local paths
+  out of durable records (#571).
+- Review diagnostics distinguish failures, bind gate reads to the PR repository
+  and verify posted withdrawals and fenced artifacts (#572).
+- Dispatch and task pipelines use the validated Codex executable (#573).
+- Launcher diagnostics explain its pre-read state and disabled plugin scopes.
+  Copilot registry checks keep version fields within their plugin record (#574).
+- The Claude launcher reports a missing project plugin or marketplace while
+  preserving its registered scope and entries (#575).
+- Text byte samples honor the line cap. Review lookup skips ineligible
+  candidates before reading their history (#577).
+- Director schedules use private state, file locking and atomic replacement on
+  native Windows (#580).
+- Windows task-pipeline timeout cleanup bounds helper and child waits and
+  reports when process-tree cleanup cannot be confirmed (#585).
+- Windows `schtasks` previews preserve arguments in CMD and PowerShell, show the
+  readable argument list and refuse oversized task actions. The preview only
+  prints commands (#589).
+
 ## [26.12.22] - 2026-12-22
 
 ### Added
@@ -2610,7 +2652,8 @@ brand layer.
   specialists as a shared flat `agents/` pool, and future harnesses get their
   own `harnesses/<harness>/` sibling. Documented in `docs/ARCHITECTURE.md`.
 
-[Unreleased]: https://github.com/NexaDuo/mARC/compare/v26.9.8...HEAD
+[Unreleased]: https://github.com/NexaDuo/mARC/compare/v26.12.29...HEAD
+[26.12.29]: https://github.com/NexaDuo/mARC/compare/v26.12.22...v26.12.29
 [26.9.15.1]: https://github.com/NexaDuo/mARC/releases/tag/v26.9.15.1
 [26.9.15]: https://github.com/NexaDuo/mARC/releases/tag/v26.9.15
 [26.9.8]: https://github.com/NexaDuo/mARC/releases/tag/v26.9.8
