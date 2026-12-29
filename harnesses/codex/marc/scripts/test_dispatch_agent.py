@@ -3032,7 +3032,8 @@ def test_dispatch_audit_metrics():
 
     for command in ("cargo test --no-run", "cargo test -- --list", "go test -c",
                     "dotnet test --list-tests", "make test -n", "make test --dry-run",
-                    "pytest --fixtures", "pytest -V", "mvn test -DskipTests=true"):
+                    "pytest --fixtures", "pytest -V", "mvn test -DskipTests=true",
+                    "go test -n", "python -m pytest --markers", "make test --touch"):
         check(not da._is_test_invocation(command), f"non-running test command is unclassified: {command}")
     events = [
         {"type": "turn.started"},

@@ -2100,27 +2100,15 @@ def _is_test_invocation(command: str) -> bool:
     if not argv or any(char in command for char in ";&|<>$`\n"):
         return False
     program, args = os.path.basename(argv[0]), argv[1:]
-    # Exclude option forms known to inspect, list, compile, or skip tests.
-    inspection_flags = {
-        "cargo": {"--no-run", "--list"},
-        "ctest": {"-N", "--show-only"},
-        "dotnet": {"-t", "--list-tests"},
-        "go": {"-c", "-list"},
-        "make": {"-n", "--dry-run", "--just-print", "--recon", "-q", "--question"},
-        "mvn": {"-DskipTests", "-Dmaven.test.skip"},
-    }
-    options = {arg.split("=", 1)[0] for arg in args}
-    if options & ({"-h", "--help", "-V", "--version", "--collect-only", "--co",
-                   "--fixtures", "--fixtures-per-test", "--setup-plan", "--setup-only"}
-                  | inspection_flags.get(program, set())):
-        return False
+    # Match the canonical invocation only. Additional arguments can change
+    # execution into listing, compilation, or a dry run in runner-specific ways.
     if program in ("pytest", "ctest"):
-        return True
+        return not args
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", program):
-        return args[:2] in (["-m", "pytest"], ["-m", "unittest"])
+        return args in (["-m", "pytest"], ["-m", "unittest"])
     if program == "node":
-        return args[:1] == ["--test"]
-    return program in ("go", "cargo", "dotnet", "mvn", "make", "npm", "pnpm", "yarn") and args[:1] == ["test"]
+        return args == ["--test"]
+    return program in ("go", "cargo", "dotnet", "mvn", "make", "npm", "pnpm", "yarn") and args == ["test"]
 
 
 _AUDIT_COUNTS = frozenset({"input_tokens", "cached_input_tokens", "output_tokens",

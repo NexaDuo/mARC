@@ -39,7 +39,7 @@ write can leave the entry absent. Job pruning does not remove ledger entries.
 Use `dispatch_role_usage.py --runs` to read both kinds in the normal report
 window. Codex input includes cache reads; Claude and Antigravity report those
 separately. Antigravity JSON has no tool or test events. Codex test counts
-estimate recognized test-runner command events. They do not establish that any
-individual tests ran. Unclassified commands prevent an inferred zero. The
+estimate canonical test-runner command events. Commands with additional
+arguments are unclassified. The count does not establish that individual tests ran. Unclassified commands prevent an inferred zero. The
 report counts malformed or unreadable ledger entries as skipped audits.
 Pipeline task usage stays in its existing ledger. (origin: #376 · 2026-12-21)
