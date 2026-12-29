@@ -1195,6 +1195,7 @@ def test_cooperative_cancel_jobs() -> None:
         tmp = Path(work)
         repo = tmp / "repo"
         _init_repo(repo)
+        (repo / "team.toml").write_text("[telemetry]\nenabled = true\n")
         bin_dir = tmp / "bin"
         _make_stub_bin(bin_dir, ["copilot", "codex"])
         # This target ignores TERM so the runner must use its bounded KILL
@@ -1238,6 +1239,14 @@ for key in""", 1))
             check(cancel.returncode == 0 and json.loads(cancel.stdout)["status"] == "cancelled"
                   and result["status"] == "cancelled" and result["success"] is False,
                   "cooperative cancel reaps the TERM-resistant target and records cancelled")
+            if sys.version_info >= (3, 11):
+                audit = job_root.parent / "usage" / f"job-{target}.json"
+                deadline = time.monotonic() + 3
+                while not audit.exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                runs = report.report(job_root, 1, include_runs=True)["runs"]
+                check(any(row.get("job_id") == target and row["exit"] == 1 for row in runs),
+                      "opted-in cancelled writer retains a separate run audit")
             partial_paths = result.get("partial_work", {}).get("worktrees", [])
             check(len(partial_paths) == 1 and "partial.txt" in partial_paths[0]["git_status"],
                   "cancel retains attributable partial work with the Codex writer result")
@@ -1372,23 +1381,33 @@ def test_cancel_group_exits_on_term() -> None:
     cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
     with subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as proc:
+        cancelled = False
         try:
             da._cancel_own_group(proc, cmd, 10)
-        except da._RunnerCancelled:
-            check(proc.returncode == -signal.SIGTERM, "TERM-responsive child is reaped as cancelled")
+        except da._RunnerCancelled as result:
+            cancelled = result.failure is None
+        check(cancelled and proc.returncode == -signal.SIGTERM,
+              "TERM-responsive child is reaped as cancelled")
     # Model XNU's EPERM for a zombie-only group using an inert fake process.
-    for probe, expected in ((ProcessLookupError(), da._RunnerCancelled),
-                            (PermissionError(), da._RunnerTerminated)):
+    cases = (
+        (None, PermissionError(), [ProcessLookupError()], True),
+        (PermissionError(), PermissionError(), [None, ProcessLookupError()], True),
+        (None, PermissionError(), [PermissionError()] * 5, False),
+    )
+    for term, kill, probes, confirm in cases:
         fake = SimpleNamespace(pid=100, returncode=-signal.SIGTERM)
-        output = subprocess.TimeoutExpired(cmd, 10, output="", stderr="")
+        output = subprocess.TimeoutExpired(cmd, 10, output="fixture", stderr="")
         with (patch.object(da.sys, "platform", "darwin"),
-              patch.object(da.os, "killpg", side_effect=[None, PermissionError(), probe]) as signals,
+              patch.object(da.os, "killpg", side_effect=[term, kill, *probes]) as signals,
               patch.object(da.time, "sleep"), patch.object(da, "_reap_after_kill", return_value=output)):
+            result = None
             try:
                 da._cancel_own_group(fake, cmd, 10)
-            except expected:
-                check(signals.call_args.args == (fake.pid, 0),
-                      "Darwin permission error requires a nondestructive absence check after reaping")
+            except da._RunnerCancelled as cancelled:
+                result = cancelled
+            check(result is not None and result.stdout == "fixture" and (result.failure is None) == confirm
+                  and [call.args[1] for call in signals.call_args_list] == [signal.SIGTERM, signal.SIGKILL, *([0]*len(probes))],
+                  "Darwin cancellation confirms absence with bounded probes and retains the output")
 
 
 def test_start_wait_jobs() -> None:

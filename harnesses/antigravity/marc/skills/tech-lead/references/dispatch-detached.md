@@ -55,9 +55,10 @@ In Codex request the same one-call escalation as `start` when the sandbox
 makes the job store read-only. The caller publishes a request and the runner
 terminates its own child group with a bounded grace before escalation. Exit
 `0` reports a confirmed cancellation or an already terminal result. Exit
-`75` reports a request still pending, and `1` reports a lost job or an
-unconfirmed failure. If an older or stalled runner leaves it pending, ask the
-owner to inspect that job. `wait` returns `1` for `cancelled`; the full result
+`75` indicates cancellation is unconfirmed. If the result says
+`request_registered: false`, repeat `cancel` because the request was not
+registered. Exit `1` reports a lost job or an unconfirmed failure. If a
+registered request remains pending, ask the owner to inspect that job. `wait` returns `1` for `cancelled`; the full result
 contains attributable partial work when available. A large legacy result can
 report `finished` with its result path when the status cannot be read within
 the cancellation command's bound. (origin: #496 · 2026-12-28)

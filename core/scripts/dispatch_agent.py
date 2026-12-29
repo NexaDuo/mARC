@@ -2386,7 +2386,7 @@ def execute_prepared(
 
         stdout = as_text(e.stdout)
         result.update(exit_code=1, stdout=stdout, stderr=as_text(e.stderr),
-                      success=False, cancelled=True, error="dispatch cancelled by operator",
+                      success=False, cancelled=e.failure is None, error=str(e),
                       duration_sec=round(time.time() - start_time, 3))
         if codex_writer and e.spawned:
             result["partial_work"] = _collect_partial_work(worktrees_before, start_time)
@@ -2479,9 +2479,9 @@ class _RunnerTerminated(Exception):
 
 
 class _RunnerCancelled(Exception):
-    def __init__(self, stdout="", stderr="", *, spawned=False):
-        super().__init__("dispatch cancelled by operator")
-        self.stdout, self.stderr, self.spawned = stdout, stderr, spawned
+    def __init__(self, stdout="", stderr="", *, spawned=False, failure=None):
+        super().__init__(failure or "dispatch cancelled by operator")
+        self.stdout, self.stderr, self.spawned, self.failure = stdout, stderr, spawned, failure
 
 def _require_flock() -> None:
     if fcntl is None:
@@ -2953,6 +2953,7 @@ def _cancel_own_group(proc: "subprocess.Popen[str]", cmd: List[str], timeout: Op
     global _HARNESS_PGID
     _HARNESS_PGID = None  # disable the separate external-signal handler during teardown
     verify_gone = False
+    failure = None
     try:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -2960,32 +2961,40 @@ def _cancel_own_group(proc: "subprocess.Popen[str]", cmd: List[str], timeout: Op
             except ProcessLookupError:
                 break
             except PermissionError:
-                if sys.platform != "darwin" or sig != signal.SIGKILL:
+                if sys.platform != "darwin":
                     raise
                 # Darwin can report EPERM for a group containing only zombies.
-                # Delay confirmation until reaping the leader; never signal it again.
+                # Defer confirmation until after the final signal and the reap.
                 verify_gone = True
             if sig == signal.SIGTERM:
                 # Do not poll or wait on the leader before the last signal.
                 time.sleep(CANCEL_GRACE)
-    except OSError as error:
+    except OSError:
         # The leader has not been reaped and its PID still pins the group.
         _killpg_quiet(proc.pid, signal.SIGKILL)
-        _reap_after_kill(proc, cmd, timeout)
-        raise _RunnerTerminated("operator cancellation could not signal the child group") from error
+        failure = "operator cancellation could not signal the child group"
     output = _reap_after_kill(proc, cmd, timeout)
     if proc.returncode is None:
-        raise _RunnerTerminated("operator cancellation could not confirm the child exited")
-    if verify_gone:
+        failure = failure or "operator cancellation could not confirm the child exited"
+    elif verify_gone and not _cancel_group_is_gone(proc.pid):
+        failure = failure or "operator cancellation could not confirm the group exited"
+    raise _RunnerCancelled(output.stdout, output.stderr, spawned=True, failure=failure)
+
+
+def _cancel_group_is_gone(pgid: int) -> bool:
+    # Probe only; once reaped we no longer own the numeric group ID.
+    for attempt in range(5):
         try:
-            os.killpg(proc.pid, 0)
+            os.killpg(pgid, 0)
         except ProcessLookupError:
+            return True
+        except PermissionError:
             pass
-        except OSError as error:
-            raise _RunnerTerminated("operator cancellation could not confirm the group exited") from error
-        else:
-            raise _RunnerTerminated("operator cancellation could not confirm the group exited")
-    raise _RunnerCancelled(output.stdout, output.stderr, spawned=True)
+        except OSError:
+            return False
+        if attempt < 4:
+            time.sleep(0.05)
+    return False
 
 
 def _run_in_own_group(cmd: List[str], capture_output: bool = True, text: bool = True,
