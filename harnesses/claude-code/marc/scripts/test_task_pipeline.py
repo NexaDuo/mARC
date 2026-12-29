@@ -556,6 +556,9 @@ class TestLoop(Base):
             self.assertEqual(cmd[cmd.index("--sandbox") + 1], "workspace-write")
             self.assertNotIn(str(suite), " ".join(cmd) + prompt)
             self.assertIn("Do NOT run tests", prompt)
+            self.assertIn('"Access denied" or "blocked by policy"', prompt)
+            self.assertIn("report the sandbox denial", prompt)
+            self.assertIn("Do not investigate, probe the environment, or seek a bypass.", prompt)
             self.assertIn(f"Check only with {tp.DEFAULT_CHECK_HINT}.", prompt)
             self.assertNotIn("Focused tests", prompt)
         self.assertEqual(events[1][2], t.worktree)  # outside the sandbox, in the worktree
@@ -635,8 +638,27 @@ class TestLoop(Base):
         self.run_fake({"rev": "nothing", "sec": PASS["sec"]})
         self.assertFalse(_task(self.tmp).file("reviews.json").exists())
 
-    def test_rerun_fix_commit_message_has_a_body(self):
-        self.assertIn("Rerun", _task(self.tmp).fix_commit_message(""))
+    def test_fix_commit_body_excludes_writer_report(self):
+        local_report = r"Sandbox denied /tmp/private-cache, C:\Users\operator\cache and file:///home/local."
+        class LocalPathsInReport(FakeTask):
+            def codex(self, effort, prompt, label):
+                super().codex(effort, prompt, label)
+                return local_report
+
+            def commit(self, message):
+                self.messages.append(message)
+                super().commit(message)
+
+        t = _task(self.tmp, cls=LocalPathsInReport).setup([BLOCK, PASS])
+        t.messages = []
+        t.prompt, t.commit_msg = self.tmp / "p.md", self.tmp / "m.txt"
+        t.prompt.write_text("do it")
+        t.commit_msg.write_text("feat: demo")
+        self.assertEqual(t.run(), tp.EXIT_OK)
+        self.assertEqual(t.messages, [
+            "feat: demo",
+            "fix: address the review\n\nSee the findings recorded on the pull request.\n",
+        ])
 
     def test_scratch_is_cleaned_after_the_green_suite(self):
         order = []

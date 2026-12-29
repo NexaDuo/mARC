@@ -1105,6 +1105,11 @@ def resolve_default_timeout(harness: Optional[str], role: str, cwd: Optional[str
     return DEFAULT_TIMEOUT
 
 
+CODEX_SANDBOX_GUIDANCE = (
+    'If a tool returns "Access denied" or "blocked by policy", report the sandbox denial '
+    'and stop that action. Do not investigate, probe the environment, or seek a bypass.'
+)
+CODEX_NATIVE_WRITER_TEST_GUIDANCE = "Run only the tests authorized by the task specification."
 CODEX_OUTPUT_DISCIPLINE = (
     "Read targeted symbols and short line ranges with available unfiltered tools. "
     "Keep command output short and summarize test failures."
@@ -1217,7 +1222,8 @@ def build_harness_command(
         if widen["network_access"]:
             widen_args += ["-c", "sandbox_workspace_write.network_access=true"]
         return [codex_bin, "exec", "--json", "--worktree", "--sandbox", "workspace-write", *widen_args,
-                *pin_args, f"Act as the mARC {mapped_agent} specialist. {CODEX_OUTPUT_DISCIPLINE} {prompt}"]
+                *pin_args, f"Act as the mARC {mapped_agent} specialist. {CODEX_OUTPUT_DISCIPLINE} "
+                           f"{CODEX_NATIVE_WRITER_TEST_GUIDANCE} {CODEX_SANDBOX_GUIDANCE} {prompt}"]
     else:
         raise ValueError(f"Unsupported harness: {harness!r}")
 
