@@ -99,6 +99,13 @@ reader of this file alone needs, restated:
   the file and lands it via a reviewed PR — never a direct commit, never a write
   carve-out for read-only agents. This binding is THIS repo's; consumer repos pin their
   own via `team.toml` (`workspace_dir`) / their `AGENTS.md`.
+- **PR ADVISE records (#171):** before merge, the operator adds one short
+  public-safe file per finding to `docs/marc/` in the reviewed PR. Include the
+  finding, affected repo file, risk and SHA reviewed for that finding. Open and
+  link a public-safe issue for remaining work, and update the record in a
+  reviewed PR when the issue closes. Escalate before publishing any record or
+  issue that cannot be safely summarized publicly. The SHA-bound PR review
+  comment remains the gate input. (origin: #171 · 2026-12-21)
 - **Zero-config is a feature:** the team must work in any repo with no `team.toml`
   (runtime discovery via `gh` + session memory). Don't regress that.
 

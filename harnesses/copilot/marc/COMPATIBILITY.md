@@ -41,6 +41,27 @@ Validated on **GitHub Copilot CLI 1.0.71**:
 
 ---
 
+## Hook portability (#190)
+
+The emitted hook list is selected by `hook_ids` in [compile.json](compile.json).
+The table describes the CLI event surface documented as of 2026-12-28 and
+the current bundle. Event support alone does not establish payload or path
+compatibility. [GitHub Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference)
+
+| mARC hook | Copilot CLI event | Bundle status |
+| --- | --- | --- |
+| `invariants-card` | `preCompact` is notification-only. The CLI reference lists no post-compaction context injection event. | No equivalent for mARC’s post-compaction reinjection. |
+| `outdated-check` | `sessionStart` exists. | The current shell hook expects installed-manifest and sibling helper resolution. The Copilot bundle’s plugin-data sync copies Python scripts and supplies neither contract. |
+| `outdated-recheck` | `postToolUse` exists. | Shares the same manifest and helper dependency and is omitted from the bundle. |
+| `token-telemetry` | `sessionEnd` runs when the session terminates. | A session-end event is different from the per-turn transcript workflow. Copilot has no mARC token telemetry by the owner’s #190 decision. |
+
+The current `postToolUse` wiring for the sentinel does not constitute a
+Copilot transcript adapter or telemetry recorder. GitHub documents command
+hooks with both Bash and PowerShell fields, including script references.
+A shell port would still need a verified installed-manifest and helper path
+using Copilot’s runtime environment. No new hooks are enabled by this inventory.
+[Using hooks with GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks)
+
 ## Load-bearing mappings for implementation
 
 ### 1. Dispatch mapping (`@techlead`)
