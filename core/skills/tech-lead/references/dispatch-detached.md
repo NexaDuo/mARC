@@ -47,6 +47,7 @@ all, it names the full `python3 <plugin-root>/scripts/dispatch_agent.py start`
 prefix. Turning the sandbox off for the whole session is the user's explicit
 choice, never a default. Codex refuses escalation under some approval policies
 (assumed: `approval_policy = "never"`), and there `start` cannot run.
+
 **Cancel one job on POSIX.** Run
 `python3 "{{ bundled_scripts_dir }}/dispatch_agent.py" cancel <job_id> --timeout 5`
 against the same job store. From outside the clone add `--store <dir>`.

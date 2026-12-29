@@ -2952,20 +2952,39 @@ def _cancel_own_group(proc: "subprocess.Popen[str]", cmd: List[str], timeout: Op
     """Terminate the child's process group before reaping its reserved leader PID."""
     global _HARNESS_PGID
     _HARNESS_PGID = None  # disable the separate external-signal handler during teardown
+    verify_gone = False
     try:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(proc.pid, sig)
             except ProcessLookupError:
-                pass
+                break
+            except PermissionError:
+                if sys.platform != "darwin" or sig != signal.SIGKILL:
+                    raise
+                # Darwin can report EPERM for a group containing only zombies.
+                # Delay confirmation until reaping the leader; never signal it again.
+                verify_gone = True
             if sig == signal.SIGTERM:
                 # Do not poll or wait on the leader before the last signal.
                 time.sleep(CANCEL_GRACE)
     except OSError as error:
+        # The leader has not been reaped and its PID still pins the group.
+        _killpg_quiet(proc.pid, signal.SIGKILL)
+        _reap_after_kill(proc, cmd, timeout)
         raise _RunnerTerminated("operator cancellation could not signal the child group") from error
     output = _reap_after_kill(proc, cmd, timeout)
     if proc.returncode is None:
         raise _RunnerTerminated("operator cancellation could not confirm the child exited")
+    if verify_gone:
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            raise _RunnerTerminated("operator cancellation could not confirm the group exited") from error
+        else:
+            raise _RunnerTerminated("operator cancellation could not confirm the group exited")
     raise _RunnerCancelled(output.stdout, output.stderr, spawned=True)
 
 
@@ -3188,8 +3207,11 @@ def run_job(job_dir_arg: str, lock_fd: Optional[int] = None) -> int:
                 # An abandoned caller must not be able to discard a ready
                 # result. The result still records actual runner teardown.
                 result["cancel_coordination"] = "unavailable"
-            _write_json_atomic(Path(CANCEL_TERMINAL),
-                               {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
+            try:
+                _write_json_atomic(Path(CANCEL_TERMINAL),
+                                   {"job_id": job_dir.name, "status": result["status"]}, dir_fd=cancel_fd)
+            except OSError:
+                print("[mARC dispatch] warning: compact cancellation status unavailable", file=sys.stderr)
             _write_json_atomic(Path("result.json"), result, dir_fd=cancel_fd)
     audit_enabled = spec.get("audit_enabled") is True
     if audit_enabled:
@@ -3288,7 +3310,10 @@ def cancel_job(job_id: str, timeout: float = DEFAULT_CANCEL_TIMEOUT,
                     status = _cancel_result_status(fd, job_id)
                     if status is not None:
                         return EXIT_OK, dict(summary, status=status)
-                    raise JobStoreError("could not register cancellation while the runner is publishing its result")
+                    return EXIT_STILL_RUNNING, dict(
+                        summary, status="cancel_pending",
+                        request_registered=False,
+                        message="cancellation was not registered before the coordination timeout")
                 held = _cancel_lock_held(lock_fd)
                 status = _cancel_result_status(fd, job_id)
                 if status is not None:

@@ -1258,9 +1258,10 @@ for key in""", 1))
 
             legacy = job_root / "20261228-010000-aabbccdd"
             legacy.mkdir(mode=0o700)
-            (legacy / "job.json").write_text(json.dumps({"job_id": legacy.name}))
+            da._write_json_atomic(legacy / "job.json", {"job_id": legacy.name})
             lock = legacy / da.LOCK_NAME
             with lock.open("w") as fh:
+                os.fchmod(fh.fileno(), 0o600)
                 da.fcntl.flock(fh, da.fcntl.LOCK_EX)
                 old = _cli(["cancel", legacy.name, "--timeout", "0.1", "--store", str(job_root)], tmp, env)
                 check(old.returncode == 75 and json.loads(old.stdout)["status"] == "cancel_pending"
@@ -1283,6 +1284,7 @@ for key in""", 1))
                     da._write_json_atomic(ignored / "result.json", {"success": True, "status": "succeeded"})
 
             with (ignored / da.LOCK_NAME).open("w") as owner:
+                os.fchmod(owner.fileno(), 0o600)
                 da.fcntl.flock(owner, da.fcntl.LOCK_EX)
                 observer = threading.Thread(target=finish_without_cancelling)
                 observer.start()
@@ -1296,8 +1298,13 @@ for key in""", 1))
             finishing.mkdir(mode=0o700)
             da._write_json_atomic(finishing / "job.json", {"job_id": finishing.name})
             with (finishing / da.LOCK_NAME).open("w") as owner, (finishing / da.CANCEL_CONTROL).open("w") as control:
+                os.fchmod(owner.fileno(), 0o600)
+                os.fchmod(control.fileno(), 0o600)
                 da.fcntl.flock(owner, da.fcntl.LOCK_EX)
                 da.fcntl.flock(control, da.fcntl.LOCK_EX)
+                busy_cancel = _cli(["cancel", finishing.name, "--timeout", "0"], repo, env)
+                check(busy_cancel.returncode == 75 and not json.loads(busy_cancel.stdout)["request_registered"],
+                      "control timeout returns pending with an unregistered request")
                 with subprocess.Popen([sys.executable, SCRIPT, "cancel", finishing.name, "--timeout", "3"],
                                       cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True) as caller:
@@ -1318,7 +1325,8 @@ for key in""", 1))
                 busy = json.loads(launch.stdout)["job_id"]
                 active.append(busy)
                 busy_dir = job_root / busy
-                with (busy_dir / da.CANCEL_CONTROL).open("a") as holder:
+                control_fd = os.open(busy_dir / da.CANCEL_CONTROL, os.O_WRONLY | os.O_CREAT, 0o600)
+                with os.fdopen(control_fd, "w") as holder:
                     da.fcntl.flock(holder, da.fcntl.LOCK_EX)
                     waited = _cli(["wait", busy, "--timeout", "9"], repo, env)
                     busy_result = json.loads((busy_dir / "result.json").read_text())
@@ -1328,8 +1336,9 @@ for key in""", 1))
             large = job_root / "20261228-010004-aabbccdd"
             large.mkdir(mode=0o700)
             da._write_json_atomic(large / "job.json", {"job_id": large.name})
-            (large / da.LOCK_NAME).touch()
+            (large / da.LOCK_NAME).touch(mode=0o600)
             with (large / "result.json").open("wb") as full:
+                os.fchmod(full.fileno(), 0o600)
                 full.write(b'{"success":false,"cancelled":true}')
                 for _ in range(33):
                     full.write(b" " * (1024 * 1024))
@@ -1351,6 +1360,36 @@ for key in""", 1))
             # Fixture jobs are bounded, and only these exact IDs are waited.
             if active:
                 _cli(["wait", *active, "--timeout", "10"], repo, env)
+
+def test_cancel_group_exits_on_term() -> None:
+    import signal
+    import dispatch_agent as da
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    if da.fcntl is None:
+        return
+    cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            da._cancel_own_group(proc, cmd, 10)
+        except da._RunnerCancelled:
+            check(proc.returncode == -signal.SIGTERM, "TERM-responsive child is reaped as cancelled")
+    # Model XNU's EPERM for a zombie-only group using an inert fake process.
+    for probe, expected in ((ProcessLookupError(), da._RunnerCancelled),
+                            (PermissionError(), da._RunnerTerminated)):
+        fake = SimpleNamespace(pid=100, returncode=-signal.SIGTERM)
+        output = subprocess.TimeoutExpired(cmd, 10, output="", stderr="")
+        with (patch.object(da.sys, "platform", "darwin"),
+              patch.object(da.os, "killpg", side_effect=[None, PermissionError(), probe]) as signals,
+              patch.object(da.time, "sleep"), patch.object(da, "_reap_after_kill", return_value=output)):
+            try:
+                da._cancel_own_group(fake, cmd, 10)
+            except expected:
+                check(signals.call_args.args == (fake.pid, 0),
+                      "Darwin permission error requires a nondestructive absence check after reaping")
+
 
 def test_start_wait_jobs() -> None:
     """start/wait detached jobs with a real stub subprocess (#352)."""
@@ -3513,6 +3552,7 @@ def _run_all() -> int:
     test_model_matrix_385()
     test_start_wait_jobs()
     test_cooperative_cancel_jobs()
+    test_cancel_group_exits_on_term()
     test_job_retention()
     test_arch_role_388()
     test_codex_writer_timeout_sandbox_partial_401()
