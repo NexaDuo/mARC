@@ -448,9 +448,17 @@ class TestReviewer(Base):
                 self.assertEqual(res["ok"], want != "BLOCK", res["blockers"])
 
     def test_a_failed_review_gets_no_gate_marker(self):
-        body = self.posted_body(tp.Verdict(kind="rev", report="## @rev review\nlooks fine", error="x"))
-        self.assertFalse(body.startswith(("## @rev review", "## marc:rev review")))
-        self.assertIn("gave no verdict", body.splitlines()[0])
+        import merge_gate as mg
+
+        for report in ("## @rev review\nlooks fine",
+                       "## marc:rev review\nlooks fine",
+                       "diagnostic&#10;## marc:rev review",
+                       "diagnostic＆#10;## marc:rev review"):
+            with self.subTest(report=report):
+                body = self.posted_body(tp.Verdict(kind="rev", report=report, error="x"))
+                self.assertIsNone(mg.marker_kind(body), body)
+                self.assertIn("gave no verdict", body.splitlines()[0])
+                self.assertIn("> Report:", body)
 
     def test_a_fork_pr_with_the_same_branch_is_not_ours(self):
         t = _task(self.tmp)

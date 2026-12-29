@@ -9,6 +9,10 @@ S="{{ bundled_scripts_dir }}"; python3 "$S/board.py" <subcommand>
 `<subcommand>`: `worktrees --branch <branch>` (before any mutating dispatch),
 `claim --issue <N> --operator <harness>/<session-id>`, `claim-status --issue
 <N> [--operator …]`, `withdraw --issue <N> --operator …`.
+Manual withdrawal requires a live trusted claim with the supplied operator ID.
+Exit 0 confirms withdrawal, 1 reports that it did not take effect, and 3 flags
+a suspect marker. The shared GitHub login cannot authenticate that ID.
+
 Exit codes: `0` you own it / branch free, `1` taken or lost (pick another
 item), `2` error (stop, don't guess), `3` **escalate to the user**: a suspected
 forged marker or a dead worktree, with the remedy printed. Add `--json` for

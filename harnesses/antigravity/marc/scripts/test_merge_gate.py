@@ -371,16 +371,47 @@ class Gate(unittest.TestCase):
         def run(cmd):
             calls.append(cmd)
             if cmd[:3] == ["gh", "pr", "view"]:
-                return json.dumps(PR_374)
+                return json.dumps(dict(PR_374, url="https://github.example/NexaDuo/mARC/pull/374"))
             if cmd[:3] == ["gh", "api", "graphql"]:
                 return json.dumps({"data": {"repository": {"pullRequest": {
                     "reviewThreads": {"nodes": THREADS_353}}}}})
             raise AssertionError(cmd)
 
-        p, t = mg.fetch(run, 374, "NexaDuo/mARC")
+        p, t = mg.fetch(run, 374, None)
         self.assertEqual(p["headRefOid"], HEAD)
         self.assertEqual(len(t), 1)
-        self.assertIn("comments,headRefOid,reviewDecision,mergeStateStatus,state", calls[0])
+        self.assertIn("comments,headRefOid,reviewDecision,mergeStateStatus,state,url", calls[0])
+        self.assertEqual(p["repository"], "NexaDuo/mARC")
+        self.assertEqual(calls[1][:3], ["gh", "api", "graphql"])
+        self.assertEqual(calls[1][calls[1].index("owner=NexaDuo") - 1], "-f")
+        self.assertEqual(calls[1][calls[1].index("repo=mARC") - 1], "-f")
+        self.assertEqual(calls[1][-2:], ["--hostname", "github.example"])
+        self.assertEqual(len(calls), 2)  # checkout repo is never queried separately
+
+    def test_fetch_refuses_mismatched_pr_metadata(self):
+        for url in (None, "https://github.com/NexaDuo/mARC/pull/375"):
+            with self.subTest(url=url), self.assertRaises(RuntimeError):
+                mg.fetch(lambda _: json.dumps(dict(PR_374, url=url)), 374, None)
+
+    def test_eight_archived_pr_382_review_markers(self):
+        # Exact machine-readable lines from the eight bound reviews on #382.
+        # Narrative prose is excluded. The comment IDs identify the originals.
+        rounds = [
+            ("5d9ef5226917cca85bc43e929e563590fdb16003", (6878884781, "ADVISE"), (6878852791, "ADVISE")),
+            ("f5be892438960d678c2a2d69da75a072476ace81", (6879050851, "ADVISE"), (6879031191, "ADVISE")),
+            ("d90ce0aa2245a28410fc709dc575db8e1ca45b1c", (6879462353, "ADVISE"), (6879467123, "BLOCK")),
+            ("c37fc9dc97a3010a26f33e0324c2087196a9992e", (6879637827, "ADVISE"), (6879661161, "ADVISE")),
+        ]
+        for number, (sha, sec, rev) in enumerate(rounds, start=1):
+            for role, (comment, verdict) in zip(("sec", "rev"), (sec, rev)):
+                reviewer = f"claude-code/{role}-pr382-{number}"
+                body = f"## @{role} review\nreviewer: {reviewer}\nreviewed-sha: {sha}\nverdict: {verdict}\n"
+                with self.subTest(comment=comment):
+                    self.assertEqual(mg.marker_kind(body), role)
+                    info = mg.classify(body, role)
+                    self.assertIsNone(info["header_error"])
+                    self.assertEqual((info["reviewer"], info["reviewed_sha"], info["verdict"]),
+                                     (reviewer, sha, verdict))
 
     def test_threads_paginate(self):
         # REV-3/SEC-5 (#382): an unresolved thread on page 2 must still block.

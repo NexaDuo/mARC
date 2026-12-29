@@ -141,6 +141,10 @@ def normalize_comments(payload) -> list[Comment]:
     return out
 
 
+def _short_field(value: str) -> str:
+    return value if len(value) <= 80 else value[:77] + "..."
+
+
 def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
     lines = comment.body.replace("\r\n", "\n").split("\n")
     first = lines[0].rstrip() if lines else ""
@@ -174,9 +178,9 @@ def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
     if not trusted:
         reasons.append(f"untrusted author association {comment.association or '(missing)'!r}")
     if not OPERATOR_RE.match(operator):
-        reasons.append(f"malformed operator {operator!r} (want <harness>/<session-id>)")
+        reasons.append(f"malformed operator {_short_field(operator)!r} (want <harness>/<session-id>)")
     if issue.lstrip("#") != str(issue_number):
-        reasons.append(f"issue field {issue!r} does not name #{issue_number}")
+        reasons.append(f"issue field {_short_field(issue)!r} does not name #{issue_number}")
     well_formed = OPERATOR_RE.match(operator) is not None and issue.lstrip("#") == str(issue_number)
     return Marker(
         kind=kind, index=comment.index, operator=operator, issue=issue,
@@ -188,7 +192,8 @@ def parse_marker(comment: Comment, issue_number: int) -> Optional[Marker]:
 
 
 def _brief(m: Marker) -> dict:
-    return {"kind": m.kind, "operator": m.operator, "login": m.login,
+    operator = m.operator if m.trusted and m.well_formed else _short_field(m.operator)
+    return {"kind": m.kind, "operator": operator, "login": m.login,
             "association": m.association, "claimed_at": m.claimed_at,
             "url": m.url, "reason": m.reason, "near_miss": m.near_miss}
 
@@ -356,9 +361,37 @@ def do_withdraw(run: Runner, issue_number: int, operator: str, repo: Optional[st
                 now: Optional[datetime] = None) -> dict:
     if not OPERATOR_RE.match(operator):
         raise ValueError(f"--operator {operator!r} is not <harness>/<session-id>")
-    url = post_comment(run, issue_number, repo,
-                       claim_body(WITHDRAW_MARKER, operator, issue_number, "", now))
-    status = evaluate(fetch_comments(run, issue_number, repo), issue_number, operator)
+    warnings_seen: set[str] = set()
+    before = evaluate(fetch_comments(run, issue_number, repo), issue_number, operator,
+                      warnings_seen=warnings_seen)
+    key = operator.casefold()
+    if before.suspected_forgeries:
+        before.decision = "escalate"
+        before.advice = "suspected marker present; surface it before withdrawing"
+        return {"status": before.to_dict(), "actions": []}
+    if not any(c["operator"].casefold() == key for c in before.live_claims):
+        before.decision = "no-live-claim"
+        before.advice = "no live trusted claim for this operator"
+        return {"status": before.to_dict(), "actions": []}
+
+    body = claim_body(WITHDRAW_MARKER, operator, issue_number, "", now)
+    url = post_comment(run, issue_number, repo, body)
+    comments = fetch_comments(run, issue_number, repo)
+    status = evaluate(comments, issue_number, operator, warnings_seen=warnings_seen)
+    observed = bool(url) and any(
+        comment.url == url and comment.association in TRUSTED_ASSOCIATIONS
+        and comment.body.replace("\r\n", "\n").rstrip() == body.rstrip()
+        for comment in normalize_comments(comments)
+    )
+    if status.suspected_forgeries:
+        status.decision = "escalate"
+        status.advice = "withdrawal posted; surface the suspected marker before proceeding"
+    elif not observed or any(c["operator"].casefold() == key for c in status.live_claims):
+        status.decision = "withdraw-not-observed"
+        status.advice = "withdrawal not confirmed; the posted trusted marker or a retired claim is missing"
+    else:
+        status.decision = "withdrawn"
+        status.advice = "withdrawal observed; no live claim for this operator"
     return {"status": status.to_dict(), "actions": [f"posted withdraw {url}".strip()]}
 
 

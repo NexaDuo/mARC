@@ -24,6 +24,22 @@ S="$(cat "${COPILOT_HOME:-$HOME/.copilot}/config.json" | python3 -I -c 'exec("im
 Exit `0` passes, `1` blocked (fix printed), `2` unreadable (never a pass).
 It does not cover CI or `mergeStateStatus`: check CI separately.
 
+For a task-pipeline review use the exact `reviewer:` shown in its comment
+(`task-pipeline/<codex|claude-code-headless>-<sec|rev>-<12-char SHA>`)
+in `--expect-reviewer`. When an authorized merge is ready, pass
+`--match-head-commit <reviewed-full-sha>` to `gh pr merge` along with the
+repository's merge method.
+
+The suspicion check can flag a trusted comment that starts with a quoted
+review heading or a status line beginning with a reviewer handle. Use
+ordinary prose before mentioning the heading, and have the reviewer post
+a fresh strict marker if a comment was flagged. Keep exactly one plain
+verdict line. Labels embedded in numbered prose, HTML, or a line without
+the literal label separator can fall outside candidate detection. A later
+counted review supersedes an earlier suspect of the same kind, including a
+different reviewer's BLOCK. A later suspect still blocks. The gate cannot
+authenticate the reviewer within a shared GitHub login. (origin: #400 · 2026-12-28)
+
 **Did a version bump ship** (tag, workflow, release)? Same line,
 `release_verify.py --json` in place of `merge_gate.py …`; non-zero = NOT
 verified, read which check failed.

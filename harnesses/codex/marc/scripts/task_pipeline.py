@@ -55,6 +55,7 @@ Every Codex and Claude run appends its token usage to <run-dir>/usage.jsonl.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -63,6 +64,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -903,7 +905,11 @@ class Task:
                     f"reviewed-sha: {full}\nverdict: {v.verdict}\n\n"
                     f"Counts: high={v.high} medium={v.medium} low={v.low}; parsed by the task "
                     f"pipeline (#361) from the report's last line.\n\n---\n\n{report}")
-        else:  # no gate marker: a failed run must not read as a review
+        else:  # A failed review report is diagnostic only (#400 REV-21).
+            # The gate normalizes entities and Unicode before detecting a
+            # header on any early line. Keep a literal prefix on each line.
+            report = "\n".join(f"> Report: {html.escape(line, quote=False)}"
+                               for line in unicodedata.normalize("NFKC", report).splitlines())
             body = (f"## task pipeline: `@{v.kind}` reviewer gave no verdict\n"
                     f"reviewed-sha: {full}\nreviewer: {who}\n\n---\n\n{report}")
         f = self.file(f"review-{v.kind}-comment.md")
