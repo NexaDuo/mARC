@@ -36,7 +36,9 @@ refuses startup if containment is unavailable, uses a native harness `.exe`
 and never falls back to a batch shim or a stored PID. Only the runner can
 confirm cancellation after the job is empty. Legacy Windows records remain
 readable, with unknown liveness when the terminal result is missing.
-Manual pruning remains POSIX-only. The Job Object contains ordinary child
+Native CI uses CPython 3.13. Earlier interpreters require a job store that
+already inherits private ACLs. Manual pruning remains POSIX-only.
+The Job Object contains ordinary child
 process creation. It is not a sandbox or a boundary against work delegated to
 external services. (origin: #583 · 2026-12-29)
 

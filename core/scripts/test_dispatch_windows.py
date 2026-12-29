@@ -206,8 +206,55 @@ class WindowsDispatch(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         job = json.loads(run.stdout)
         self.handles_for_fixture()
-        code, state = dispatch.cancel_job(job["job_id"], timeout=10, root=self.store)
-        self.assertEqual((code, state["status"]), (dispatch.EXIT_OK, "cancelled"), state)
+        cli = [sys.executable, str(Path(dispatch.__file__).resolve())]
+        wait = subprocess.run(
+            [*cli, "wait", job["job_id"], "--timeout", "0", "--store", str(self.store)],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(wait.returncode, dispatch.EXIT_STILL_RUNNING, wait.stderr)
+        self.assertEqual(json.loads(wait.stdout)["status"], "running")
+        cancel = subprocess.run(
+            [*cli, "cancel", job["job_id"], "--timeout", "10", "--store", str(self.store)],
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(cancel.returncode, dispatch.EXIT_OK, cancel.stderr)
+        self.assertEqual(json.loads(cancel.stdout)["status"], "cancelled")
+
+    def test_existing_private_clone_store(self):
+        clone = self.root / "clone"
+        subprocess.run(["git", "init", "-q", str(clone)], check=True, timeout=15)
+        (clone / ".git" / "marc").mkdir(mode=0o700)
+        self.root = clone
+        self.store = clone / ".git" / "marc" / "jobs"
+        _, job = self.start("-c", "print('native clone job')")
+        self.assertEqual(Path(job["result_path"]).parent.parent, self.store)
+        code, (state,) = dispatch.wait_jobs([job["job_id"]], timeout=10, root=self.store)
+        self.assertEqual((code, state["status"]), (dispatch.EXIT_OK, "succeeded"), state)
+
+    def test_runner_exit_releases_its_lock_and_job_object(self):
+        from ctypes import WinDLL, WinError, get_last_error, wintypes
+        import _winapi
+
+        _, job = self.start(str(self.respawn), str(self.heartbeat))
+        tree = self.handles_for_fixture()
+        kernel = WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        # Terminate only the fixture runner launched by this test. The
+        # production runner and callers never signal using a stored PID.
+        runner = kernel.OpenProcess(0x00100001, False, job["pid"])
+        if not runner:
+            raise WinError(get_last_error())
+        try:
+            self.assertEqual(_winapi.WaitForSingleObject(runner, 0), _winapi.WAIT_TIMEOUT)
+            _winapi.TerminateProcess(runner, 1)
+            self.assertEqual(_winapi.WaitForSingleObject(runner, 5000), _winapi.WAIT_OBJECT_0)
+            for handle in tree:
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), _winapi.WAIT_OBJECT_0)
+        finally:
+            _winapi.CloseHandle(runner)
+        code, (state,) = dispatch.wait_jobs([job["job_id"]], timeout=5, root=self.store)
+        self.assertEqual((code, state["status"]), (dispatch.EXIT_FAILED, "lost"), state)
 
     def test_unconfirmed_teardown_is_never_reported_as_cancelled_or_timed_out(self):
         self.write_launcher(refuse_drain=True)
