@@ -35,14 +35,22 @@ class SchedulePreviewTests(unittest.TestCase):
                          [create[0], subprocess.list2cmdline(create[1:])])
 
     def test_oversized_action_and_non_schedule_options_are_refused(self):
-        with patch.object(schedule, "SCRIPT", r"C:\marc\schedule.py"):
-            args = ("s1", "/SC DAILY", "schtasks", "UTC")
+        args = ("s1", "/SC DAILY", "schtasks", "UTC")
+        with (patch.object(schedule, "SCRIPT", r"C:\marc\schedule.py"),
+              patch.object(schedule.os, "name", "nt")):
             base = schedule.backend_lines(*args, "x", "binding")["install_argv"][-1]
             boundary = "x" * (262 - len(base))
             exact = schedule.backend_lines(*args, boundary, "binding")["install_argv"][-1]
             self.assertEqual(len(exact.encode("utf-16-le")) // 2, 261)
-            with self.assertRaisesRegex(schedule.Refused, "261 UTF-16 code units"):
+            with self.assertRaisesRegex(schedule.Refused, "262 UTF-16 code units .*limit 261"):
                 schedule.backend_lines(*args, boundary + "x", "binding")
+        with patch.object(schedule.os, "name", "posix"):
+            preview = schedule.backend_lines(*args, "x" * 270, "binding")
+            self.assertIn("Reprint on native Windows", preview["note"])
+        with self.assertRaisesRegex(schedule.Refused, "expand environment variables"):
+            schedule.backend_lines(*args, r"C:\%TEMP%\state", "binding")
+        onevent = schedule.backend_lines("s1", "/SC ONEVENT /EC System", "schtasks", "UTC", "state", "binding")
+        self.assertIn("/EC", onevent["install_argv"])
         for extra in ("/TR alt", "-s remote"):
             with self.assertRaisesRegex(schedule.Refused, "only scheduling options"):
                 schedule.backend_lines("s1", f"/SC DAILY {extra}", "schtasks", "UTC", "state", "binding")

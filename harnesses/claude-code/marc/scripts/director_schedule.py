@@ -282,19 +282,24 @@ def backend_lines(sid, spec, backend, tz, sd, binding_path):
                            f"--on-calendar={shlex.quote(spec + ' ' + tz)} {cmd}",
                 "remove": f"systemctl --user stop marc-review-{sid}.timer"}
     schedule_flags = {"/sc", "/mo", "/d", "/m", "/i", "/st", "/ri", "/et",
-                      "/du", "/k", "/sd", "/ed", "/delay"}
+                      "/du", "/k", "/sd", "/ed", "/delay", "/ec"}
     spec_args = spec.split()
     if any(arg.startswith(("/", "-")) and arg.lower() not in schedule_flags for arg in spec_args):
         raise Refused("schtasks backend spec accepts only scheduling options")
     python = os.path.abspath(sys.executable) if os.name == "nt" else "python.exe"
     cmd = subprocess.list2cmdline([python, *argv[1:]])
-    if len(cmd.encode("utf-16-le")) // 2 > 261:
-        raise Refused("schtasks /TR exceeds 261 UTF-16 code units; use shorter native paths")
+    if re.search(r"%[^%]+%", cmd):
+        raise Refused("schtasks may expand environment variables in action paths; use literal paths without %...%")
+    units = len(cmd.encode("utf-16-le")) // 2
+    if os.name == "nt" and units > 261:
+        sizes = ", ".join(f"{name} {len(value.encode('utf-16-le')) // 2}" for name, value in
+                          (("Python", python), ("script", SCRIPT), ("state", str(sd)), ("binding", binding_path)))
+        raise Refused(f"schtasks /TR is {units} UTF-16 code units (limit 261; path lengths: {sizes})")
     install_argv = ["schtasks.exe", "/Create", "/TN", f"marc-review-{sid}", *spec_args, "/TR", cmd]
     remove_argv = ["schtasks.exe", "/Delete", "/TN", f"marc-review-{sid}", "/F"]
     note = "schtasks uses the Windows machine's local time."
     if os.name != "nt":
-        note += " Reprint on native Windows before use to bind the local interpreter and paths."
+        note += " Reprint on native Windows before use to bind the local interpreter and validate the action length."
     return {"install": _windows_command_preview(install_argv), "remove": _windows_command_preview(remove_argv),
             "install_argv": install_argv, "remove_argv": remove_argv, "note": note}
 
