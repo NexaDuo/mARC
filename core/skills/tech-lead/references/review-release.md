@@ -54,6 +54,14 @@ always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16
   justification), resolve; repeat at every push.
   (origin: #125 · 2026-07-16) (origin: #139 · 2026-07-20) (origin: #216 · 2026-10-03)
   (origin: #378 · 2026-11-14) (origin: #419 · 2026-11-25)
+- **Follow the repository's ADVISE disposition policy.** Keep the SHA-bound
+  review comment as gate input. Where repository policy requires a durable
+  artifact, the operator records the finding, affected file, risk and SHA
+  actually reviewed, using the repository's designated artifact location.
+  Follow its issue policy for remaining work. Sanitize both artifacts and
+  follow-up issues before publishing, and escalate before publication if a
+  safe record is unavailable. Recheck both independent reviews on any new
+  HEAD created by recording findings. (origin: #171 · 2026-12-21)
 - **Verify review delivery and CI against the candidate.** Check that each
   marker is present on the PR and bound to HEAD using the merge gate.
   A returned report alone is not delivery; materialize report-only verdicts

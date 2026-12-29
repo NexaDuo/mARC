@@ -25,6 +25,10 @@ construction, on push, immediately.** This trade-off was accepted knowingly in
 - **Security reports** — durable `@sec` review summaries worth keeping
   (sanitized: findings already fixed, no live exploit detail).
 - **Decision records** — ADR-style records of operator/user decisions.
+- **Advisory findings (#171)** — one short public-safe file per formal PR
+  ADVISE finding, covering the finding, affected repo file, risk, reviewed SHA,
+  and a tracked issue when work remains. Update the entry via a reviewed PR when
+  that issue closes.
 
 ## What does NOT belong here
 
@@ -41,7 +45,7 @@ YYYY-MM-DD-<type>-<slug>.md
 
 - `YYYY-MM-DD` — the date the artifact was produced (not landed).
 - `<type>` — one of `brief` (research brief), `secreport` (security report),
-  `decision` (decision record).
+  `decision` (decision record), or `advisory` (PR review finding).
 - `<slug>` — short kebab-case topic.
 
 Example: `2026-07-06-brief-team-artifacts-file-write-policy.md`.
