@@ -17,20 +17,30 @@ import task_pipeline as tp
 class WindowsTimeoutTests(unittest.TestCase):
     def test_cleanup_command_failure_only_kills_owned_child(self):
         proc = Mock(pid=123, **{"poll.return_value": None})
-        for failure in (OSError("missing taskkill"), subprocess.TimeoutExpired("taskkill", 5), None):
-            with self.subTest(failure=failure):
-                proc.reset_mock()
-                with patch.object(tp.subprocess, "run", side_effect=failure, return_value=Mock(returncode=1)) as run:
-                    self.assertFalse(tp._finish_windows_timeout(proc))
-                self.assertEqual(run.call_args.kwargs["timeout"], tp.WINDOWS_TREE_TIMEOUT)
-                self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
-                proc.kill.assert_called_once_with()
-                proc.wait.assert_called_once_with(timeout=tp.WINDOWS_EXIT_TIMEOUT)
+        with patch.object(tp, "_windows_taskkill", return_value=False) as taskkill:
+            self.assertFalse(tp._finish_windows_timeout(proc))
+        taskkill.assert_called_once_with(proc.pid)
+        proc.kill.assert_called_once_with()
+        proc.wait.assert_called_once_with(timeout=tp.WINDOWS_EXIT_TIMEOUT)
+
+    def test_taskkill_launch_failure_is_unconfirmed(self):
+        with patch.object(tp.subprocess, "Popen", side_effect=OSError("unavailable")):
+            self.assertFalse(tp._windows_taskkill(123))
+
+    def test_stalled_taskkill_has_only_bounded_waits(self):
+        utility = Mock(**{"poll.return_value": None})
+        utility.wait.side_effect = subprocess.TimeoutExpired("taskkill", 5)
+        with patch.object(tp.subprocess, "Popen", return_value=utility) as spawn:
+            self.assertFalse(tp._windows_taskkill(123))
+        self.assertEqual(spawn.call_args.kwargs["stdout"], subprocess.DEVNULL)
+        utility.kill.assert_called_once_with()
+        self.assertEqual([call.kwargs["timeout"] for call in utility.wait.call_args_list],
+                         [tp.WINDOWS_TREE_TIMEOUT, tp.WINDOWS_EXIT_TIMEOUT])
 
     def test_even_a_still_running_child_has_only_bounded_waits(self):
         proc = Mock(pid=123, **{"poll.return_value": None})
         proc.wait.side_effect = subprocess.TimeoutExpired("child", tp.WINDOWS_EXIT_TIMEOUT)
-        with patch.object(tp.subprocess, "run", return_value=Mock(returncode=0)):
+        with patch.object(tp, "_windows_taskkill", return_value=True):
             self.assertFalse(tp._finish_windows_timeout(proc))
         proc.kill.assert_called_once_with()
         self.assertEqual(proc.wait.call_count, 2)
@@ -39,7 +49,7 @@ class WindowsTimeoutTests(unittest.TestCase):
 
     def test_exited_child_does_not_trigger_pid_cleanup(self):
         proc = Mock(pid=123, **{"poll.return_value": 0})
-        with patch.object(tp.subprocess, "run") as run:
+        with patch.object(tp, "_windows_taskkill") as run:
             self.assertFalse(tp._finish_windows_timeout(proc))
         run.assert_not_called()
         proc.kill.assert_not_called()
@@ -85,7 +95,7 @@ class WindowsTimeoutTests(unittest.TestCase):
             log = Path(scratch) / "stdout.log"
             warning = io.StringIO()
             start = time.monotonic()
-            with (patch.object(tp.subprocess, "run", return_value=Mock(returncode=1)),
+            with (patch.object(tp, "_windows_taskkill", return_value=False),
                   contextlib.redirect_stderr(warning)):
                 result = tp.run_to_file(
                     [sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(10)"],

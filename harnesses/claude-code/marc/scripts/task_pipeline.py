@@ -351,27 +351,46 @@ WINDOWS_TREE_TIMEOUT = 5
 WINDOWS_EXIT_TIMEOUT = 2
 
 
+def _stop_windows_process(proc: subprocess.Popen) -> None:
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=WINDOWS_EXIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _windows_taskkill(pid: int) -> bool:
+    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+    # subprocess.run's Windows timeout cleanup can itself wait indefinitely.
+    try:
+        utility = subprocess.Popen(
+            [taskkill, "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    try:
+        return utility.wait(timeout=WINDOWS_TREE_TIMEOUT) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        _stop_windows_process(utility)
+        return False
+
+
 def _finish_windows_timeout(proc: subprocess.Popen) -> bool:
     """Bound tree cleanup; fall back only through the owned child handle."""
     if proc.poll() is not None:
         return False
-    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
-    try:
-        result = subprocess.run(
-            [taskkill, "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=WINDOWS_TREE_TIMEOUT,
-        )
-        if result.returncode == 0:
+    if _windows_taskkill(proc.pid):
+        try:
             proc.wait(timeout=WINDOWS_EXIT_TIMEOUT)
             return True
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    try:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait(timeout=WINDOWS_EXIT_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _stop_windows_process(proc)
     return False
 
 
