@@ -854,6 +854,13 @@ class WindowsStateIO(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         (self.state / "schedules").mkdir(mode=0o700)
 
+    def test_non_directory_ancestor_is_not_a_link(self):
+        import director_schedule as ds
+
+        regular = self.root / "file"
+        regular.write_text("fixture")
+        self.assertFalse(ds._is_link(regular / "child"))
+
     def test_save_with_optional_nofollow_flag(self):
         import director_schedule as ds
 
