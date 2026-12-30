@@ -8,6 +8,8 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.30.1] - 2026-12-30
+
 ### Fixed
 - The installer reads the Copilot catalog from the cache folder that current
   Copilot versions use, including on Windows. It read an older location first,
