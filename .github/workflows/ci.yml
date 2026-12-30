@@ -642,8 +642,10 @@ jobs:
           shellcheck scripts/test_telemetry_badge_noise_floor.sh
           bash scripts/test_telemetry_badge_noise_floor.sh
 
-      - name: Python version and compaction hooks
-        run: python3 core/scripts/test_hook_runtime.py
+      - name: Python hook bodies
+        run: |
+          python3 core/scripts/test_hook_runtime.py
+          python3 core/scripts/test_hook_ports.py
 
       # 7. Wordmark parity gate: the block-letter "mARC" wordmark is a copy-paste
       #    duplicate across two surfaces (README banner and docs/index.html hero).
@@ -1124,8 +1126,8 @@ jobs:
       # Hooks + bundled scripts (issue #167 AC#1/AC#2, #173/#170, #197, #343,
       # #364, #367). harnesses/antigravity/marc/ emits hooks.json at the
       # plugin root ($CONFIG_DIR/hooks.json); every command is
-      # `bash hooks/agy-hook.sh <id> <Event>` and the bodies live in
-      # hooks/agy/. scripts/test_installed_harness.py runs them against the
+      # `bash hooks/agy-hook.sh <id> <Event>` invokes the Python dispatcher.
+      # scripts/test_installed_harness.py runs it against the
       # INSTALLED copy under the contract agy actually applies, then runs every
       # bundled-script reference (resolved via `agy plugin list --json`, agy
       # exports no plugin root to the model's shell) from a cwd holding decoy
@@ -1430,7 +1432,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python core/scripts/test_hook_runtime.py
+      - run: |
+          python core/scripts/test_hook_runtime.py
+          python core/scripts/test_hook_ports.py
 
   launcher-windows:
     name: Launcher — Windows batch stubs

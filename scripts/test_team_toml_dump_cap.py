@@ -11,12 +11,11 @@ pointer. A file within the budget prints byte for byte as before. A single line
 longer than the budget is dropped entirely (only the pointer is emitted).
 
 Runs the real generated command of every harness (Claude Code, Codex, Copilot
-hooks.json; Antigravity hooks/agy/team-toml-dump.sh) against scratch workspaces.
+hooks.json; Antigravity Python adapter) against scratch workspaces.
 Deterministic, offline, zero token cost.
 """
 from __future__ import annotations
 
-import atexit
 import json
 import os
 import shutil
@@ -63,48 +62,9 @@ def variants():
     ):
         cmd = cc_like(name, key)
         out.append((name, env, cfgdir, ["bash", "-c", cmd]))
-    agy = os.path.join(H, "antigravity/marc/hooks/agy/team-toml-dump.sh")
-    out.append(("antigravity", "AGY_PROJECT_DIR", ".agents", ["bash", agy]))
+    agy = os.path.join(H, "antigravity/marc/scripts/hook_team_config.py")
+    out.append(("antigravity", "AGY_PROJECT_DIR", ".agents", [sys.executable, "-I", agy, "AGY_PROJECT_DIR", ".agents", ".agents"]))
     return out
-
-
-def utf8_locale():
-    """A UTF-8 locale installed here, or None. Forcing it makes awk count
-    characters unless the hook pins LC_ALL=C, so dropping the pin is caught."""
-    try:
-        have = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout.split()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for want in ("C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"):
-        if want in have:
-            return want
-    return None
-
-
-UTF8 = utf8_locale()
-if UTF8 is None:
-    print("note: no UTF-8 locale installed; locale-pin check skipped")
-
-
-def make_gawk_shim():
-    """gawk counts characters under a UTF-8 locale, mawk/busybox count bytes, so
-    the LC_ALL=C pin is only observable under gawk. When gawk is installed, put
-    an `awk` that execs it first on PATH so dropping the pin is caught whatever
-    the system default awk is."""
-    gawk = shutil.which("gawk")
-    if not gawk:
-        print("note: gawk not installed; LC_ALL=C pin mutation only caught if the default awk is locale-aware")
-        return None
-    d = tempfile.mkdtemp(prefix="awkshim-")
-    shim = os.path.join(d, "awk")
-    with open(shim, "w", encoding="utf-8") as f:
-        f.write(f'#!/bin/sh\nexec "{gawk}" "$@"\n')
-    os.chmod(shim, 0o755)
-    atexit.register(shutil.rmtree, d, True)
-    return d
-
-
-SHIM = make_gawk_shim()
 
 
 CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
@@ -112,15 +72,17 @@ CURRENT = [""]  # variant tag for failure messages (REV-11, #511)
 
 def run(argv, env_name, ws, stdin=None, expect_ok=True, timeout=30, path=None, git_env=None):
     env = dict(os.environ)
-    env.pop("LC_ALL", None)
     if path is not None:
         env["PATH"] = str(path)
-    if SHIM:
-        env["PATH"] = SHIM + os.pathsep + env.get("PATH", "")
-    if UTF8:
-        env["LC_ALL"] = UTF8
-    for k in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
-        env.pop(k, None)
+    for key in ("CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "COPILOT_PROJECT_DIR", "AGY_PROJECT_DIR"):
+        env.pop(key, None)
+    name, root_key = {
+        "CLAUDE_PROJECT_DIR": ("claude-code", "CLAUDE_PLUGIN_ROOT"),
+        "CODEX_PROJECT_DIR": ("codex", "PLUGIN_ROOT"),
+        "COPILOT_PROJECT_DIR": ("copilot", "COPILOT_PLUGIN_ROOT"),
+        "AGY_PROJECT_DIR": ("antigravity", "AGY_PLUGIN_ROOT"),
+    }[env_name]
+    env[root_key] = os.path.join(H, name, "marc")
     env[env_name] = ws
     if git_env:
         env.update(git_env)
@@ -258,21 +220,18 @@ def check_portability(argv, env, cfgdir, tag):
         ws.mkdir()
         bindir = Path(tmp) / "bin"
         bindir.mkdir()
-        for tool in ("awk", "bash", "head", "sh"):
+        for tool in ("bash", "sh"):
             (bindir / tool).symlink_to(shutil.which(tool))
+        (bindir / "python3").symlink_to(sys.executable)
         cfg = ws / ".agents/team.toml"
         cfg.parent.mkdir()
         cfg.write_bytes(content)
         check(run(argv, env, ws, path=bindir) == HEAD.encode() + content + FOOT.encode(),
-              f"{tag} accepts ordinary config without realpath or Python 3")
+              f"{tag} ordinary config only needs Python")
 
         target = ws / "linked.toml"
         cfg.rename(target)
         cfg.symlink_to(os.path.relpath(target, cfg.parent))
-        out = run(argv, env, ws, path=bindir)
-        check(b"resolving symlinks requires realpath or Python 3" in out and HEAD.encode() not in out,
-              f"{tag} refuses leaf symlink without a resolver")
-        (bindir / "python3").symlink_to(sys.executable)
         track(ws, target.name)
         out = run(argv, env, ws, path=bindir)
         check(b"verifying a symlink target requires Git" in out and HEAD.encode() not in out,
@@ -415,7 +374,7 @@ def check_git_boundary(argv, env, tag):
         bindir = Path(tmp) / "bin"
         bindir.mkdir()
         log = Path(tmp) / "git-argv"
-        for tool in ("awk", "bash", "head", "sh", "realpath"):
+        for tool in ("bash", "sh"):
             source = shutil.which(tool)
             if source:
                 (bindir / tool).symlink_to(source)
@@ -437,7 +396,7 @@ def check_git_boundary(argv, env, tag):
         args = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
         check(out == HEAD.encode() + content + FOOT.encode()
               and all(any(command in line for line in args) for command in
-                      ("--local-env-vars", "--show-toplevel", "ls-tree", "ls-files", "check-ignore")),
+                      ("--show-toplevel", "ls-tree", "ls-files", "check-ignore")),
               f"{tag} disables Git fsmonitor and untracked cache in all Git checks")
 
 
@@ -462,9 +421,6 @@ def main():
                 check(took < 5, f"[{name}] 32 GiB sparse file read in {took:.1f}s (expected < 5s)")
             except subprocess.TimeoutExpired:
                 check(False, f"[{name}] 32 GiB sparse file: hook did not finish (unbounded read?)")
-        # REV-8 (#511): the read itself is bounded, not just the output.
-        src = argv[-1] if name != "antigravity" else open(argv[-1], encoding="utf-8").read()
-        check('head -c 8001 "$1"' in src and "cat \"$1\"" not in src, f"[{name}] bounded read (head -c 8001)")
         def case(content, rel=".agents/team.toml"):
             with tempfile.TemporaryDirectory() as ws:
                 path = os.path.join(ws, rel)
@@ -573,8 +529,6 @@ def main():
         env = dict(os.environ)
         for k in ("AGY_PROJECT_DIR", "AGY_PLUGIN_ROOT"):
             env.pop(k, None)
-        if UTF8:
-            env["LC_ALL"] = UTF8
         stdin = json.dumps({"workspacePaths": [ws]}).encode()
         p = subprocess.run(["bash", "hooks/agy-hook.sh", "team-toml-dump", "SessionStart"], cwd=agy_root,
                            env=env, input=stdin, capture_output=True, timeout=30)

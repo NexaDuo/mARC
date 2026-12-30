@@ -3,6 +3,7 @@
   "config_dir": ".github/copilot",
   "project_dir_env": "COPILOT_PROJECT_DIR",
   "plugin_root_env": "COPILOT_PLUGIN_DATA",
+  "hook_code_root_env": "COPILOT_PLUGIN_ROOT",
   "plugin_manifest_path": "harnesses/copilot/marc/plugin.json",
   "bundled_scripts_resolver": "plugin-list",
   "bundled_scripts_list_command": "cat \"${COPILOT_HOME:-$HOME/.copilot}/config.json\"",
