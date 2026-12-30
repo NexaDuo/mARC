@@ -218,11 +218,14 @@ def check_command_env_fallbacks(harness: str, marc_dir: str, config: dict, hooks
     # Extract all command strings from hooks_obj
     commands = []
     if config.get("hook_dialect") == "antigravity":
+        import agy_hook
+
         dispatcher = os.path.join(marc_dir, "scripts", "agy_hook.py")
         check(os.path.isfile(dispatcher), f"{harness}: bundled Python dispatcher exists")
         check(not os.path.exists(os.path.join(marc_dir, "hooks", "agy")),
               f"{harness}: no stale generated shell bodies")
         for hook_id, events in hooks_obj.items():
+            check(hook_id in agy_hook.HOOKS, f"{harness}: Python dispatcher handles {hook_id}")
             for event_name, entries in events.items():
                 for entry in entries:
                     for handler in entry.get("hooks", [entry]):

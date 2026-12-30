@@ -6,7 +6,7 @@
       "event": "session_start",
       "kind": "inline",
       "copilot_timeout_sec": 15,
-      "command": "# per-repo team.toml\nroot=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" {{ project_dir_env }} {{ agents_dir }} {{ config_dir }}; exit 0"
+      "command": "# per-repo team.toml\nroot=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" {{ project_dir_env }} {{ agents_dir }} {{ config_dir }} || printf '%s\\n' '[mARC] Project configuration could not load. The compatibility hook requires a working python3.'; exit 0"
     },
     {
       "id": "outdated-check",

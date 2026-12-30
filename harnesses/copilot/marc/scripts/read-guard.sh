@@ -14,8 +14,11 @@ case "$python" in
     /*|[A-Za-z]:[\\/]*) ;;
     *) runtime_unavailable "${1:-}" ;;
 esac
+# App Execution Aliases are under AppData/Local/Microsoft/WindowsApps.
+# Installed Store packages can have an actual interpreter in Program Files/WindowsApps.
 case "$python" in
-    */WindowsApps/*|*\\WindowsApps\\*) runtime_unavailable "${1:-}" ;;
+    *[\\/][Mm][Ii][Cc][Rr][Oo][Ss][Oo][Ff][Tt][\\/][Ww][Ii][Nn][Dd][Oo][Ww][Ss][Aa][Pp][Pp][Ss][\\/]*)
+        runtime_unavailable "${1:-}" ;;
 esac
 output=$("$python" -I "$dir/read_guard.py")
 case $? in

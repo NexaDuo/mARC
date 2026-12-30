@@ -5,7 +5,7 @@
       {
         "type": "command",
         "timeoutSec": 15,
-        "bash": "# per-repo team.toml\nroot=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" COPILOT_PROJECT_DIR .agents .github/copilot; exit 0"
+        "bash": "# per-repo team.toml\nroot=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" COPILOT_PROJECT_DIR .agents .github/copilot || printf '%s\\n' '[mARC] Project configuration could not load. The compatibility hook requires a working python3.'; exit 0"
       },
       {
         "type": "command",

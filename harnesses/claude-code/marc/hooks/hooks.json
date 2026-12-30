@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "# per-repo team.toml\nroot=\"${CLAUDE_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" CLAUDE_PROJECT_DIR .agents .claude; exit 0"
+            "command": "# per-repo team.toml\nroot=\"${CLAUDE_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" CLAUDE_PROJECT_DIR .agents .claude || printf '%s\\n' '[mARC] Project configuration could not load. The compatibility hook requires a working python3.'; exit 0"
           }
         ]
       },
