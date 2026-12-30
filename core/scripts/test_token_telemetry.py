@@ -92,6 +92,8 @@ def setup_plugin_root(base: str) -> str:
     os.makedirs(os.path.join(plugin_root, "hooks"), exist_ok=True)
     os.makedirs(os.path.join(plugin_root, "scripts"), exist_ok=True)
     repo_root = os.path.dirname(os.path.dirname(HERE))
+    with open(os.path.join(plugin_root, "compile.json"), "w", encoding="utf-8") as fh:
+        json.dump({"hook_dialect": "claude-code"}, fh)
     hook_src = os.path.join(repo_root, "harnesses", "claude-code", "marc", "hooks",
                              "token-telemetry.sh")
     with open(hook_src, "r", encoding="utf-8") as fh:
@@ -99,7 +101,7 @@ def setup_plugin_root(base: str) -> str:
     with open(os.path.join(plugin_root, "hooks", "token-telemetry.sh"), "w",
               encoding="utf-8") as fh:
         fh.write(hook_text)
-    for name in ("token_telemetry.py", "token_sentinel.py", "telemetry_runtime.py"):
+    for name in ("hook_support.py", "token_telemetry.py", "token_sentinel.py", "telemetry_runtime.py"):
         with open(os.path.join(HERE, name), "r", encoding="utf-8") as fh:
             content = fh.read()
         with open(os.path.join(plugin_root, "scripts", name), "w", encoding="utf-8") as fh:
