@@ -8,6 +8,15 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.30.1] - 2026-12-30
+
+### Fixed
+- The installer reads the Copilot catalog from the cache folder that current
+  Copilot versions use, including on Windows. It read an older location first,
+  or found none on Windows, and reported `FAILED` with the right version installed.
+- `install` no longer asks which project installs to update when every listed
+  directory is gone.
+
 ## [26.12.30] - 2026-12-30
 
 ### Fixed
