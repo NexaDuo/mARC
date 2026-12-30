@@ -482,8 +482,9 @@ export function windowsMounts(platform = process.platform, read = () => readFile
   const decode = s => s.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
   return text.split('\n').map(l => l.split(' ')).filter(f => f.length > 2 && /^[A-Za-z]:(?:\\|\/|$)/.test(decode(f[0]))).map(f => decode(f[1]));
 }
+// `dir` is a real path: a link in the WSL home may lead to a Windows drive.
 const onWindowsDrive = (dir, mounts) => mounts.some(m => {
-  const rel = path.relative(m, path.resolve(dir));
+  const rel = path.relative(m, dir);
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 });
 const windowsProject = (row, home, platform) => `claude: left ${row.scope} scope at ${displayProject(row.projectPath, home, platform)} unchanged: ` +
@@ -496,13 +497,14 @@ async function scopedDirectories(rows, mounts = []) {
     if (!['project', 'local'].includes(r.scope) || typeof r.projectPath !== 'string' || !path.isAbsolute(r.projectPath)) continue;
     const key = scopedKey(r);
     if (seen.has(key)) continue;
-    let exists = false, missing = false;
+    let exists = false, missing = false, onWindows = false;
     try {
       exists = (await stat(r.projectPath)).isDirectory();
       missing = !exists;
+      onWindows = exists && mounts.length > 0 && onWindowsDrive(realpathSync(r.projectPath), mounts);
     } catch (error) { missing = error.code === 'ENOENT' || error.code === 'ENOTDIR'; }
     seen.set(key, { key, scope: r.scope, projectPath: r.projectPath, version: r.version, exists, missing,
-      onWindows: exists && onWindowsDrive(r.projectPath, mounts) });
+      onWindows });
   }
   return [...seen.values()];
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink, chmod, lstat, rename } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
-import { rmSync, readFileSync } from 'node:fs';
+import { rmSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStyle, stripControls } from '../lib/style.js';
@@ -2181,16 +2181,25 @@ test('WSL: a project on a Windows drive is reported, never offered or updated', 
     [['install', '--harness', 'claude'], { isTTY: true, confirm: async () => true }]]) {
     const s = await scopedRegistry(t), logs = [];
     let offered;
-    const code = await main(argv, baseOpts(s, { mounts: [s.a], log: x => logs.push(x), selectScopes: async e => { offered = e; return e; }, ...extra }));
+    const code = await main(argv, baseOpts(s, { mounts: [realpathSync(s.a)], log: x => logs.push(x), selectScopes: async e => { offered = e; return e; }, ...extra }));
     assert.equal(code, 0, logs.join('\n'));
     assert.deepEqual(updateTargets(s.calls), [`local@${s.b}`], 'a sibling outside the mount is still updated');
     if (extra.isTTY) assert.ok(offered.length && !offered.some(e => e.projectPath === s.a));
     assert.equal(logs.filter(l => l.includes('left project scope at ~/app-a unchanged')).length, 1, logs.join('\n'));
   }
   const s = await scopedRegistry(t);
-  const code = await main(['install', '--scope', 'project', '--yes', '--harness', 'claude'], baseOpts(s, { mounts: [s.a], cwd: s.a, log: () => {} }));
+  const code = await main(['install', '--scope', 'project', '--yes', '--harness', 'claude'], baseOpts(s, { mounts: [realpathSync(s.a)], cwd: s.a, log: () => {} }));
   assert.equal(code, 0);
   assert.deepEqual(updateTargets(s.calls), [`project@${s.a}`], 'an explicit scope from that directory still updates it');
+});
+
+test('WSL: a link to a Windows-drive project is left alone too', { skip: process.platform === 'win32' }, async t => {
+  const s = await scopedRegistry(t), logs = [], link = path.join(s.dir, 'link');
+  await symlink(s.a, link);
+  s.plugins[1].projectPath = link;
+  assert.equal(await main(['install', '--all-scopes', '--yes', '--harness', 'claude'], baseOpts(s, { mounts: [realpathSync(s.a)], log: x => logs.push(x) })), 0);
+  assert.deepEqual(updateTargets(s.calls), [`local@${s.b}`]);
+  assert.ok(logs.some(l => l.includes('left project scope at ~/link unchanged')));
 });
 
 test('WSL: doctor does not count a Windows-drive project as drift', async t => {
@@ -2203,7 +2212,7 @@ test('WSL: doctor does not count a Windows-drive project as drift', async t => {
     return logs.join('\n');
   };
   assert.match(await state([]), /--all-scopes/);
-  const wsl = await state([s.a]);
+  const wsl = await state([realpathSync(s.a)]);
   assert.ok(!/out of date|DRIFT/.test(wsl) && wsl.includes('claude: OK') && wsl.includes('left project scope at ~/app-a unchanged'), wsl);
 });
 
