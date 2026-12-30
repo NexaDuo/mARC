@@ -374,7 +374,7 @@ async function doctor(h, run, release, out, scope, home, platform, env = process
       out.line(h, 'dim', `${h}: pin state unverifiable from native list`);
     }
     if (!markets.length) { out.line(h, 'warn', `${h}: nexaduo marketplace missing; register it with \`${h} plugin marketplace add ${SLUG}\``); failed = true; }
-    const source = await readCatalogSource(h, markets, rows, { ...env, HOME: home });
+    const source = await readCatalogSource(h, markets, rows, { ...env, HOME: home }, platform);
     const sources = source !== null ? [source] : rows.map(r => r.source).filter(Boolean);
     if (!sources.length) {
       out.line(h, 'warn', `${h}: catalog pointer unavailable in native lists; cannot verify release source`);
@@ -526,9 +526,9 @@ export function parseSelection(text, entries) {
 
 // Doctor's "main-tracking / catalog behind" STALE: the plugin version is current
 // but the catalog pointer is the release source at another ref (#451).
-async function catalogBehind(h, markets, rows, mine, release, env) {
+async function catalogBehind(h, markets, rows, mine, release, env, platform) {
   if (h === 'agy') return false;
-  const source = await readCatalogSource(h, markets, rows, env);
+  const source = await readCatalogSource(h, markets, rows, env, platform);
   const sources = source !== null ? [source] : mine.map(r => r.source).filter(Boolean);
   return sources.length > 0 && !sources.every(s => sourceHasPointer(s, release.tag, h)) &&
     sources.every(s => s !== null && typeof s === 'object' && sourceHasPointer({ ...s, ref: release.tag }, release.tag, h));
@@ -579,7 +579,7 @@ async function readState(h, { opts, run, cwd, home, platform, release, env, moun
       return { key: scopedKey(r), text: `${h}: marc is also out of date at ${sc} scope${where}; run npx @nexaduo/marc install --scope ${sc}${sc === 'user' ? '' : ' from that directory'}` };
     });
     if (mine.length && versionState(mine, release).stale) return { ...base, hints, action: 'update', note: 'registration matches; updating the stale install' };
-    if (mine.length && await catalogBehind(h, enrichMarketplaces(h, markets, rows), rows, mine, release, { ...env, HOME: home })) {
+    if (mine.length && await catalogBehind(h, enrichMarketplaces(h, markets, rows), rows, mine, release, { ...env, HOME: home }, platform)) {
       return { ...base, hints, action: 'update', catalog: true, note: 'registration matches; the marketplace catalog is behind the release; updating it' };
     }
     return { ...base, hints, action: 'none', ...(mine.length && opts.force ? { note: 'nothing to do' } : {}) };
@@ -817,7 +817,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
         const labelled = f.scoped.map(e => ({ ...e, label: `${displayProject(e.projectPath, home, platform)}  ${e.scope}  ${safeVersion(e.version)} -> ${release.tag}${e.exists ? '' : '  (missing: directory gone, not updated)'}` }));
         let chosen = [];
         if (opts.allScopes) chosen = labelled.filter(e => e.exists);
-        else if (isTTY && !opts.yes && !opts.dryRun) {
+        else if (isTTY && !opts.yes && !opts.dryRun && labelled.some(e => e.exists)) {
           progress.clear();
           chosen = selectScopes ? await selectScopes(labelled) : await promptScopes(labelled, log);
         }
@@ -943,7 +943,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
           const after = installedRows(h, rowsAfter, scope, cwd);
           if (!after.length) throw missingInstall('update', h, scope, cwd, home, platform);
           outcome = report(after);
-          if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home })) {
+          if (f.catalog && outcome === 'OK' && await catalogBehind(h, enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rowsAfter), rowsAfter, after, release, { ...env, HOME: home }, platform)) {
             manualRemedy(h, out, scope);
             throw new Error('the marketplace catalog still does not point at the release after the update; re-registering (the manual remedy above) only helps if the upstream catalog already carries the release pointer; run npx @nexaduo/marc doctor to check');
           }

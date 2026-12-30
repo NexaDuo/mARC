@@ -193,7 +193,7 @@ export function sourceHasPointer(source, tag, harness) {
 
 // Native lists sometimes expose the catalog checkout root instead of plugin
 // source details. Reading that catalog is safe; never write it or fetch a URL.
-export async function readCatalogSource(harness, marketplaces, rows, env = process.env) {
+export async function readCatalogSource(harness, marketplaces, rows, env = process.env, platform = process.platform) {
   const { readFile } = await import('node:fs/promises');
   const { default: path } = await import('node:path');
   const catalog = { claude: '.claude-plugin/marketplace.json', copilot: '.github/plugin/marketplace.json', codex: '.agents/plugins/marketplace.json' }[harness];
@@ -204,12 +204,16 @@ export async function readCatalogSource(harness, marketplaces, rows, env = proce
   }
   for (const row of rows) if (row.installedFrom) roots.push(row.installedFrom);
   if (harness === 'copilot' && marketplaces.some(m => /^GitHub: NexaDuo\/mARC(?:#|$)/.test(m.source || ''))) {
-    // Copilot 1.0.89 reports the GitHub slug, not its checkout path. This
-    // native cache location was probed with a local Git URL redirect (#424).
+    // Copilot reports the GitHub slug, not its checkout path. Probed with
+    // 1.0.114: the checkout is in its cache home. Older versions (1.0.88) kept
+    // it under the config home and may leave a stale copy, so that comes last.
     const { homedir } = await import('node:os');
     const home = env.HOME || env.USERPROFILE || homedir();
     const config = env.COPILOT_HOME || path.join(home, '.copilot');
-    for (const base of [config, home]) roots.push(path.join(base, '.cache', 'copilot', 'marketplaces', 'NexaDuo-mARC'));
+    const cache = env.COPILOT_CACHE_HOME || (platform === 'win32' && env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'copilot') :
+      platform === 'darwin' ? path.join(home, 'Library', 'Caches', 'copilot') :
+        path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'copilot'));
+    for (const base of [cache, path.join(config, '.cache', 'copilot')]) roots.push(path.join(base, 'marketplaces', 'NexaDuo-mARC'));
   }
   for (const root of roots.filter(p => path.isAbsolute(p))) {
     try {

@@ -401,8 +401,31 @@ test('Copilot GitHub catalog uses its native cache without fetching or writing',
   await mkdir(path.join(root, '.github/plugin'), { recursive: true });
   const source = { source: 'github', repo: 'NexaDuo/mARC', ref: release.tag, path: 'harnesses/copilot/marc' };
   await writeFile(path.join(root, '.github/plugin/marketplace.json'), JSON.stringify({ name: 'nexaduo', plugins: [{ name: 'marc', source }] }));
-  const actual = await readCatalogSource('copilot', [{ name: 'nexaduo', source: 'GitHub: NexaDuo/mARC' }], [], { COPILOT_HOME: dir });
+  const actual = await readCatalogSource('copilot', [{ name: 'nexaduo', source: 'GitHub: NexaDuo/mARC' }], [], { HOME: path.join(dir, 'home'), COPILOT_HOME: dir });
   assert.deepEqual(actual, source);
+});
+
+test('Copilot catalog: the current cache home wins over a stale copy in the config home, per platform', async t => {
+  const dir = await temp(t), home = path.join(dir, 'home');
+  const put = async (base, ref) => {
+    const root = path.join(base, 'marketplaces/NexaDuo-mARC/.github/plugin');
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, 'marketplace.json'), JSON.stringify({ name: 'nexaduo', plugins: [{ name: 'marc', source: { ref } }] }));
+  };
+  const read = async (platform, env = {}) => (await readCatalogSource('copilot', [{ source: 'GitHub: NexaDuo/mARC' }], [], { HOME: home, ...env }, platform))?.ref;
+  await put(path.join(home, '.copilot/.cache/copilot'), 'stale');
+  for (const p of ['linux', 'darwin', 'win32']) assert.equal(await read(p), 'stale', 'the older location is still a fallback');
+  await put(path.join(home, '.cache/copilot'), 'linux');
+  await put(path.join(home, 'Library/Caches/copilot'), 'darwin');
+  await put(path.join(dir, 'local/copilot'), 'win32');
+  await put(path.join(dir, 'xdg/copilot'), 'xdg');
+  await put(path.join(dir, 'own'), 'own');
+  const LOCALAPPDATA = path.join(dir, 'local');
+  assert.equal(await read('linux', { LOCALAPPDATA }), 'linux');
+  assert.equal(await read('darwin'), 'darwin');
+  assert.equal(await read('win32', { LOCALAPPDATA }), 'win32');
+  assert.equal(await read('linux', { XDG_CACHE_HOME: path.join(dir, 'xdg') }), 'xdg');
+  for (const p of ['linux', 'darwin', 'win32']) assert.equal(await read(p, { LOCALAPPDATA, COPILOT_CACHE_HOME: path.join(dir, 'own') }), 'own');
 });
 
 test('doctor Claude scope filters its table and all-harness scope remains Claude-only', async () => {
@@ -2046,8 +2069,9 @@ test('doctor env (#458): readCatalogSource uses the injected home, not process.e
   const source = { source: 'github', repo: 'NexaDuo/mARC', ref: release.tag, path: 'harnesses/copilot/marc' };
   await writeFile(path.join(root, '.github/plugin/marketplace.json'), JSON.stringify({ name: 'nexaduo', plugins: [{ name: 'marc', source }] }));
   const plugins = [{ name: 'marc', marketplace: 'nexaduo', version: release.tag.replace(/^v/, ''), enabled: true, source: 'live' }];
-  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, COPILOT_HOME: process.env.COPILOT_HOME };
-  process.env.HOME = process.env.USERPROFILE = path.join(dir, 'elsewhere'); delete process.env.COPILOT_HOME;
+  const cleared = ['COPILOT_HOME', 'COPILOT_CACHE_HOME', 'LOCALAPPDATA', 'XDG_CACHE_HOME'];
+  const saved = Object.fromEntries(['HOME', 'USERPROFILE', ...cleared].map(k => [k, process.env[k]]));
+  process.env.HOME = process.env.USERPROFILE = path.join(dir, 'elsewhere'); for (const k of cleared) delete process.env[k];
   t.after(() => { for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : process.env[k] = v; });
   const r = await force(['doctor', '--harness', 'copilot'], { copilot: { markets: [GOOD.copilot], plugins } }, {}, { home: dir });
   assert.ok(!r.logs.some(l => l.includes('catalog pointer unavailable')), r.logs.join('\n'));
@@ -2152,6 +2176,16 @@ test('#466 TTY: choosing nothing writes nothing and never prompts for confirmati
   const code = await main(['install', '--harness', 'claude'], baseOpts(s, { isTTY: true, log: () => {}, confirm: async () => { asked = true; return true; },
     selectScopes: async entries => entries.filter(e => !e.exists) }));
   assert.equal(code, 0); assert.equal(asked, false); assert.deepEqual(wcalls(s.calls), []);
+});
+
+test('TTY: no selection prompt when every stale project directory is gone', async t => {
+  const s = await scopedRegistry(t), logs = [];
+  s.plugins.splice(1, 2);
+  let asked = false;
+  const code = await main(['install', '--harness', 'claude'], baseOpts(s, { isTTY: true, log: x => logs.push(x), confirm: async () => true,
+    selectScopes: async () => { asked = true; return []; } }));
+  assert.equal(code, 0); assert.equal(asked, false); assert.deepEqual(wcalls(s.calls), []);
+  assert.ok(logs.some(l => l.includes('skipped project scope at ~/gone')), 'still reported');
 });
 
 test('#466 --all-scopes updates every existing stale entry (cwd = project), skips the missing and current ones, removes nothing', async t => {
