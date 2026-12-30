@@ -36,6 +36,8 @@ const marketFixtures = {
     marketplaceSource: { sourceType: 'git', source: 'https://github.com/NexaDuo/mARC.git' } }] },
 };
 const marketRow = h => parseMarketplaces(h, JSON.stringify(marketFixtures[h]))[0];
+// Codex lists only the nexaduo marketplace; see listArgs in main.js.
+const LIST = h => ['plugin', 'list', ...(h === 'codex' ? ['--marketplace', 'nexaduo'] : []), '--json'];
 const silent = () => {};
 function runner(calls, overrides = {}) {
   return async (h, args, options) => {
@@ -97,9 +99,9 @@ const golden = {
     doctor: [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']], uninstall: [['plugin', 'uninstall', 'marc@nexaduo']],
   },
   codex: {
-    install: [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']],
-    update: [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']],
-    doctor: [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']],
+    install: [['plugin', 'list', '--marketplace', 'nexaduo', '--json'], ['plugin', 'marketplace', 'list', '--json']],
+    update: [['plugin', 'list', '--marketplace', 'nexaduo', '--json'], ['plugin', 'marketplace', 'list', '--json']],
+    doctor: [['plugin', 'list', '--marketplace', 'nexaduo', '--json'], ['plugin', 'marketplace', 'list', '--json']],
     uninstall: [['plugin', 'remove', 'marc@nexaduo']],
   },
   agy: { doctor: [['plugin', 'list', '--json']], uninstall: [['plugin', 'uninstall', 'marc']] },
@@ -142,7 +144,7 @@ for (const h of HARNESSES) for (const command of ['install', 'update', 'doctor',
     if (command !== 'doctor') await assert.rejects(invoke([command, '--harness', h], calls), /--yes/);
     assert.equal(await invoke([command, '--harness', h, '--yes', '--dry-run'], calls), 0);
     assert.equal(await invoke([command, '--harness', h, '--dry-run'], calls), 0);
-    const reads = [['plugin', 'list', '--json']];
+    const reads = [LIST(h)];
     if (h !== 'agy') reads.push(['plugin', 'marketplace', 'list', '--json']);
     assert.deepEqual(calls.map(c => c[1]), ['install', 'update'].includes(command) ? [...reads, ...reads] : []);
   });
@@ -173,6 +175,10 @@ test('matching embedded version, repeated harnesses, discovery and invalid flags
   assert.equal(await invoke(['update', '--yes'], calls, { discover: h => { if (h !== 'codex') throw Error(); } }), 0);
   assert.deepEqual(calls.map(c => c[1]), golden.codex.update);
   for (const args of [['install', '--scope', 'local', '--harness', 'codex'], ['install', '--source', 'evil'], ['install', '--scope', 'admin'], ['install', '--harness']]) assert.throws(() => parseArgs(args));
+});
+test('the codex list filter is accepted by the Windows batch wrapper', () => {
+  const spec = spawnSpec('C:\\bin\\codex.cmd', LIST('codex'), { platform: 'win32', env: { SystemRoot: 'C:\\Windows' } });
+  assert.match(spec.args.at(-1), /plugin list --marketplace nexaduo --json"$/);
 });
 test('interactive refusal runs only the read-only plugin list', async () => {
   const calls = [];
@@ -443,7 +449,7 @@ for (const h of ['claude', 'copilot', 'codex']) {
       const calls = [], logs = [];
       const run = async (name, args) => { calls.push(args); return JSON.stringify([market]); };
       assert.equal(await invoke(['install', '--harness', h, '--yes'], [], { run, log: s => logs.push(s) }), 1);
-      assert.deepEqual(calls, [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json']]);
+      assert.deepEqual(calls, [LIST(h), ['plugin', 'marketplace', 'list', '--json']]);
       assert.ok(logs.includes(`${h} plugin marketplace remove nexaduo`));
     }
   });
@@ -454,10 +460,10 @@ for (const h of ['claude', 'copilot', 'codex']) {
       (calls.push([name, args, options]), '[]') : base(name, args, options);
     assert.equal(await invoke(['install', '--harness', h, '--yes'], [], { run }), 0);
     // Pre-read, then the same two lists again right before the first write (#451).
-    assert.deepEqual(calls.map(c => c[1]), [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json'], ['plugin', 'list', '--json'], ['plugin', 'marketplace', 'list', '--json'],
-      ['plugin', 'marketplace', 'add', 'NexaDuo/mARC'], ['plugin', 'marketplace', 'list', '--json'], ['plugin', 'list', '--json'],
+    assert.deepEqual(calls.map(c => c[1]), [LIST(h), ['plugin', 'marketplace', 'list', '--json'], LIST(h), ['plugin', 'marketplace', 'list', '--json'],
+      ['plugin', 'marketplace', 'add', 'NexaDuo/mARC'], ['plugin', 'marketplace', 'list', '--json'], LIST(h),
       h === 'codex' ? ['plugin', 'add', 'marc@nexaduo'] :
-        h === 'claude' ? ['plugin', 'install', 'marc@nexaduo', '--scope', 'user'] : ['plugin', 'install', 'marc@nexaduo'], ['plugin', 'list', '--json']]);
+        h === 'claude' ? ['plugin', 'install', 'marc@nexaduo', '--scope', 'user'] : ['plugin', 'install', 'marc@nexaduo'], LIST(h)]);
     const existing = [], logs = [];
     assert.equal(await invoke(['install', '--harness', h, '--yes'], existing, { log: s => logs.push(s) }), 0);
     assert.deepEqual(existing.map(c => c[1]), golden[h].install);
@@ -914,8 +920,8 @@ test('plain install --dry-run output is pinned byte for byte, with no escapes', 
     'claude plugin list --json', 'claude plugin marketplace list --json', 'claude plugin marketplace add NexaDuo/mARC',
     'claude plugin install marc@nexaduo --scope user', 'claude plugin list --json',
     'codex: installed state: absent. nexaduo registration: absent',
-    'codex plugin list --json', 'codex plugin marketplace list --json', 'codex plugin marketplace add NexaDuo/mARC',
-    'codex plugin add marc@nexaduo', 'codex plugin list --json'];
+    'codex plugin list --marketplace nexaduo --json', 'codex plugin marketplace list --json', 'codex plugin marketplace add NexaDuo/mARC',
+    'codex plugin add marc@nexaduo', 'codex plugin list --marketplace nexaduo --json'];
   const argv = ['install', '--dry-run', '--harness', 'claude', '--harness', 'codex'];
   for (const [env, stdoutIsTTY] of [[{}, false], [{ TERM: 'dumb' }, true], [{ NO_COLOR: '1' }, true], [{ FORCE_COLOR: '0' }, true], [{ FORCE_COLOR: '3', NO_COLOR: '1' }, true]]) {
     const logs = [];
@@ -1684,13 +1690,13 @@ test('#446: normal plain install keeps its output and verifies between add and i
     const plugin = `${h} plugin ${h === 'codex' ? 'add' : 'install'} marc@nexaduo${h === 'claude' ? ' --scope user' : ''}`;
     assert.deepEqual(r.logs, [
       'mARC v26.11.25.2 (26.1125.2); install',
-      `${h} plugin list --json`, `${h} plugin marketplace list --json`,
-      `${h} plugin marketplace add NexaDuo/mARC`, plugin, `${h} plugin list --json`,
+      `${h} ${LIST(h).join(' ')}`, `${h} plugin marketplace list --json`,
+      `${h} plugin marketplace add NexaDuo/mARC`, plugin, `${h} ${LIST(h).join(' ')}`,
       `${h}: already installed at 26.11.25.2`, `${h}: OK`,
     ]);
     const commands = r.calls.map(([, argv]) => argv.join(' '));
     const add = commands.indexOf('plugin marketplace add NexaDuo/mARC');
-    assert.deepEqual(commands.slice(add + 1, add + 3), ['plugin marketplace list --json', 'plugin list --json']);
+    assert.deepEqual(commands.slice(add + 1, add + 3), ['plugin marketplace list --json', LIST(h).join(' ')]);
     assert.equal(commands[add + 3], plugin.slice(h.length + 1));
   }
 });
@@ -2296,14 +2302,14 @@ test('progress (TTY): first frame at once, live elapsed time and timeout, kept a
   const t = fakeTimers(), stream = fakeStream(true);
   const p = createProgress({ stream, env: {}, timeoutMs: 120000, timers: t });
   let finish;
-  const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+  const done = p.track('running codex plugin list --marketplace nexaduo --json', () => new Promise(r => { finish = r; }));
   assert.equal(stream.chunks.length, 1, 'the first frame is drawn before any timer tick');
-  assert.match(screen(stream.chunks[0]), /running codex plugin list --json {2}0s \(timeout 120s\)/);
+  assert.match(screen(stream.chunks[0]), /running codex plugin list --marketplace nexaduo --json {2}0s \(timeout 120s\)/);
   t.at(1200);
   t.at(12400);
   const shown = stream.chunks.join('');
   assert.ok(stream.chunks.every(c => c.startsWith('\r')), 'every frame redraws in place');
-  assert.match(screen(shown), /running codex plugin list --json {2}12s \(timeout 120s\)/);
+  assert.match(screen(shown), /running codex plugin list --marketplace nexaduo --json {2}12s \(timeout 120s\)/);
   assert.ok(!shown.includes('\x1b') && !shown.includes('\n'), 'no escape sequences, no newline');
   const before = stream.chunks.length;
   finish('out');
@@ -2345,11 +2351,11 @@ test('progress (non-TTY and TERM=dumb): plain lines only after 10s, then every 3
     const p = createProgress({ stream, env, timeoutMs: 120000, timers: t });
     assert.equal(p.tty, false);
     let finish;
-    const done = p.track('running codex plugin list --json', () => new Promise(r => { finish = r; }));
+    const done = p.track('running codex plugin list --marketplace nexaduo --json', () => new Promise(r => { finish = r; }));
     t.at(9999);
     assert.equal(stream.chunks.length, 0, 'a fast command prints nothing');
     t.at(10000); t.at(39999);
-    assert.deepEqual(stream.chunks, ['running codex plugin list --json: still running after 10s (timeout 120s)\n']);
+    assert.deepEqual(stream.chunks, ['running codex plugin list --marketplace nexaduo --json: still running after 10s (timeout 120s)\n']);
     t.at(40000);
     assert.equal(stream.chunks.length, 2);
     assert.match(stream.chunks[1], /after 40s \(timeout 120s\)\n$/);
@@ -2372,7 +2378,7 @@ test('install prints each harness section before reading the next harness, plain
       log: l => events.push(`log ${String(l).replace(SGR, '')}`), isTTY: false, env, stdoutIsTTY: false, columns: 20,
       home: '/nonexistent/home', stderr: fakeStream(false) });
     const claudeLine = events.findIndex(e => /^log +(\* )?claude: /.test(e));
-    const codexRead = events.indexOf('run codex plugin list --json');
+    const codexRead = events.indexOf('run codex plugin list --marketplace nexaduo --json');
     assert.ok(claudeLine >= 0 && codexRead >= 0, events.join('\n'));
     assert.ok(claudeLine < codexRead, `color=${color}: claude section printed before the codex read:\n${events.join('\n')}`);
   }
@@ -2413,7 +2419,7 @@ test('every native command is tracked with its label and the enforced timeout; o
   await main(['install', '--dry-run', '--harness', 'codex'], { release, run: runner(calls), log: l => logs.push(l), isTTY: false,
     env: {}, stdoutIsTTY: false, home: '/nonexistent/home', progress });
   assert.deepEqual(seen, calls.map(([h, args]) => `running ${h} ${args.join(' ')}`));
-  assert.ok(seen.includes('running codex plugin list --json'));
+  assert.ok(seen.includes('running codex plugin list --marketplace nexaduo --json'));
   assert.ok(clears >= logs.length && logs.length > 0, 'each log line clears the status line first');
   assert.equal(COMMAND_TIMEOUT_MS, 120000);
   const src = await readFile(path.join(ROOT, 'launcher/lib/process.js'), 'utf8');

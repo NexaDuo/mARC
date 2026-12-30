@@ -8,6 +8,14 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.30] - 2026-12-30
+
+### Fixed
+- The installer and the packaged Codex skills list plugins only from the
+  `nexaduo` marketplace. The unfiltered `codex plugin list` also queries the
+  remote Codex catalog, which could hang: `install` and `doctor` failed after
+  120 seconds, and skills could stall while locating their bundled scripts.
+
 ## [26.12.29.1] - 2026-12-29
 
 ### Added

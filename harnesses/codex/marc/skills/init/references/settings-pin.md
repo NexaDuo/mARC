@@ -12,7 +12,7 @@ existing settings, preserving all other keys.
 SETTINGS="$ROOT/.codex/settings.json"
 
 # Discover the installed plugin id (e.g. marc@<marketplace>) at runtime.
-PLUGIN_ID="$(codex plugin list --json 2>/dev/null \
+PLUGIN_ID="$(codex plugin list --marketplace nexaduo --json 2>/dev/null \
   | jq -r '.[] | select(.name=="marc") | .id' | head -n1)"
 # Fall back to asking the user for the id if it can't be read; never invent it.
 

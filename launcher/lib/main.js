@@ -68,7 +68,9 @@ export function parseArgs(argv) {
   return opts;
 }
 
-const listArgs = () => ['plugin', 'list', '--json'];
+// Without the filter, Codex also queries its remote plugin catalog, which can
+// hang until COMMAND_TIMEOUT_MS. mARC only ever needs its own marketplace.
+const listArgs = h => ['plugin', 'list', ...(h === 'codex' ? ['--marketplace', 'nexaduo'] : []), '--json'];
 const scopeArgs = scope => ['--scope', scope];
 
 // A plan has no side effects. Claude update (including dry-run) reads its
