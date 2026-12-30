@@ -655,7 +655,8 @@
       timer = setTimeout(function () {
         btn.textContent = "copy";
         btn.classList.remove(state);
-        status.textContent = "";
+        // The region is shared: only clear this button's own message.
+        if (status.textContent === message) status.textContent = "";
       }, ms);
     }
     btn.addEventListener("click", function () {
