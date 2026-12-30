@@ -182,7 +182,7 @@ class Codex(Harness):
         self.add_plugin()
 
     def registered(self, build, label):
-        listing = json.loads(self.run("codex", "plugin", "list", "--json").stdout)["installed"]
+        listing = json.loads(self.run("codex", "plugin", "list", "--marketplace", "nexaduo", "--json").stdout)["installed"]
         check(any(p["pluginId"] == "marc@nexaduo" and p["enabled"] and p["installed"] for p in listing),
               f"{label}: plugin list shows marc@nexaduo installed and enabled")
         want = read_version(self.src(build))

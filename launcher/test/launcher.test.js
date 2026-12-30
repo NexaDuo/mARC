@@ -2202,6 +2202,22 @@ test('WSL: a link to a Windows-drive project is left alone too', { skip: process
   assert.ok(logs.some(l => l.includes('left project scope at ~/link unchanged')));
 });
 
+test('WSL: without a marketplace, a Windows-drive project does not fail --all-scopes', async t => {
+  const s = await scopedRegistry(t, { markets: [] }), logs = [];
+  s.plugins.splice(2, 2);
+  assert.equal(await main(['install', '--all-scopes', '--yes', '--harness', 'claude'], baseOpts(s, { mounts: [realpathSync(s.a)], log: x => logs.push(x) })), 0, logs.join('\n'));
+  assert.deepEqual(wcalls(s.calls), []);
+  assert.equal(logs.filter(l => l.includes('left project scope at ~/app-a unchanged')).length, 1);
+});
+
+test('WSL: --force keeps a Windows-drive project in its plan', async t => {
+  const s = await scopedRegistry(t, { markets: [FOREIGN.claude] }), logs = [];
+  s.plugins.splice(2, 2);
+  await main(['install', '--force', '--dry-run', '--harness', 'claude'], baseOpts(s, { mounts: [realpathSync(s.a)], log: x => logs.push(x) }));
+  assert.deepEqual(wcalls(s.calls), []);
+  assert.ok(logs.some(l => l.includes('--scope project') && l.includes('~/app-a')), logs.join('\n'));
+});
+
 test('WSL: doctor does not count a Windows-drive project as drift', async t => {
   const s = await scopedRegistry(t);
   s.plugins.splice(2, 2); // user and app-cur are current; only app-a is old

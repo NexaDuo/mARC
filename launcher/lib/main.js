@@ -353,7 +353,7 @@ async function doctor(h, run, release, out, scope, home, platform, env = process
   const rows = parsePlugins(h, await run(h, listArgs(h))).filter(p => h !== 'claude' || !scope || p.scope === scope);
   let failed = !rows.length, stale = false, catalogStale = false;
   const scoped = h === 'claude' ? await scopedDirectories(rows, mounts) : [];
-  // From WSL, a project on a Windows drive belongs to the Windows install.
+  // From WSL, projects on a Windows drive are reported, not counted as drift.
   const windows = new Map(scoped.filter(r => r.onWindows).map(r => [r.key, r]));
   if (!rows.length) out.alt(h, `${h}\tmissing\t-`, 'error', `${h}: missing`);
   for (const row of rows) {
@@ -488,7 +488,7 @@ const onWindowsDrive = (dir, mounts) => mounts.some(m => {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 });
 const windowsProject = (row, home, platform) => `claude: left ${row.scope} scope at ${displayProject(row.projectPath, home, platform)} unchanged: ` +
-  `the project is on a Windows drive. Update it from Windows, or run npx @nexaduo/marc install --scope ${row.scope} from that directory`;
+  `the project is on a Windows drive. To update this WSL entry, run npx @nexaduo/marc install --scope ${row.scope} from that directory; Windows keeps its own install`;
 
 // Absolute native project/local paths, deduplicated by scope and path.
 async function scopedDirectories(rows, mounts = []) {
@@ -556,8 +556,10 @@ async function readState(h, { opts, run, cwd, home, platform, release, env, moun
   const snap = { rawCanon: canon(markets), rawRows: canon(rows), unavailable };
   const others = h === 'claude' ? rows.filter(r => !mine.includes(r) && SCOPES.includes(r.scope || 'user') && STALE_ROW(r, release)) : [];
   const otherKeys = new Set(others.map(scopedKey));
+  const windows = new Map(scoped.filter(r => r.onWindows).map(r => [r.key, r]));
   if (!markets.length) return { action: 'none', rows, mine, registered: false, ...snap,
-    scopedBlocked: others.some(r => ['project', 'local'].includes(r.scope)) };
+    hints: others.filter(r => windows.has(scopedKey(r))).map(r => ({ key: scopedKey(r), text: windowsProject(windows.get(scopedKey(r)), home, platform) })),
+    scopedBlocked: others.some(r => ['project', 'local'].includes(r.scope) && !windows.has(scopedKey(r))) };
   if (markets.length > 1) {
     return { action: 'refuse', rows, mine, ...snap, quiet: unavailable.length > 0, message: `${opts.force ? '--force refused: ' : ''}${markets.length} nexaduo registrations are listed; remove the extra nexaduo registrations manually` };
   }
@@ -570,7 +572,6 @@ async function readState(h, { opts, run, cwd, home, platform, release, env, moun
       ...r, version: others.find(other => scopedKey(other) === r.key).version,
     }));
     const gone = new Set(unavailable.map(e => e.key));
-    const windows = new Map(scoped.filter(r => r.onWindows).map(r => [r.key, r]));
     const hints = others.filter(r => !gone.has(scopedKey(r))).map(r => {
       if (windows.has(scopedKey(r))) return { key: scopedKey(r), text: windowsProject(windows.get(scopedKey(r)), home, platform) };
       const sc = r.scope || 'user', where = sc === 'user' ? '' : ` in ${displayProject(r.projectPath, home, platform)}`;
