@@ -218,18 +218,18 @@ def check_command_env_fallbacks(harness: str, marc_dir: str, config: dict, hooks
     # Extract all command strings from hooks_obj
     commands = []
     if config.get("hook_dialect") == "antigravity":
-        # hooks.json only holds `bash hooks/agy-hook.sh <id> <Event>`; the
-        # real commands are the hooks/agy/<id>.sh bodies (#343). Check those,
-        # or this whole function is vacuous for Antigravity (origin: #367).
+        import agy_hook
+
+        dispatcher = os.path.join(marc_dir, "scripts", "agy_hook.py")
+        check(os.path.isfile(dispatcher), f"{harness}: bundled Python dispatcher exists")
+        check(not os.path.exists(os.path.join(marc_dir, "hooks", "agy")),
+              f"{harness}: no stale generated shell bodies")
         for hook_id, events in hooks_obj.items():
-            body = os.path.join(marc_dir, "hooks", "agy", f"{hook_id}.sh")
-            if not os.path.isfile(body):
-                check(False, f"{harness} ({hook_id}): hooks/agy/{hook_id}.sh body is shipped")
-                continue
-            with open(body, encoding="utf-8") as f:  # minus the generated `#` header
-                text = "".join(ln for ln in f if not ln.startswith("#"))
-            for event_name in events:
-                commands.append((f"{hook_id}:{event_name}", text))
+            check(hook_id in agy_hook.HOOKS, f"{harness}: Python dispatcher handles {hook_id}")
+            for event_name, entries in events.items():
+                for entry in entries:
+                    for handler in entry.get("hooks", [entry]):
+                        commands.append((f"{hook_id}:{event_name}", handler["command"]))
     elif config.get("hook_dialect") in {"claude-code", "codex"}:
         for event_name, handlers in hooks_obj.get("hooks", {}).items():
             for entry in handlers:
@@ -264,8 +264,8 @@ def check_command_env_fallbacks(harness: str, marc_dir: str, config: dict, hooks
                 )
         if "team.toml" in cmd:
             check(
-                f"${{{project_dir_env}:-$PWD}}" in cmd,
-                f"{harness} ({label}): team.toml path uses ${{{project_dir_env}:-$PWD}} fallback",
+                f"hook_team_config.py\" {project_dir_env} " in cmd,
+                f"{harness} ({label}): team.toml uses its declared Python project environment",
             )
         if "hook-missing" in cmd:
             check(
@@ -277,10 +277,15 @@ def check_command_env_fallbacks(harness: str, marc_dir: str, config: dict, hooks
                 f"{harness} ({label}): hook-missing dedup falls back to ANTIGRAVITY_CONVERSATION_ID / PPID",
             )
 
+    if harness == "claude-code":
+        pre = hooks_obj["hooks"].get("PreToolUse", [])
+        guards = [handler for entry in pre for handler in entry.get("hooks", [])
+                  if "read-guard.sh" in handler.get("command", "")]
+        check(len(guards) == 1 and guards[0].get("onFailure") == "block",
+              "Claude Code blocks guarded calls if the read-guard hook cannot start")
+
     # Test actual resolution in subshell with unset env vars from marc_dir
     refs = find_hook_script_refs(json.dumps(hooks_obj) + "".join(c for _, c in commands))
-    if config.get("hook_dialect") == "antigravity":
-        check(bool(refs), f"{harness}: hooks/agy bodies reference >=1 hook script (non-vacuity)")
     for name in sorted(refs):
         res = subprocess.run(
             ["bash", "-c", f'script="${{{plugin_root_env}:-$PWD}}/hooks/{name}"; test -f "$script"'],
@@ -392,23 +397,10 @@ def main() -> int:
 
         validate_hook_schema(harness, dialect, actual)
 
-        raw_extra = ""
-        if dialect == "antigravity":
-            # Byte-compare every committed hooks/agy/<id>.sh body with what
-            # the spec compiles to; before #367 nothing read these files.
-            want = compile_prompts.agy_hook_bodies(selected_hooks, config)
-            agy_dir = os.path.join(dest_hooks_dir, "agy")
-            have = sorted(os.listdir(agy_dir)) if os.path.isdir(agy_dir) else []
-            check(have == sorted(want), f"{harness}: hooks/agy/ ships exactly {sorted(want)} (got {have})")
-            for name, body in sorted(want.items()):
-                path = os.path.join(agy_dir, name)
-                got = open(path, encoding="utf-8").read() if os.path.isfile(path) else None
-                check(got == body, f"{harness}: committed hooks/agy/{name} matches what the spec compiles to")
-                raw_extra += got or ""
         check_command_env_fallbacks(harness, marc_dir, config, actual)
 
         with open(dest_hooks_json, "r", encoding="utf-8") as f:
-            raw_text = f.read() + raw_extra
+            raw_text = f.read()
         refs = find_hook_script_refs(raw_text)
         for name in sorted(refs):
             total_script_refs += 1

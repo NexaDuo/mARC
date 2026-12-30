@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 
-SCRIPT = Path(__file__).with_name("read-guard.sh").resolve()
+SCRIPT = Path(__file__).with_name("read_guard.py").resolve()
 CONTENT = "fixture line\n" * 400
 SUMMARY = "summary: authorized fixture"
 
@@ -56,14 +56,18 @@ class ReadGuardTest(unittest.TestCase):
         else:
             path.write_text(body, encoding="utf-8")
 
-    def run_hook(self, payload, *, env=None):
+    def run_hook(self, payload, *, env=None, prelude=""):
         clean_env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.repo),
                          PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}")
         clean_env.pop("MARC_BULK_READER_ACTIVE", None)
         clean_env.pop("MARC_REVIEWER", None)
         clean_env.update(env or {})
+        script = SCRIPT
+        if prelude:
+            script = self.scratch / "instrumented_read_guard.py"
+            script.write_text(prelude + SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
         result = subprocess.run(
-            ["bash", SCRIPT], cwd=self.repo, env=clean_env, timeout=8,
+            [sys.executable, "-I", script], cwd=self.repo, env=clean_env, timeout=8,
             input=json.dumps(payload), text=True, capture_output=True, check=True,
         )
         self.assertEqual(result.stderr, "")
@@ -136,19 +140,13 @@ class ReadGuardTest(unittest.TestCase):
     def test_both_opt_outs_with_current_and_legacy_parsers(self):
         for parser in ("normal", "without tomllib"):
             with self.subTest(parser=parser):
-                if parser == "without tomllib":
-                    self.write_executable(
-                        "python3",
-                        "#!/bin/sh\n"
-                        "(printf 'import sys; sys.modules[\"tomllib\"] = None\\n'; cat) | "
-                        + shlex.quote(sys.executable) + ' "$@"\n',
-                    )
+                prelude = 'import sys; sys.modules["tomllib"] = None\n' if parser == "without tomllib" else ""
                 self.set_config("[token_guard]\nenabled = false\n")
-                self.assertEqual(self.run_hook(self.pre()), {})
-                self.assertEqual(self.run_hook(self.post()), {})
+                self.assertEqual(self.run_hook(self.pre(), prelude=prelude), {})
+                self.assertEqual(self.run_hook(self.post(), prelude=prelude), {})
                 self.set_config("[token_guard]\nbulk_reader = false\n")
-                self.assert_deny(self.run_hook(self.pre()))
-                self.assertEqual(self.run_hook(self.post()), {})
+                self.assert_deny(self.run_hook(self.pre(), prelude=prelude))
+                self.assertEqual(self.run_hook(self.post(), prelude=prelude), {})
                 self.assertFalse(self.calls.exists())
 
     def test_project_python_module_is_not_imported(self):
@@ -372,12 +370,7 @@ class ReadGuardTest(unittest.TestCase):
             "    return get(self, *args, **kwargs)\n"
             "queue.Queue.get = probe\n", encoding="utf-8",
         )
-        self.write_executable(
-            "python3",
-            "#!/bin/sh\n(cat " + shlex.quote(str(probe)) + "; cat) | "
-            + shlex.quote(sys.executable) + ' "$@"\n',
-        )
-        self.assertIn(SUMMARY, self.replacement(self.post())["content"])
+        self.assertIn(SUMMARY, self.replacement(self.post(), prelude=probe.read_text(encoding="utf-8"))["content"])
         timeout = float(timeout_log.read_text())
         self.assertGreater(timeout, 44)
         self.assertLessEqual(timeout, 45)
