@@ -644,6 +644,7 @@ jobs:
 
       - name: Python hook bodies
         run: |
+          shellcheck harnesses/*/marc/hooks/outdated-*.sh harnesses/*/marc/hooks/invariants-card.sh
           python3 core/scripts/test_hook_runtime.py
           python3 core/scripts/test_hook_ports.py
 

@@ -20,6 +20,7 @@ REMOTE_MANIFEST = (
 )
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_EVENT_BYTES = 64 * 1024
+MAX_CARD_BYTES = 64 * 1024
 
 
 def major_minor(version: str) -> tuple[int, int]:
@@ -96,6 +97,16 @@ def report_version(recheck: bool) -> None:
         write_stamp(stamp, now)
 
 
+def card_text(path: Path) -> str:
+    if not path.is_file():
+        raise OSError("invariants card must be a regular file")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_CARD_BYTES + 1)
+    if len(data) > MAX_CARD_BYTES:
+        raise ValueError("invariants card exceeds byte limit")
+    return data.decode("utf-8")
+
+
 def invariants_card() -> None:
     data = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
     try:
@@ -107,11 +118,11 @@ def invariants_card() -> None:
     references = SCRIPTS.parent / "skills" / "tech-lead" / "references"
     override = os.environ.get("MARC_INVARIANTS_CARD")
     card = Path(override) if override else references / "invariants-card.md"
-    output = card.read_text(encoding="utf-8")
+    output = card_text(card)
     if not override:
         codex = bool(os.environ.get("CODEX_PROJECT_DIR") or os.environ.get("PLUGIN_ROOT"))
-        root = os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CODEX_PROJECT_DIR") or str(Path.cwd())
         try:
+            root = os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CODEX_PROJECT_DIR") or str(Path.cwd())
             proc = subprocess.run(
                 [sys.executable, "-I", str(SCRIPTS / "ff_gate.py"), "--profile",
                  "--root", root, "--legacy-dir", ".codex" if codex else ".claude"],
@@ -120,13 +131,13 @@ def invariants_card() -> None:
             profile = proc.stdout.strip() if proc.returncode == 0 else ""
             if profile not in ("pr", "ff"):
                 raise ValueError("unresolved integration profile")
-            output += (references / f"invariants-{profile}.md").read_text(encoding="utf-8")
+            output += card_text(references / f"invariants-{profile}.md")
         except (OSError, ValueError, subprocess.SubprocessError):
             output += ("\n[mARC] Integration profile unresolved. Integration is blocked until the trusted "
                        "target configuration resolves. PR prerequisites follow as a reminder.\n")
             try:
-                output += (references / "invariants-pr.md").read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
+                output += card_text(references / "invariants-pr.md")
+            except (OSError, ValueError):
                 pass
     sys.stdout.buffer.write(output.encode("utf-8"))
 
