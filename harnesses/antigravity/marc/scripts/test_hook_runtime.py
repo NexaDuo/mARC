@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import time
@@ -25,9 +26,9 @@ class HookRuntime(unittest.TestCase):
                         MARC_REMOTE_PLUGIN_JSON_URL=self.remote.resolve().as_uri(),
                         MARC_VERSION_CHECK_INTERVAL="604800")
 
-    def hook(self, name, payload=None, **env):
+    def hook(self, name, payload=None, *, raw=None, script=SCRIPT, **env):
         result = subprocess.run(
-            [sys.executable, "-I", str(SCRIPT), name], input=json.dumps(payload or {}),
+            [sys.executable, "-I", str(script), name], input=raw if raw is not None else json.dumps(payload or {}),
             env=dict(self.env, **env), capture_output=True, text=True, timeout=10,
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -60,6 +61,46 @@ class HookRuntime(unittest.TestCase):
         card.unlink()
         self.assertEqual(self.hook("invariants-card", {"source": "compact"},
                                    MARC_INVARIANTS_CARD=str(card)), "")
+
+    def test_malformed_event_and_oversized_payload_keep_the_compact_card(self):
+        card = self.root / "invariants card.md"
+        card.write_text("fixture invariants\n", encoding="utf-8")
+        for data in ('{"source":', "x" * (64 * 1024 + 1)):
+            self.assertEqual(self.hook("invariants-card", raw=data, MARC_INVARIANTS_CARD=str(card)),
+                             "fixture invariants\n")
+
+    def test_unreadable_profile_keeps_base_and_pr_cards(self):
+        plugin = self.root / "fixture plugin"
+        scripts = plugin / "scripts"
+        refs = plugin / "skills" / "tech-lead" / "references"
+        scripts.mkdir(parents=True)
+        refs.mkdir(parents=True)
+        script = scripts / SCRIPT.name
+        shutil.copyfile(SCRIPT, script)
+        (scripts / "ff_gate.py").write_text("print('ff')\n", encoding="utf-8")
+        (refs / "invariants-card.md").write_text("base card\n", encoding="utf-8")
+        (refs / "invariants-pr.md").write_text("PR card\n", encoding="utf-8")
+        (refs / "invariants-ff.md").write_bytes(b"\xFF")
+        output = self.hook("invariants-card", {"source": "compact"}, script=script)
+        self.assertIn("base card\n", output)
+        self.assertIn("Integration profile unresolved", output)
+        self.assertIn("PR card\n", output)
+
+    @unittest.skipUnless(os.name == "posix", "compatibility shell launchers run on POSIX")
+    def test_compiled_version_launchers(self):
+        repo = SCRIPT.resolve().parents[2]
+        for plugin in sorted(repo.glob("harnesses/*/marc")):
+            for name in ("outdated-check", "outdated-recheck"):
+                launcher = plugin / "hooks" / (name + ".sh")
+                if not launcher.is_file():
+                    continue
+                with self.subTest(plugin=plugin.parent.name, hook=name):
+                    (self.state / "outdated-check-last-run").unlink(missing_ok=True)
+                    result = subprocess.run(
+                        ["sh", str(launcher)], env=self.env, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertIn("update available: 1.0.0 -> 1.1.0", result.stdout)
 
 
 if __name__ == "__main__":

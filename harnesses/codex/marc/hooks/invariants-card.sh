@@ -6,8 +6,10 @@ if python3 -I "$root/scripts/hook_runtime.py" invariants-card 2>/dev/null; then
 fi
 refs="$root/skills/tech-lead/references"
 card="${MARC_INVARIANTS_CARD:-$refs/invariants-card.md}"
-[ -r "$card" ] || exit 0
+[ -f "$card" ] && [ -r "$card" ] || exit 0
 cat "$card" 2>/dev/null || exit 0
 [ -z "${MARC_INVARIANTS_CARD:-}" ] || exit 0
 printf '\n[mARC] Integration profile unresolved. Integration is blocked until the trusted target configuration resolves. PR prerequisites follow as a reminder.\n'
-cat "$refs/invariants-pr.md" 2>/dev/null || true
+if [ -f "$refs/invariants-pr.md" ]; then
+  cat "$refs/invariants-pr.md" 2>/dev/null || true
+fi

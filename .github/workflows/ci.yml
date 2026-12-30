@@ -643,7 +643,9 @@ jobs:
           bash scripts/test_telemetry_badge_noise_floor.sh
 
       - name: Python version and compaction hooks
-        run: python3 core/scripts/test_hook_runtime.py
+        run: |
+          shellcheck harnesses/*/marc/hooks/outdated-*.sh harnesses/*/marc/hooks/invariants-card.sh
+          python3 core/scripts/test_hook_runtime.py
 
       # 7. Wordmark parity gate: the block-letter "mARC" wordmark is a copy-paste
       #    duplicate across two surfaces (README banner and docs/index.html hero).
