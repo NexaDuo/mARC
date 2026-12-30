@@ -8,6 +8,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+import hook_runtime
 
 SCRIPT = Path(__file__).with_name("hook_runtime.py")
 
@@ -49,6 +52,13 @@ class HookRuntime(unittest.TestCase):
         self.assertEqual(self.hook("outdated-check"), "")
         self.remote.unlink()
         self.assertEqual(self.hook("outdated-check"), "")
+
+    def test_non_regular_input_is_rejected_before_any_open(self):
+        for path in (self.root, self.root / "missing"):
+            with self.subTest(path=path), patch.object(hook_runtime.os, "open") as open_file:
+                with self.assertRaisesRegex(OSError, "must be a regular file"):
+                    hook_runtime.regular_bytes(path, 32)
+                open_file.assert_not_called()
 
     def test_non_regular_stamp_does_not_block_the_recheck(self):
         (self.state / "outdated-check-last-run").mkdir(parents=True)
