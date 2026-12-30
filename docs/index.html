@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b1a">
 <title>mARC :: Multi-Agent Relay Control</title>
 <meta name="description" content="mARC: AI engineering teams for your terminal. Run project delivery with @techlead and coordinate several teams with @eng-director, across repositories and harnesses.">
 <meta name="keywords" content="mARC, Multi-Agent Relay Control, Claude Code, Google Antigravity, GitHub Copilot CLI, AI agent team, autonomous engineering agents, AI pair programming, techlead, AI code review, devops AI">
@@ -133,12 +134,12 @@
     --green:#7CFFB2;
     --amber:#ffd479;
     --line:#2a2a55;
+    --edge:#6a6ab0;         /* control borders, 3:1 on --panel2 */
     --op:#ffd479;           /* channel op highlight */
     --focus:#5ef1ff;
     --mono: ui-monospace, "Cascadia Code", "Cascadia Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   }
   *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
   body{
     margin:0;
     font-family:var(--mono);
@@ -169,9 +170,14 @@
     z-index:9999;
   }
   @media (prefers-reduced-motion: no-preference){
+    html{scroll-behavior:smooth}
     .cursor{animation:blink 1.05s steps(1) infinite}
   }
   @keyframes blink{50%{opacity:0}}
+
+  ::selection{background:var(--magenta);color:#0a0a18}
+  code{font-family:var(--mono);font-size:1em;color:var(--amber)}
+  .sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
   a{color:var(--cyan);text-decoration:none;border-bottom:1px dotted rgba(94,241,255,.5)}
   a:hover,a:focus-visible{color:#fff;border-bottom-color:#fff}
@@ -198,36 +204,41 @@
   .dots i{width:11px;height:11px;border-radius:50%;display:inline-block}
   .dots .r{background:#ff5f56}.dots .y{background:#ffbd2e}.dots .g{background:#27c93f}
   .titlebar .chan{color:var(--cyan);font-weight:700;letter-spacing:.5px}
-  .titlebar .topic{margin-left:auto;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .titlebar .topic{margin-left:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
   /* ---- hero ---- */
   .hero{margin-top:8px}
   .hero .body{padding:22px clamp(14px,4vw,34px) 30px}
-  .wordmark{
-    margin:0;
-    font-size:clamp(.34rem,1.7vw,.62rem);
-    line-height:1.05;
-    color:var(--cyan);
-    text-shadow:0 0 6px rgba(94,241,255,.55), 2px 0 rgba(255,106,193,.5), -2px 0 rgba(184,146,255,.4);
-    overflow-x:auto;
-    white-space:pre;
-    padding-bottom:6px;
+  .wordmark{margin:0;color:var(--cyan);overflow:hidden;padding:2px 0 4px 3px}
+  /* The art keeps its source indent (rows are pinned byte-for-byte to the README
+     banner by CI), so the 8 leading columns are pulled back here. */
+  .wordmark .art{
+    display:block;white-space:pre;
+    font-size:clamp(.6rem,2.9vw,.95rem);line-height:1.05;
+    margin:-1.05em 0 0 -8ch;
+    text-shadow:0 0 6px rgba(94,241,255,.45), 2px 0 rgba(255,106,193,.5), -2px 0 rgba(184,146,255,.4);
   }
+  .wordmark .tagline{
+    display:block;white-space:nowrap;
+    margin-top:10px;font-size:.75rem;line-height:1.4;font-weight:600;
+  }
+  .wordmark .orn{color:var(--violet)}
   .pitch{
-    font-size:clamp(1rem,2.6vw,1.35rem);
+    font-size:clamp(1.05rem,2.6vw,1.35rem);line-height:1.45;
     color:var(--ink);
-    margin:14px 0 4px;
+    margin:18px 0 14px;
     font-weight:600;
+    text-wrap:pretty;
   }
   .pitch b{color:var(--magenta)}
-  .sub{color:var(--dim);margin:0 0 20px;max-width:62ch}
-  .sub code{color:var(--amber)}
+  .sub{color:var(--dim);margin:0 0 14px;max-width:66ch}
+  .hero .cmd{margin:22px 0 16px;max-width:36rem}
   .cta{display:flex;flex-wrap:wrap;gap:12px}
   .btn{
     display:inline-flex;align-items:center;gap:8px;
     font-family:var(--mono);font-size:.92rem;font-weight:700;
     padding:11px 18px;border-radius:9px;cursor:pointer;
-    border:1px solid var(--line);background:var(--panel2);color:var(--ink);
+    border:1px solid var(--edge);background:var(--panel2);color:var(--ink);
     text-decoration:none;
   }
   .btn.primary{
@@ -240,9 +251,9 @@
 
   h2.section{
     font-size:1.02rem;color:var(--violet);letter-spacing:1px;text-transform:uppercase;
-    margin:44px 0 14px;display:flex;align-items:center;gap:10px;
+    margin:52px 0 14px;scroll-margin-top:20px;display:flex;align-items:center;gap:10px;
   }
-  h2.section::before{content:">>";color:var(--magenta)}
+  h2.section::before{content:">>";content:">>" / "";color:var(--magenta)}
 
   /* ---- roster / userlist ---- */
   .roster .body{padding:6px 0}
@@ -258,82 +269,97 @@
   }
   .op .sigil{color:var(--op);text-shadow:0 0 8px rgba(255,212,121,.6)}
   .voice .sigil{color:var(--green)}
-  .nick{color:var(--cyan);font-weight:700}
+  .nick{color:var(--cyan);font-weight:700;white-space:nowrap}
+  .names .nick{margin-right:8px}
+  .nb{white-space:nowrap}
   .op .nick{color:var(--op)}
   .tag{
-    font-size:.68rem;letter-spacing:.5px;text-transform:uppercase;
+    font-size:.7rem;letter-spacing:.5px;text-transform:uppercase;
     padding:2px 8px;border-radius:999px;border:1px solid var(--line);
-    color:var(--dim);margin-left:8px;vertical-align:middle;white-space:nowrap;
+    color:var(--dim);vertical-align:middle;white-space:nowrap;
   }
   .op .tag{color:var(--op);border-color:rgba(255,212,121,.5)}
   .role{color:var(--ink)}
-  .desc{display:block;color:var(--dim);font-size:.9rem;margin-top:3px}
+  .names .who{min-width:0;overflow-wrap:anywhere}
+  .desc{display:block;color:var(--dim);font-size:.9rem;margin-top:3px;max-width:76ch}
 
   /* ---- features / channel directory (/list) ---- */
   .chanlist .body{padding:6px 0}
   ul.channels{list-style:none;margin:0;padding:0}
   ul.channels li{
-    display:flex;gap:8px 14px;align-items:baseline;flex-wrap:wrap;
+    display:grid;grid-template-columns:9.2em 7.6rem minmax(0,1fr);gap:6px 14px;align-items:baseline;
     padding:13px clamp(14px,3.5vw,22px);
     border-bottom:1px solid rgba(42,42,85,.6);
   }
   ul.channels li:last-child{border-bottom:0}
   .chname{
-    flex:0 0 9.2em;min-width:0;
+    min-width:0;
     color:var(--cyan);font-weight:700;overflow-wrap:anywhere;
   }
   .chname::before{content:"#";color:var(--magenta);font-weight:900}
-  .chtopic{flex:1 1 240px;min-width:0;color:var(--dim);font-size:.9rem}
-  .chtopic b{color:var(--ink);font-weight:600}
-  .chtopic code{color:var(--amber)}
+  .channels .tag{justify-self:start}
+  .chtopic{min-width:0;color:var(--dim);font-size:.9rem;overflow-wrap:break-word}
 
   /* ---- install / IRC exchange ---- */
   .director .body{padding:8px clamp(14px,3.5vw,22px) 20px}
+  .director p,.director ul{max-width:72ch;color:var(--dim)}
+  .director .lead{color:var(--ink)}
+  .director ul{padding-left:1.6em}
+  .director li::marker{color:var(--magenta)}
   .director li + li{margin-top:8px}
   .install .body{padding:8px clamp(12px,3.5vw,22px) 20px;font-size:.94rem}
   .irc-line{padding:9px 0;border-bottom:1px dashed rgba(42,42,85,.55);}
   .irc-line:last-of-type{border-bottom:0}
   .meta{color:var(--dim);font-size:.8rem;display:block;margin-bottom:6px}
-  .meta .who{color:var(--op);font-weight:700}
   .meta .you{color:var(--green);font-weight:700}
   .cmd{
-    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    display:flex;align-items:center;gap:10px;
     background:#07071a;border:1px solid var(--line);border-radius:8px;
     padding:10px 12px;
   }
   .cmd .prompt{color:var(--magenta);font-weight:800;user-select:none}
-  .cmd code{flex:1 1 240px;color:var(--amber);word-break:break-all;font-size:.95rem}
+  .cmd code{flex:1 1 0;min-width:0;overflow-wrap:anywhere;font-size:.95rem}
   .copy{
     flex:0 0 auto;
     font-family:var(--mono);font-size:.78rem;font-weight:700;letter-spacing:.5px;
-    padding:7px 12px;border-radius:7px;cursor:pointer;
-    background:var(--panel2);border:1px solid var(--line);color:var(--cyan);
+    min-width:7.6em;min-height:36px;padding:7px 12px;border-radius:7px;cursor:pointer;
+    background:var(--panel2);border:1px solid var(--edge);color:var(--cyan);
   }
   .copy:hover{border-color:var(--cyan);color:#fff}
-  .copy.copied{background:var(--green);color:#062012;border-color:transparent}
-  .note{color:var(--dim);font-size:.85rem;margin:14px 0 0}
-  .note code{color:var(--amber)}
+  .copy.copied,.copy.copied:hover{background:var(--green);color:#062012;border-color:transparent}
+  .copy.failed,.copy.failed:hover{color:var(--amber);border-color:var(--amber)}
+  .note{color:var(--dim);font-size:.875rem;margin:14px 0 0;max-width:76ch}
 
   /* ---- footer ---- */
   footer{
     margin-top:52px;padding-top:22px;border-top:1px solid var(--line);
     color:var(--dim);font-size:.86rem;
-    display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;
   }
-  footer .links{display:flex;flex-wrap:wrap;gap:8px 18px}
-  footer .brand{color:var(--cyan);font-weight:700;letter-spacing:1px}
-  .signoff{color:var(--dim);opacity:.7;margin-top:12px;font-size:.8rem}
+  .foot,.foot .links{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+  .foot .links a{padding:3px 0}
+  .foot .brand{color:var(--cyan);font-weight:700;letter-spacing:1px}
+  .foot .legal{margin-left:auto}
+  .signoff{margin:14px 0 0;font-size:.8rem;max-width:84ch}
 
+  @media (max-width:720px){
+    ul.channels li{grid-template-columns:auto minmax(0,1fr)}
+    .chtopic{grid-column:1 / -1}
+  }
   @media (max-width:560px){
-    ul.names li{flex-direction:column;gap:4px}
-    ul.channels li{flex-direction:column;gap:4px}
-    ul.channels .chname{flex:0 0 auto}
-    .titlebar .topic{display:none}
+    .titlebar .topic,.wordmark .orn{display:none}
+    ul.names li{gap:8px}
+    .cmd{flex-wrap:wrap}
+    .cmd .copy{flex:1 0 100%}
+    .foot .legal{margin-left:0}
+  }
+  @media (pointer:coarse){
+    .copy{min-height:44px}
   }
 </style>
 </head>
 <body>
-<main class="wrap">
+<div class="wrap">
+<main>
 
   <!-- (1) HERO -->
   <section class="win hero" aria-labelledby="mark">
@@ -343,18 +369,23 @@
       <span class="topic">topic: multi-agent relay control · @techlead ops the channel</span>
     </div>
     <div class="body">
-      <h1 id="mark" class="wordmark" aria-label="mARC">
+      <h1 id="mark" class="wordmark" aria-label="mARC"><span class="art" aria-hidden="true">
                      █████╗  ██████╗   ██████╗
                     ██╔══██╗ ██╔══██╗ ██╔════╝
         ██████████╗ ███████║ ██████╔╝ ██║
         ██║ ██║ ██║ ██╔══██║ ██╔══██╗ ██║
         ██║ ██║ ██║ ██║  ██║ ██║  ██║ ╚██████╗
         ╚═╝ ╚═╝ ╚═╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝  ╚═════╝
-   ▄▖▄▖▄▖▄▖ multi · agent · relay · control ▄▖▄▖▄▖▄▖<span class="cursor" aria-hidden="true">_</span></h1>
+</span><span class="tagline" aria-hidden="true"><span class="orn">▄▖▄▖▄▖▄▖ </span>multi · agent · relay · control<span class="orn"> ▄▖▄▖▄▖▄▖</span><span class="cursor">_</span></span></h1>
 
       <p class="pitch"><b>Multi-Agent Relay Control</b> is a plugin for Claude Code, OpenAI Codex, Google Antigravity, or GitHub Copilot CLI that runs a complete team of AI engineering agents in your terminal.</p>
-      <p class="sub">You can install the cross-repo team of agents as a user-level plugin. Once installed, running <code>/marc:tech-lead</code> brings in the coordinator, who automatically dispatches specialized agents like <b class="nick">@dev</b>, <b class="nick">@sre</b>, <b class="nick">@design</b>, <b class="nick">@sec</b>, <b class="nick">@rev</b>, and <b class="nick">@research</b> to handle coding, infrastructure setups, research briefs, and pre-merge audits.</p>
+      <p class="sub">Install it once at user level and it follows you across repos. <code>/marc:tech-lead</code> brings in the coordinator, who dispatches <b class="nick">@dev</b>, <b class="nick">@sre</b>, <b class="nick">@design</b>, <b class="nick">@sec</b>, <b class="nick">@rev</b>, and <b class="nick">@research</b> to handle coding, infrastructure, research briefs, and pre-merge audits.</p>
       <p class="sub">Running several teams? Use <a href="#director"><code>/marc:eng-director</code></a> in a separate session to coordinate their work and authorized operations.</p>
+      <div class="cmd">
+        <span class="prompt" aria-hidden="true">$</span>
+        <code id="cmd-install-hero">npx @nexaduo/marc install</code>
+        <button class="copy" type="button" data-copy="cmd-install-hero" aria-label="Copy: install mARC">copy</button>
+      </div>
       <div class="cta">
         <a class="btn primary" id="hero-cta-join" href="#install">▶ /join #marc</a>
         <a class="btn" id="hero-cta-github" href="https://github.com/NexaDuo/mARC" target="_blank" rel="noopener noreferrer">view source ↗</a>
@@ -373,7 +404,7 @@
       <ul class="names">
         <li class="op">
           <span class="sigil" aria-hidden="true">@</span>
-          <span>
+          <span class="who">
             <span class="nick">@eng-director</span><span class="tag">team coordination</span>
             <span class="role">Several teams, one coordination session.</span>
             <span class="desc">Routes dependencies and owner decisions, checks progress, and guides authorized recovery and shared resource use. Invoke <code>/marc:eng-director</code>.</span>
@@ -381,7 +412,7 @@
         </li>
         <li class="op">
           <span class="sigil" aria-hidden="true">@</span>
-          <span>
+          <span class="who">
             <span class="nick">@techlead</span><span class="tag">channel op</span>
             <span class="role">Leader &amp; router.</span>
             <span class="desc">Reads the request, breaks it down, and convenes exactly the specialists the job needs. Start project delivery with <code>/marc:tech-lead</code>.</span>
@@ -389,7 +420,7 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@dev</span><span class="tag">engineering</span>
             <span class="role">Feature work, refactors, tests.</span>
             <span class="desc">Ships code across repos, including implementation, bug fixes, and the regression tests that keep them fixed.</span>
@@ -397,15 +428,15 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@sre</span><span class="tag">reliability</span>
             <span class="role">Infra, deploys, observability.</span>
-            <span class="desc">Owns runtime health, which includes pipelines, containers, logs/metrics, and self-healing diagnostics.</span>
+            <span class="desc">Owns runtime health, which includes pipelines, containers, logs/metrics, and incident response.</span>
           </span>
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@design</span><span class="tag">front-end</span>
             <span class="role">UI, UX, and the screens.</span>
             <span class="desc">Builds the user-facing surfaces and flows, wired to real APIs, backed by the tests to guard them.</span>
@@ -413,7 +444,7 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@sec</span><span class="tag">security</span>
             <span class="role">Review &amp; the merge gate.</span>
             <span class="desc">Audits changes before they land, serving as the pre-merge security pass that guards the tree.</span>
@@ -421,7 +452,7 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@rev</span><span class="tag">code review</span>
             <span class="role">Correctness &amp; code health.</span>
             <span class="desc">Audits code logic, edge cases, and test completeness before landing; the second half of the mandatory merge gate.</span>
@@ -429,7 +460,7 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@research</span><span class="tag">research</span>
             <span class="role">External evidence &amp; citations.</span>
             <span class="desc">Gathers benchmarks, documentation, and technical trade-offs into cited briefs before architectural decisions.</span>
@@ -437,7 +468,7 @@
         </li>
         <li class="voice">
           <span class="sigil" aria-hidden="true">+</span>
-          <span>
+          <span class="who">
             <span class="nick">@arch</span><span class="tag">architect</span>
             <span class="role">One hard call, read-only.</span>
             <span class="desc">Advises in writing on a single decision when explicit escalation triggers fire; the operator keeps the decision.</span>
@@ -454,20 +485,20 @@
       <span class="topic">coordination across channels</span>
     </div>
     <div class="body">
-      <p>Keep each techlead focused on project delivery. Open a separate session in a private coordination workspace and invoke the director:</p>
+      <p class="lead">Keep each techlead focused on project delivery. Open a separate session in a private coordination workspace and invoke the director:</p>
       <div class="cmd">
-        <span class="prompt" aria-hidden="true">/</span>
+        <span class="prompt" aria-hidden="true">&gt;</span>
         <code id="cmd-director">/marc:eng-director</code>
         <button class="copy" type="button" data-copy="cmd-director" aria-label="Copy: invoke the engineering director skill">copy</button>
       </div>
-      <p>Identify the teams, their repositories, queues and checkpoints, and the routine actions you delegate. Teams can share a repository or run across repositories and harnesses. Each techlead retains its task ownership and review gates.</p>
+      <p>Identify the teams, their repositories, queues and checkpoints, and the routine actions you delegate. Teams can share a repository or run across repositories and harnesses. Each techlead retains its task ownership and review gates. The director will:</p>
       <ul>
         <li>Read ready and active work before reporting a team idle; route dependencies and owner decisions.</li>
         <li>Use authorized local tools to recover sessions and reconcile watchers and schedules after an interruption.</li>
         <li>Coordinate shared resource limits and report outcomes with evidence.</li>
       </ul>
       <p>Paths, session mappings, quotas and schedules stay in your private workspace. Session wake-up and recovery require local adapters; invoking the skill does not install a background supervisor.</p>
-      <p><a href="https://github.com/NexaDuo/mARC/blob/main/docs/teams.md#coordinate-several-teams">Read the coordination guide ↗</a> · <a href="https://github.com/NexaDuo/mARC/blob/main/docs/harnesses.md#openai-codex">Codex setup and compatibility ↗</a></p>
+      <p><a href="https://github.com/NexaDuo/mARC/blob/main/docs/teams.md#coordinate-several-teams" target="_blank" rel="noopener noreferrer">Read the coordination guide ↗</a> · <a href="https://github.com/NexaDuo/mARC/blob/main/docs/harnesses.md#openai-codex" target="_blank" rel="noopener noreferrer">Codex setup and compatibility ↗</a></p>
     </div>
   </section>
 
@@ -498,19 +529,19 @@
         </li>
         <li>
           <span class="chname">marc-init</span><span class="tag">opt-in</span>
-          <span class="chtopic">Run <code>/marc:init</code> to scaffold your local configuration. The command writes <code>.agents/team.toml</code> on Google Antigravity, or <code>.claude/team.toml</code> on Claude Code. It prints the planned content first so you can review it.</span>
+          <span class="chtopic">Run <code>/marc:init</code> to scaffold your local configuration. It proposes <code>.agents/team.toml</code> and shows you the content before writing anything.</span>
         </li>
         <li>
           <span class="chname">merge-gate</span><span class="tag">@sec + @rev</span>
-          <span class="chtopic">A mandatory dual pre-merge gate: <code>@sec</code> performs security audits while <code>@rev</code> verifies correctness, logic, and test coverage before anything merges.</span>
+          <span class="chtopic">A mandatory dual pre-merge gate: <b class="nick">@sec</b> performs security audits while <b class="nick">@rev</b> verifies correctness, logic, and test coverage before anything merges.</span>
         </li>
         <li>
           <span class="chname">lessons</span><span class="tag">two-tier</span>
-          <span class="chtopic">Two-tier, size-capped memory with pinned invariants (<code>[PINNED]</code>) and ISO-dated decay (<code>[EXPIRES: YYYY-MM-DD]</code>); oversized briefs spill into PR-gated team artifacts.</span>
+          <span class="chtopic">Memory stays small: permanent rules are marked <code>[PINNED]</code>, everything else carries an <code>[EXPIRES: YYYY-MM-DD]</code> date, and longer briefs land in the repo through a reviewed PR.</span>
         </li>
         <li>
           <span class="chname">coordination</span><span class="tag">peer ops</span>
-          <span class="chtopic">Cross-harness peer operators coordinate via association-checked <code>## marc:techlead claim</code> markers, <code>git worktree list</code> inspection, and safe dead-worktree remedies.</span>
+          <span class="chtopic">Operators on different harnesses can share one clone. Each claims its issue with a <code>## marc:techlead claim</code> comment, checks <code>git worktree list</code>, and works in its own worktree.</span>
         </li>
         <li>
           <span class="chname">launcher</span><span class="tag">auditable</span>
@@ -529,32 +560,51 @@
     </div>
     <div class="body">
       <div class="irc-line">
-        <span class="meta"><span class="you">you</span> · install mARC</span>
+        <span class="meta"><span class="you">you</span> · in your terminal, install mARC</span>
         <div class="cmd">
           <span class="prompt" aria-hidden="true">$</span>
           <code id="cmd-install">npx @nexaduo/marc install</code>
-          <button class="copy" type="button" id="copy-btn-install" data-copy="cmd-install" aria-label="Copy: install mARC">copy</button>
+          <button class="copy" type="button" data-copy="cmd-install" aria-label="Copy: install mARC">copy</button>
         </div>
       </div>
-      <p class="note">Requires Node.js 20+ and harness CLIs on PATH. For Antigravity, use its <a href="https://antigravity.google/cli/" target="_blank" rel="noopener noreferrer">CLI installer</a> first. Claude Code, Copilot, Codex and Antigravity are detected automatically; select one with <code>--harness &lt;claude|copilot|codex|agy&gt;</code>.</p>
-      <p class="note">Use <code>npx @nexaduo/marc doctor</code> to check your install. Then convene <b class="nick">@techlead</b> with <code>/marc:tech-lead</code>. See the <a href="https://github.com/NexaDuo/mARC/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer">install guide</a> for options and team setup, and the <a href="https://github.com/NexaDuo/mARC/blob/main/docs/harnesses.md#openai-codex" target="_blank" rel="noopener noreferrer">harness notes</a> for Codex compatibility limits.</p>
+      <div class="irc-line">
+        <span class="meta"><span class="you">you</span> · check the install (read-only)</span>
+        <div class="cmd">
+          <span class="prompt" aria-hidden="true">$</span>
+          <code id="cmd-doctor">npx @nexaduo/marc doctor</code>
+          <button class="copy" type="button" data-copy="cmd-doctor" aria-label="Copy: check the install">copy</button>
+        </div>
+      </div>
+      <div class="irc-line">
+        <span class="meta"><span class="you">you</span> · in your harness, convene the team</span>
+        <div class="cmd">
+          <span class="prompt" aria-hidden="true">&gt;</span>
+          <code id="cmd-techlead">/marc:tech-lead</code>
+          <button class="copy" type="button" data-copy="cmd-techlead" aria-label="Copy: convene the team with the techlead skill">copy</button>
+        </div>
+      </div>
+      <p class="note">Requires Node.js 20+ and harness CLIs on PATH. For Antigravity, use its <a href="https://antigravity.google/cli/" target="_blank" rel="noopener noreferrer">CLI installer</a> first. Claude Code, Copilot, Codex and Antigravity are detected automatically; select one with <code><span class="nb">--harness</span> &lt;claude|copilot|codex|agy&gt;</code>.</p>
+      <p class="note">See the <a href="https://github.com/NexaDuo/mARC/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer">install guide</a> for options and team setup, and the <a href="https://github.com/NexaDuo/mARC/blob/main/docs/harnesses.md#openai-codex" target="_blank" rel="noopener noreferrer">harness notes</a> for Codex compatibility limits.</p>
     </div>
   </section>
 
+</main>
+
   <!-- (5) FOOTER -->
   <footer>
+    <div class="foot">
     <span class="brand">mARC</span>
     <span class="links">
       <a href="https://github.com/NexaDuo/mARC" id="footer-link-repo" target="_blank" rel="noopener noreferrer">repository ↗</a>
       <a href="https://github.com/NexaDuo/mARC#readme" id="footer-link-readme" target="_blank" rel="noopener noreferrer">README ↗</a>
       <a href="https://github.com/NexaDuo/mARC/blob/main/LICENSE" id="footer-link-license" target="_blank" rel="noopener noreferrer">MIT License ↗</a>
     </span>
-    <span style="flex:1"></span>
-    <span>© 2026 NexaDuo</span>
+    <span class="legal">© 2026 NexaDuo</span>
+    </div>
+    <p class="signoff">*** One static page, styles inline. Microsoft Clarity logs this web page only. The mARC plugin and agents send no analytics; an optional token-cost log is off by default and stays on your machine. ***</p>
   </footer>
-  <p class="signoff">*** One static page, styles inline. Microsoft Clarity logs this web page only, and the mARC plugin and agents ship no analytics or telemetry. Everything else stays client-side. ***</p>
-
-</main>
+</div>
+<div id="copy-status" class="sr-only" role="status"></div>
 
 <script>
 /* Only first-party JS on the page: copy-to-clipboard for the install commands.
@@ -585,21 +635,39 @@
     });
   }
 
+  var status = document.getElementById("copy-status");
+  function selectText(el) {
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   document.querySelectorAll(".copy").forEach(function (btn) {
+    var timer;
+    function show(label, state, message, ms) {
+      clearTimeout(timer);
+      btn.classList.remove("copied", "failed");
+      btn.classList.add(state);
+      btn.textContent = label;
+      status.textContent = message;
+      timer = setTimeout(function () {
+        btn.textContent = "copy";
+        btn.classList.remove(state);
+        // The region is shared: only clear this button's own message.
+        if (status.textContent === message) status.textContent = "";
+      }, ms);
+    }
     btn.addEventListener("click", function () {
       var el = document.getElementById(btn.getAttribute("data-copy"));
       if (!el) return;
       var text = el.textContent.trim();
       copyText(text).then(function () {
-        var prev = btn.textContent;
-        btn.textContent = "copied ✓";
-        btn.classList.add("copied");
-        setTimeout(function () {
-          btn.textContent = prev;
-          btn.classList.remove("copied");
-        }, 1600);
+        show("copied ✓", "copied", "Copied: " + text, 1600);
       }).catch(function () {
-        btn.textContent = "select & copy";
+        selectText(el);
+        show("ctrl/⌘+c", "failed", "Copy failed. The command is selected, press Ctrl+C or Command+C.", 4000);
       });
     });
   });
