@@ -580,20 +580,9 @@ def compile_hooks(core_dir, harness_marc_path, config):
         shutil.copy2(src, dst)
         print(f"Copied hook script: {src} -> {dst}")
 
-    # lib/ (shared version-check helper) is needed only when at least one of
-    # outdated-check.sh/outdated-recheck.sh is shipped.
-    lib_needed = bool({"outdated-check.sh", "outdated-recheck.sh"} & needed_scripts)
+    # Retire the generated shell version-check library after upgrading.
     dest_lib_dir = os.path.join(dest_hooks_dir, "lib")
-    if lib_needed:
-        core_lib_dir = os.path.join(core_hooks_dir, "lib")
-        os.makedirs(dest_lib_dir, exist_ok=True)
-        lib_names = {f for f in os.listdir(core_lib_dir) if os.path.isfile(os.path.join(core_lib_dir, f))}
-        for existing in os.listdir(dest_lib_dir):
-            if existing not in lib_names and os.path.isfile(os.path.join(dest_lib_dir, existing)):
-                os.remove(os.path.join(dest_lib_dir, existing))
-        for name in sorted(lib_names):
-            shutil.copy2(os.path.join(core_lib_dir, name), os.path.join(dest_lib_dir, name))
-    elif os.path.isdir(dest_lib_dir):
+    if os.path.isdir(dest_lib_dir):
         shutil.rmtree(dest_lib_dir)
         print(f"Removed stale hooks/lib/: {dest_lib_dir}")
 

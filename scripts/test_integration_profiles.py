@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import unittest
 
@@ -28,28 +29,35 @@ class IntegrationProfiles(unittest.TestCase):
             ("claude-code", "CLAUDE_PROJECT_DIR", ".claude"),
             ("codex", "CODEX_PROJECT_DIR", ".codex"),
         ):
-            hook = ROOT / f"harnesses/{harness}/marc/hooks/invariants-card.sh"
+            plugin = ROOT / f"harnesses/{harness}/marc"
             for profile, config_dir in (
                 (None, ".agents"), ("pr", ".agents"), ("ff", ".agents"),
                 ("ff", legacy), ("bad", ".agents"), ("unavailable", ".agents"),
+                ("missing-python", ".agents"), ("timeout", ".agents"),
             ):
                 with self.subTest(harness=harness, profile=profile, config_dir=config_dir):
                     with tempfile.TemporaryDirectory() as tmp:
-                        if profile not in (None, "unavailable"):
+                        if profile not in (None, "unavailable", "missing-python", "timeout"):
                             config = Path(tmp) / config_dir / "team.toml"
                             config.parent.mkdir()
                             config.write_text(f'integration = "{profile}"\n', encoding="utf-8")
                         env = {key: value for key, value in os.environ.items()
                                if key not in ("MARC_INVARIANTS_CARD", "CLAUDE_PROJECT_DIR",
-                                              "CODEX_PROJECT_DIR", "PLUGIN_ROOT")}
+                                              "CODEX_PROJECT_DIR", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")}
                         env[env_key] = tmp
-                        if profile == "unavailable":
+                        hook_root = plugin
+                        if profile in ("unavailable", "timeout"):
+                            hook_root = Path(tmp) / "plugin"
+                            shutil.copytree(plugin, hook_root, ignore=shutil.ignore_patterns("ff_gate.py", "__pycache__"))
+                            if profile == "timeout":
+                                (hook_root / "scripts/ff_gate.py").write_text("import time; time.sleep(10)\n", encoding="utf-8")
+                        if profile == "missing-python":
                             shim = Path(tmp) / "python3"
                             shim.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
                             shim.chmod(0o755)
                             env["PATH"] = tmp + os.pathsep + env["PATH"]
                         output = subprocess.run(
-                            ["bash", str(hook)], input='{"source":"compact"}',
+                            ["sh", str(hook_root / "hooks/invariants-card.sh")], input='{"source":"compact"}',
                             cwd=tmp, env=env, capture_output=True, check=True, text=True, timeout=10,
                         ).stdout
                         self.assertIn("operating invariants", output)
@@ -57,7 +65,7 @@ class IntegrationProfiles(unittest.TestCase):
                         self.assertEqual("## marc:sec review" in output, profile != "ff")
                         self.assertEqual("## marc:rev review" in output, profile != "ff")
                         self.assertEqual("Fast-forward profile reminder" in output, profile == "ff")
-                        unresolved = profile in ("bad", "unavailable")
+                        unresolved = profile in ("bad", "unavailable", "missing-python", "timeout")
                         self.assertEqual("profile unresolved" in output, unresolved)
                         self.assertEqual("Integration is blocked" in output, unresolved)
                         self.assertEqual(output.count("Release phases run to validated done"), 1)
@@ -70,7 +78,7 @@ class IntegrationProfiles(unittest.TestCase):
             card.write_text("Custom card\n", encoding="utf-8")
             env = {**os.environ, "MARC_INVARIANTS_CARD": str(card), "CLAUDE_PROJECT_DIR": tmp}
             result = subprocess.run(
-                ["bash", str(hook)], input='{"source":"compact"}', cwd=tmp, env=env,
+                ["sh", str(hook)], input='{"source":"compact"}', cwd=tmp, env=env,
                 capture_output=True, check=True, text=True, timeout=10,
             )
             self.assertEqual(result.stdout, "Custom card\n")
