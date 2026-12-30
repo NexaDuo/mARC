@@ -69,7 +69,9 @@
       "id": "read-guard",
       "event": "pre_tool_use",
       "kind": "inline",
-      "command": "if [ -n \"${{{ plugin_root_env }}:-}\" ]; then bash \"${{{ plugin_root_env }}}/scripts/read-guard.sh\"; fi"
+      "command": "if [ -z \"${{{ plugin_root_env }}:-}\" ]; then echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2; fi; bash \"${{{ plugin_root_env }}}/scripts/read-guard.sh\"",
+      "claude_code_matcher": "Read|View|view_file|ViewSource|ReadFile|Bash|run_command|RunCommand",
+      "claude_code_on_failure": "block"
     },
     {
       "id": "read-guard-summary",

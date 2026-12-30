@@ -80,11 +80,12 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "*",
+        "matcher": "Read|View|view_file|ViewSource|ReadFile|Bash|run_command|RunCommand",
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -n \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then bash \"${CLAUDE_PLUGIN_ROOT}/scripts/read-guard.sh\"; fi"
+            "command": "if [ -z \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2; fi; bash \"${CLAUDE_PLUGIN_ROOT}/scripts/read-guard.sh\"",
+            "onFailure": "block"
           }
         ]
       }

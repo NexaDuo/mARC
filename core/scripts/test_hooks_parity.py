@@ -274,6 +274,13 @@ def check_command_env_fallbacks(harness: str, marc_dir: str, config: dict, hooks
                 f"{harness} ({label}): hook-missing dedup falls back to ANTIGRAVITY_CONVERSATION_ID / PPID",
             )
 
+    if harness == "claude-code":
+        pre = hooks_obj["hooks"].get("PreToolUse", [])
+        guards = [handler for entry in pre for handler in entry.get("hooks", [])
+                  if "read-guard.sh" in handler.get("command", "")]
+        check(len(guards) == 1 and guards[0].get("onFailure") == "block",
+              "Claude Code blocks guarded calls if the read-guard hook cannot start")
+
     # Test actual resolution in subshell with unset env vars from marc_dir
     refs = find_hook_script_refs(json.dumps(hooks_obj) + "".join(c for _, c in commands))
     for name in sorted(refs):
