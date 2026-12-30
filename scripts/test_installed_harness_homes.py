@@ -44,7 +44,9 @@ class Homes(unittest.TestCase):
             ad.hook_run(plugin, tmp, "sessionStart", "*", "true", "")
             self.assertEqual(snapshot(fake_home), [], "wrote into the outside HOME")
             self.assertTrue(seen["HOME"].startswith(os.path.realpath(tmp)) or seen["HOME"].startswith(tmp))
-            self.assertTrue(os.path.isdir(os.path.join(seen["HOME"], ".copilot", "installed-plugins", "nexaduo", "marc")))
+            self.assertEqual(seen["COPILOT_PLUGIN_ROOT"], plugin)
+            self.assertEqual(seen["COPILOT_PLUGIN_DATA"], ad.plugin_data())
+            self.assertTrue(seen["COPILOT_HOME"].startswith(tmp))
             self.assertTrue(ad.plugin_data().startswith(tmp))
 
     def test_codex_does_not_mutate_ctx(self):
