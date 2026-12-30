@@ -15,6 +15,10 @@ date whose `YY.M.D` is already taken.
   `nexaduo` marketplace. The unfiltered `codex plugin list` also queries the
   remote Codex catalog, which could hang: `install` and `doctor` failed after
   120 seconds, and skills could stall while locating their bundled scripts.
+- Run from WSL, the installer no longer offers or updates Claude project
+  installs on a Windows drive (such as `/mnt/c`), and `doctor` no longer counts
+  them as out of date. Both report them. `install --scope project` or `--scope local` from that
+  directory still updates them.
 
 ## [26.12.29.1] - 2026-12-29
 

@@ -7,7 +7,7 @@ import { rmSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStyle, stripControls } from '../lib/style.js';
-import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, lockedPluginError, tempRoots, HARNESSES } from '../lib/main.js';
+import { main, displayProject, makeOut, parseArgs, parseSelection, installAgy, lockedPluginError, tempRoots, HARNESSES, windowsMounts } from '../lib/main.js';
 import { tagToNpm, npmToTag } from '../lib/version.js';
 import { safeValue, spawnSpec, resolveExecutable, createRunner, COMMAND_TIMEOUT_MS } from '../lib/process.js';
 import { createProgress } from '../lib/progress.js';
@@ -2166,6 +2166,45 @@ test('#466 --all-scopes updates every existing stale entry (cwd = project), skip
   const dry = await scopedRegistry(t), dl = [];
   await main(['install', '--all-scopes', '--dry-run', '--harness', 'claude'], baseOpts(dry, { log: x => dl.push(x) }));
   assert.deepEqual(wcalls(dry.calls), []); assert.equal(dl.filter(l => l.includes('plugin update marc@nexaduo')).length, 2, 'dry-run plan lists each project command');
+});
+
+test('windowsMounts reads only drive mounts, and only on Linux', () => {
+  const table = 'drivers /usr/lib/wsl/drivers 9p ro 0 0\nC:\\134 /mnt/c 9p rw,aname=drvfs;path=C:\\;uid=1000 0 0\n' +
+    'D:\\134 /mnt/my\\040drive 9p rw 0 0\n/dev/sdc / ext4 rw 0 0\nhost:/share /mnt/nfs nfs rw 0 0\n';
+  assert.deepEqual(windowsMounts('linux', () => table), ['/mnt/c', '/mnt/my drive']);
+  for (const platform of ['win32', 'darwin']) assert.deepEqual(windowsMounts(platform, () => table), []);
+  assert.deepEqual(windowsMounts('linux', () => { throw new Error('unreadable'); }), []);
+});
+
+test('WSL: a project on a Windows drive is reported, never offered or updated', async t => {
+  for (const [argv, extra] of [[['install', '--all-scopes', '--yes', '--harness', 'claude'], {}],
+    [['install', '--harness', 'claude'], { isTTY: true, confirm: async () => true }]]) {
+    const s = await scopedRegistry(t), logs = [];
+    let offered;
+    const code = await main(argv, baseOpts(s, { mounts: [s.a], log: x => logs.push(x), selectScopes: async e => { offered = e; return e; }, ...extra }));
+    assert.equal(code, 0, logs.join('\n'));
+    assert.deepEqual(updateTargets(s.calls), [`local@${s.b}`], 'a sibling outside the mount is still updated');
+    if (extra.isTTY) assert.ok(offered.length && !offered.some(e => e.projectPath === s.a));
+    assert.equal(logs.filter(l => l.includes('left project scope at ~/app-a unchanged')).length, 1, logs.join('\n'));
+  }
+  const s = await scopedRegistry(t);
+  const code = await main(['install', '--scope', 'project', '--yes', '--harness', 'claude'], baseOpts(s, { mounts: [s.a], cwd: s.a, log: () => {} }));
+  assert.equal(code, 0);
+  assert.deepEqual(updateTargets(s.calls), [`project@${s.a}`], 'an explicit scope from that directory still updates it');
+});
+
+test('WSL: doctor does not count a Windows-drive project as drift', async t => {
+  const s = await scopedRegistry(t);
+  s.plugins.splice(2, 2); // user and app-cur are current; only app-a is old
+  for (const p of s.plugins) p.source = { source: 'git-subdir', url: 'NexaDuo/mARC', path: 'harnesses/claude-code/marc', ref: release.tag };
+  const state = async mounts => {
+    const logs = [];
+    await main(['doctor', '--harness', 'claude'], baseOpts(s, { mounts, log: x => logs.push(x) }));
+    return logs.join('\n');
+  };
+  assert.match(await state([]), /--all-scopes/);
+  const wsl = await state([s.a]);
+  assert.ok(!/out of date|DRIFT/.test(wsl) && wsl.includes('claude: OK') && wsl.includes('left project scope at ~/app-a unchanged'), wsl);
 });
 
 test('#466 non-TTY and --yes without --all-scopes: hints only, no write, no prompt', async t => {

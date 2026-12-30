@@ -1,6 +1,6 @@
 import { mkdtemp, rm, lstat, stat, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
-import { realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { createRunner, resolveExecutable, safeValue, COMMAND_TIMEOUT_MS } from './process.js';
@@ -30,7 +30,8 @@ replace in a terminal; --yes or no terminal refuses it. Without --force a mismat
 --all-scopes (install, Claude): also update every stale project/local-scope install whose directory still
 exists, running the native plugin update with that project as the working directory. Without it a terminal
 run offers a multi-select, and a --yes or non-terminal run only prints hints. Entries whose directory is gone
-are listed as missing and never touched. No other project is written.
+are listed as missing and never touched. From WSL, projects on a Windows drive are reported but not
+updated. No other project is written.
 The package release selects the tag; another tag prints its npx command.`;
 
 export function parseArgs(argv) {
@@ -348,18 +349,21 @@ function reportScopedDirectory(out, row, home, platform) {
 
 // Returns { state: OK|STALE|FAILED, detail }. STALE: the only problems are a
 // version mismatch and/or a catalog that tracks main. Anything else is FAILED.
-async function doctor(h, run, release, out, scope, home, platform, env = process.env) {
+async function doctor(h, run, release, out, scope, home, platform, env = process.env, mounts = []) {
   const rows = parsePlugins(h, await run(h, listArgs(h))).filter(p => h !== 'claude' || !scope || p.scope === scope);
   let failed = !rows.length, stale = false, catalogStale = false;
+  const scoped = h === 'claude' ? await scopedDirectories(rows, mounts) : [];
+  // From WSL, a project on a Windows drive belongs to the Windows install.
+  const windows = new Map(scoped.filter(r => r.onWindows).map(r => [r.key, r]));
   if (!rows.length) out.alt(h, `${h}\tmissing\t-`, 'error', `${h}: missing`);
   for (const row of rows) {
     const match = sameVersion(row.version, release);
     const project = h === 'claude' && ['project', 'local'].includes(row.scope) ? displayProject(row.projectPath, home, platform) : undefined;
-    out.row(h, [h, safeVersion(row.version), row.scope || '-', row.enabled === false ? 'disabled' : 'enabled'], !match, project);
+    out.row(h, [h, safeVersion(row.version), row.scope || '-', row.enabled === false ? 'disabled' : 'enabled'], !match && !windows.has(scopedKey(row)), project);
     if (!row.version || !String(row.version).trim()) { out.line(h, 'warn', `${h}: version unreported`); failed = true; }
+    else if (!match && windows.has(scopedKey(row))) out.line(h, 'info', windowsProject(windows.get(scopedKey(row)), home, platform));
     else stale ||= !match;
   }
-  const scoped = h === 'claude' ? await scopedDirectories(rows) : [];
   for (const row of scoped.filter(r => !r.exists)) reportScopedDirectory(out, row, home, platform);
   if (h !== 'agy') {
     const markets = enrichMarketplaces(h, parseMarketplaces(h, await run(h, MLIST)), rows);
@@ -394,7 +398,7 @@ async function doctor(h, run, release, out, scope, home, platform, env = process
   }
   if (stale) {
     const staleKeys = new Set(rows.filter(r => STALE_ROW(r, release)).map(scopedKey));
-    const scopedStale = scoped.filter(r => staleKeys.has(r.key));
+    const scopedStale = scoped.filter(r => staleKeys.has(r.key) && !r.onWindows);
     const missing = scopedStale.filter(r => !r.exists);
     const existing = scopedStale.filter(r => r.exists);
     const known = new Set(scoped.map(r => r.key));
@@ -469,8 +473,24 @@ const STALE_ROW = (r, release) => !r.version || !sameVersion(r.version, release)
 const NO_MARKET = h => `${h}: nexaduo marketplace not registered; register it with \`${h} plugin marketplace add ${SLUG}\`, then rerun \`npx @nexaduo/marc install\``;
 const scopedKey = r => (r.scope || 'user') + '\0' + (typeof r.projectPath === 'string' ? path.resolve(r.projectPath) : '');
 
+// Mount points of Windows drives inside WSL (source `C:\\`, written `C:\\134` in
+// /proc/mounts). Empty on every other system.
+export function windowsMounts(platform = process.platform, read = () => readFileSync('/proc/mounts', 'utf8')) {
+  if (platform !== 'linux') return [];
+  let text;
+  try { text = read(); } catch { return []; }
+  const decode = s => s.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+  return text.split('\n').map(l => l.split(' ')).filter(f => f.length > 2 && /^[A-Za-z]:(?:\\|\/|$)/.test(decode(f[0]))).map(f => decode(f[1]));
+}
+const onWindowsDrive = (dir, mounts) => mounts.some(m => {
+  const rel = path.relative(m, path.resolve(dir));
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+});
+const windowsProject = (row, home, platform) => `claude: left ${row.scope} scope at ${displayProject(row.projectPath, home, platform)} unchanged: ` +
+  `the project is on a Windows drive. Update it from Windows, or run npx @nexaduo/marc install --scope ${row.scope} from that directory`;
+
 // Absolute native project/local paths, deduplicated by scope and path.
-async function scopedDirectories(rows) {
+async function scopedDirectories(rows, mounts = []) {
   const seen = new Map();
   for (const r of rows) {
     if (!['project', 'local'].includes(r.scope) || typeof r.projectPath !== 'string' || !path.isAbsolute(r.projectPath)) continue;
@@ -481,7 +501,8 @@ async function scopedDirectories(rows) {
       exists = (await stat(r.projectPath)).isDirectory();
       missing = !exists;
     } catch (error) { missing = error.code === 'ENOENT' || error.code === 'ENOTDIR'; }
-    seen.set(key, { key, scope: r.scope, projectPath: r.projectPath, version: r.version, exists, missing });
+    seen.set(key, { key, scope: r.scope, projectPath: r.projectPath, version: r.version, exists, missing,
+      onWindows: exists && onWindowsDrive(r.projectPath, mounts) });
   }
   return [...seen.values()];
 }
@@ -520,7 +541,7 @@ async function assertUnchanged(h, f, run) {
     throw new Error('registration changed since the plan was shown; nothing was written; rerun npx @nexaduo/marc install');
   }
 }
-async function readState(h, { opts, run, cwd, home, platform, release, env }) {
+async function readState(h, { opts, run, cwd, home, platform, release, env, mounts }) {
   let rows, markets;
   try {
     rows = parsePlugins(h, await run(h, listArgs(h)));
@@ -528,7 +549,7 @@ async function readState(h, { opts, run, cwd, home, platform, release, env }) {
   } catch (error) { return { action: 'error', error }; }
   const scope = opts.scope || 'user';
   const mine = installedRows(h, rows, scope, cwd);
-  const scoped = h === 'claude' ? await scopedDirectories(rows) : [];
+  const scoped = h === 'claude' ? await scopedDirectories(rows, mounts) : [];
   const unavailable = scoped.filter(r => !r.exists);
   const snap = { rawCanon: canon(markets), rawRows: canon(rows), unavailable };
   const others = h === 'claude' ? rows.filter(r => !mine.includes(r) && SCOPES.includes(r.scope || 'user') && STALE_ROW(r, release)) : [];
@@ -543,11 +564,13 @@ async function readState(h, { opts, run, cwd, home, platform, release, env }) {
   const base = { rows, mine, desc, cls, ...snap, registered: true };
   if (cls.kind === 'match') {
     // A stale row at another scope is only reported: writing there is not what install implies.
-    base.scoped = scoped.filter(r => otherKeys.has(r.key)).map(r => ({
+    base.scoped = scoped.filter(r => otherKeys.has(r.key) && !r.onWindows).map(r => ({
       ...r, version: others.find(other => scopedKey(other) === r.key).version,
     }));
     const gone = new Set(unavailable.map(e => e.key));
+    const windows = new Map(scoped.filter(r => r.onWindows).map(r => [r.key, r]));
     const hints = others.filter(r => !gone.has(scopedKey(r))).map(r => {
+      if (windows.has(scopedKey(r))) return { key: scopedKey(r), text: windowsProject(windows.get(scopedKey(r)), home, platform) };
       const sc = r.scope || 'user', where = sc === 'user' ? '' : ` in ${displayProject(r.projectPath, home, platform)}`;
       if (sc !== 'user' && !(typeof r.projectPath === 'string' && path.isAbsolute(r.projectPath))) return { key: scopedKey(r), text: `${h}: marc is also out of date at ${sc} scope, but the project path was not reported by the harness; install cannot update it` };
       return { key: scopedKey(r), text: `${h}: marc is also out of date at ${sc} scope${where}; run npx @nexaduo/marc install --scope ${sc}${sc === 'user' ? '' : ' from that directory'}` };
@@ -732,7 +755,7 @@ async function promptScopes(entries, log) {
 
 export async function main(argv, { release, run = createRunner(), log = console.log,
   isTTY = Boolean(process.stdin.isTTY), selectScopes, discover = h => resolveExecutable(h), confirm, confirmLocal, cwd = process.cwd(), tmpRoot,
-  env = process.env, platform = process.platform,
+  env = process.env, platform = process.platform, mounts = windowsMounts(platform),
   home = (platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir(), stdoutIsTTY = Boolean(process.stdout.isTTY), columns = process.stdout.columns,
   style = createStyle({ env, isTTY: stdoutIsTTY, platform }), stderr = process.stderr,
   progress = createProgress({ stream: stderr, env, unicode: style.unicode, timeoutMs: COMMAND_TIMEOUT_MS }) } = {}) {
@@ -771,7 +794,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
     for (const p of plan(opts)) {
       const h = p.harness;
       if (opts.command === 'install' && h !== 'agy') {
-        fstate.set(h, await readState(h, { opts, run, cwd, home, platform, release, env }));
+        fstate.set(h, await readState(h, { opts, run, cwd, home, platform, release, env, mounts }));
       } else if (opts.command === 'install' && opts.dryRun) {
         try {
           fstate.set(h, { mine: parsePlugins(h, await run(h, listArgs(h))) });
@@ -890,7 +913,7 @@ export async function main(argv, { release, run = createRunner(), log = console.
       };
       try {
         if (opts.command === 'doctor') {
-          const d = await doctor(h, run, release, out, opts.scope, home, platform, env);
+          const d = await doctor(h, run, release, out, opts.scope, home, platform, env, mounts);
           outcome = d.state === 'FAILED' ? undefined : d.state; failed = d.state === 'FAILED'; detail = d.detail;
         } else if (h === 'agy' && ['install', 'update'].includes(opts.command)) {
           const disabled = await installAgy({ run, release, tmpRoot, platform });

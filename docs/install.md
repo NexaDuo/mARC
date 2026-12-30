@@ -65,7 +65,8 @@ marketplace catalog that lags behind) and does nothing when everything is curren
 `update` is a deprecated alias with identical behavior. Claude Code acts on one
 scope (`--scope`, default `user`). A stale `project` or `local` install elsewhere is
 offered in a terminal as a multi-select (entries whose directory is gone are marked
-`missing` and never touched), and `npx @nexaduo/marc install --all-scopes` updates every
+`missing` and never touched; from WSL, projects on a Windows drive are only
+reported), and `npx @nexaduo/marc install --all-scopes` updates every
 existing one. Without a terminal choice or `--all-scopes`, it is only reported, never
 written. If no nexaduo marketplace is registered, `install` cannot fix an old plugin:
 run `claude plugin marketplace add NexaDuo/mARC` first, then `install` again. Antigravity reinstalls its
