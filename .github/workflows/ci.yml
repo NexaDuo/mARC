@@ -1522,6 +1522,16 @@ jobs:
           python-version: '3.13'
       - run: python core/scripts/test_director_schtasks_preview.py
 
+  dispatch-runner-windows:
+    name: Dispatch — Windows detached job containment
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python core/scripts/test_dispatch_windows.py
+
   launcher-windows:
     name: Launcher — Windows batch stubs
     runs-on: windows-latest
