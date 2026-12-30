@@ -8,6 +8,26 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.29.1] - 2026-12-29
+
+### Added
+- Detached Windows dispatch uses a per-job lock and a Windows Job Object. The
+  runner refuses to start provider work when containment cannot be established,
+  and native Windows CI checks cancellation and descendant cleanup (#591).
+
+### Changed
+- Version checks, update reminders, and the compaction card run in Python's
+  standard library. The existing provider launchers continue to load these
+  hooks (#593).
+- Project configuration, the read guard, telemetry consent, and the Antigravity
+  and Copilot hook adapters move to Python. Telemetry requires a boolean opt-in
+  under `[telemetry]`. The compatibility launchers require a working `python3`
+  and managed native provider activation remains follow-up work (#595).
+
+### Documentation
+- The landing page improves mobile layout, keyboard and screen-reader
+  feedback, and access to copyable install and onboarding commands (#594).
+
 ## [26.12.29] - 2026-12-29
 
 ### Added
