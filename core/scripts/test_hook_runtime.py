@@ -50,6 +50,13 @@ class HookRuntime(unittest.TestCase):
         self.remote.unlink()
         self.assertEqual(self.hook("outdated-check"), "")
 
+    def test_non_regular_stamp_does_not_block_the_recheck(self):
+        (self.state / "outdated-check-last-run").mkdir(parents=True)
+        self.assertIn("update available: 1.0.0 -> 1.1.0", self.hook("outdated-recheck"))
+        self.manifest.unlink()
+        self.manifest.mkdir()
+        self.assertEqual(self.hook("outdated-check"), "")
+
     def test_compact_source_and_missing_card(self):
         card = self.root / "invariants card.md"
         card.write_text("fixture invariants\n", encoding="utf-8")
@@ -89,11 +96,15 @@ class HookRuntime(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "compatibility shell launchers run on POSIX")
     def test_compiled_version_launchers(self):
         repo = SCRIPT.resolve().parents[2]
-        for plugin in sorted(repo.glob("harnesses/*/marc")):
-            for name in ("outdated-check", "outdated-recheck"):
+        for harness, names in {
+            "antigravity": ("outdated-check", "outdated-recheck"),
+            "claude-code": ("outdated-check", "outdated-recheck"),
+            "codex": ("outdated-check",),
+        }.items():
+            plugin = repo / "harnesses" / harness / "marc"
+            for name in names:
                 launcher = plugin / "hooks" / (name + ".sh")
-                if not launcher.is_file():
-                    continue
+                self.assertTrue(launcher.is_file(), launcher)
                 with self.subTest(plugin=plugin.parent.name, hook=name):
                     (self.state / "outdated-check-last-run").unlink(missing_ok=True)
                     result = subprocess.run(

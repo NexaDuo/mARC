@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,13 +31,30 @@ def major_minor(version: str) -> tuple[int, int]:
     return int(parts[0]), int(parts[1])
 
 
+def regular_bytes(path: Path, limit: int) -> bytes:
+    if not path.is_file():
+        raise OSError("hook input must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError("hook input changed before opening")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("hook input exceeds byte limit")
+    return data
+
+
+def version_value(data: bytes) -> str:
+    version = json.loads(data)["version"]
+    major_minor(version)
+    return version
+
+
 def manifest_version(stream) -> str:
     data = stream.read(MAX_MANIFEST_BYTES + 1)
     if len(data) > MAX_MANIFEST_BYTES:
         raise ValueError("manifest exceeds byte limit")
-    version = json.loads(data)["version"]
-    major_minor(version)
-    return version
+    return version_value(data)
 
 
 def fetch_version() -> str:
@@ -70,19 +88,17 @@ def report_version(recheck: bool) -> None:
     manifest = root / ".claude-plugin" / "plugin.json"
     if not manifest.is_file():
         manifest = root / "plugin.json"
-    with manifest.open("rb") as stream:
-        installed = manifest_version(stream)
+    installed = version_value(regular_bytes(manifest, MAX_MANIFEST_BYTES))
     state = Path(os.environ.get("MARC_STATE_DIR") or Path.home() / ".claude" / "marc-state")
     stamp = state / "outdated-check-last-run"
     now = int(time.time())
     if recheck:
         interval = int(os.environ.get("MARC_VERSION_CHECK_INTERVAL") or "604800")
         try:
-            with stamp.open("r", encoding="ascii") as stream:
-                last = stream.read(32).strip()
+            last = regular_bytes(stamp, 32).decode("ascii").strip()
             if re.fullmatch(r"[0-9]{1,18}", last) and now - int(last) < interval:
                 return
-        except (OSError, UnicodeError):
+        except (OSError, ValueError):
             pass
     try:
         remote = fetch_version()
@@ -98,13 +114,7 @@ def report_version(recheck: bool) -> None:
 
 
 def card_text(path: Path) -> str:
-    if not path.is_file():
-        raise OSError("invariants card must be a regular file")
-    with path.open("rb") as stream:
-        data = stream.read(MAX_CARD_BYTES + 1)
-    if len(data) > MAX_CARD_BYTES:
-        raise ValueError("invariants card exceeds byte limit")
-    return data.decode("utf-8")
+    return regular_bytes(path, MAX_CARD_BYTES).decode("utf-8")
 
 
 def invariants_card() -> None:
