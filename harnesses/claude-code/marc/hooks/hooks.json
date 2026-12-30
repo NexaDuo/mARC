@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "# per-repo team.toml\nroot=\"${CLAUDE_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_team_config.py\" CLAUDE_PROJECT_DIR .agents .claude; exit 0"
+            "command": "# per-repo team.toml\nroot=\"${CLAUDE_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" CLAUDE_PROJECT_DIR .agents .claude; exit 0"
           }
         ]
       },
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" harness-detect CLAUDE_PROJECT_DIR; exit 0"
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" harness-detect CLAUDE_PROJECT_DIR; exit 0"
           }
         ]
       }
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -z \"${CLAUDE_PLUGIN_ROOT:-}\" ]; then echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2; fi; bash \"${CLAUDE_PLUGIN_ROOT}/scripts/read-guard.sh\"",
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2 ;; esac; bash \"$root/scripts/read-guard.sh\" --pre",
             "onFailure": "block"
           }
         ]

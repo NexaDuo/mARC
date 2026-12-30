@@ -1,4 +1,25 @@
 #!/bin/sh
-# Compatibility entrypoint for catalogs with an existing shell command.
+# Compatibility entrypoint. Without usable Python, guarded calls require
+# explicit confirmation instead of proceeding or preventing interactive repair.
+runtime_unavailable() {
+    if [ "${1:-}" = "--pre" ]; then
+        printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"mARC read guard could not start. Confirm this call or repair Python from a trusted terminal."}}'
+    fi
+    exit 0
+}
+
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
-exec python3 -I "$dir/read_guard.py"
+python=$(command -v python3) || runtime_unavailable "${1:-}"
+case "$python" in
+    /*|[A-Za-z]:[\\/]*) ;;
+    *) runtime_unavailable "${1:-}" ;;
+esac
+case "$python" in
+    */WindowsApps/*|*\\WindowsApps\\*) runtime_unavailable "${1:-}" ;;
+esac
+output=$("$python" -I "$dir/read_guard.py")
+case $? in
+    0) [ -z "$output" ] || printf '%s\n' "$output" ;;
+    2) exit 2 ;;
+    *) runtime_unavailable "${1:-}" ;;
+esac

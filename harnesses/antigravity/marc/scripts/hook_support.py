@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,8 +44,11 @@ def copilot_sync() -> None:
     output = data / "scripts"
     workspace = project_dir("COPILOT_PROJECT_DIR").resolve()
     destination = output.resolve()
+    home = Path.home().resolve()
+    managed = home / ".copilot" / "plugin-data"
     if destination == workspace or workspace in destination.parents:
-        raise OSError("Copilot plugin data cannot point inside the project")
+        if workspace != home or managed not in destination.parents:
+            raise OSError("Copilot plugin data cannot point inside the project")
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     for source in SCRIPTS.glob("*.py"):
         if not source.is_file() or source.is_symlink():
@@ -90,11 +94,28 @@ def invoke_script(name: str, args: list[str], cwd: Path | None = None, timeout: 
     )
 
 
+def legacy_telemetry_opt_in(text: str) -> bool:
+    """Recognize only an unquoted true in one literal telemetry table."""
+    if chr(34) * 3 in text or chr(39) * 3 in text:
+        return False
+    in_telemetry = False
+    tables = 0
+    enabled = []
+    for line in text.splitlines():
+        stripped = line.split("#", 1)[0].strip()
+        if stripped.startswith("["):
+            in_telemetry = stripped == "[telemetry]"
+            tables += in_telemetry
+        elif in_telemetry and re.match(r"(?:enabled|['\"]enabled['\"])\s*=", stripped):
+            enabled.append(bool(re.fullmatch(r"enabled\s*=\s*true", stripped)))
+    return tables == 1 and enabled == [True]
+
+
 def telemetry_opt_in(project: Path) -> bool:
     try:
         import tomllib
     except ImportError:
-        return False
+        tomllib = None
     root = project.resolve()
     for directory in (".agents", ".claude"):
         config = root / directory / "team.toml"
@@ -106,7 +127,10 @@ def telemetry_opt_in(project: Path) -> bool:
             raw = stream.read(MANIFEST_CAP + 1)
         if len(raw) > MANIFEST_CAP:
             return False
-        values = tomllib.loads(raw.decode("utf-8")).get("telemetry")
+        text = raw.decode("utf-8")
+        if tomllib is None:
+            return legacy_telemetry_opt_in(text)
+        values = tomllib.loads(text).get("telemetry")
         return isinstance(values, dict) and values.get("enabled") is True
     return False
 
@@ -134,7 +158,8 @@ def main() -> int:
     try:
         run(args.hook, args.project_env)
     except (OSError, ValueError, subprocess.SubprocessError):
-        pass  # Advisory hooks never block the invoking session.
+        if args.hook == "copilot-plugin-data-sync":
+            print("[mARC] Copilot could not update its managed plugin data directory.", file=sys.stderr)
     return 0
 
 

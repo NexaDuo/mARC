@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "# per-repo team.toml\nroot=\"${PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_team_config.py\" CODEX_PROJECT_DIR .agents .codex; exit 0"
+            "command": "# per-repo team.toml\nroot=\"${PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" CODEX_PROJECT_DIR .agents .codex; exit 0"
           }
         ]
       },
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "root=\"${PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" harness-detect CODEX_PROJECT_DIR; exit 0"
+            "command": "root=\"${PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" harness-detect CODEX_PROJECT_DIR; exit 0"
           }
         ]
       }
@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "root=\"${PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" codex-token-guard CODEX_PROJECT_DIR; exit 0"
+            "command": "root=\"${PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" codex-token-guard CODEX_PROJECT_DIR; exit 0"
           }
         ]
       }

@@ -6,7 +6,7 @@
       "event": "session_start",
       "kind": "inline",
       "copilot_timeout_sec": 15,
-      "command": "# per-repo team.toml\nroot=\"${{{ hook_code_root_env }}:-$PWD}\"; python3 -I \"$root/scripts/hook_team_config.py\" {{ project_dir_env }} {{ agents_dir }} {{ config_dir }}; exit 0"
+      "command": "# per-repo team.toml\nroot=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" {{ project_dir_env }} {{ agents_dir }} {{ config_dir }}; exit 0"
     },
     {
       "id": "outdated-check",
@@ -43,33 +43,33 @@
       "event": "session_start",
       "kind": "inline",
       "copilot_timeout_sec": 15,
-      "command": "root=\"${{{ hook_code_root_env }}:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" copilot-plugin-data-sync {{ project_dir_env }}; exit 0"
+      "command": "root=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" copilot-plugin-data-sync {{ project_dir_env }}; exit 0"
     },
     {
       "id": "harness-detect",
       "event": "session_start",
       "kind": "inline",
       "copilot_timeout_sec": 5,
-      "command": "root=\"${{{ hook_code_root_env }}:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" harness-detect {{ project_dir_env }}; exit 0"
+      "command": "root=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" harness-detect {{ project_dir_env }}; exit 0"
     },
     {
       "id": "token-sentinel-post-tool-use",
       "event": "post_tool_use",
       "kind": "inline",
       "copilot_timeout_sec": 10,
-      "command": "root=\"${{{ hook_code_root_env }}:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" token-sentinel-post-tool-use {{ project_dir_env }}; exit 0"
+      "command": "root=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" token-sentinel-post-tool-use {{ project_dir_env }}; exit 0"
     },
     {
       "id": "codex-token-guard",
       "event": "post_tool_use",
       "kind": "inline",
-      "command": "root=\"${{{ hook_code_root_env }}:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" codex-token-guard {{ project_dir_env }}; exit 0"
+      "command": "root=\"${{{ hook_code_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" codex-token-guard {{ project_dir_env }}; exit 0"
     },
     {
       "id": "read-guard",
       "event": "pre_tool_use",
       "kind": "inline",
-      "command": "if [ -z \"${{{ plugin_root_env }}:-}\" ]; then echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2; fi; bash \"${{{ plugin_root_env }}}/scripts/read-guard.sh\"",
+      "command": "root=\"${{{ plugin_root_env }}:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] Read guard cannot locate its installed plugin.\" >&2; exit 2 ;; esac; bash \"$root/scripts/read-guard.sh\" --pre",
       "claude_code_matcher": "Read|View|view_file|ViewSource|ReadFile|Bash|run_command|RunCommand",
       "claude_code_on_failure": "block"
     },

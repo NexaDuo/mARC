@@ -5,24 +5,24 @@
       {
         "type": "command",
         "timeoutSec": 15,
-        "bash": "# per-repo team.toml\nroot=\"${COPILOT_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_team_config.py\" COPILOT_PROJECT_DIR .agents .github/copilot; exit 0"
+        "bash": "# per-repo team.toml\nroot=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_team_config.py\" COPILOT_PROJECT_DIR .agents .github/copilot; exit 0"
       },
       {
         "type": "command",
         "timeoutSec": 15,
-        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" copilot-plugin-data-sync COPILOT_PROJECT_DIR; exit 0"
+        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" copilot-plugin-data-sync COPILOT_PROJECT_DIR; exit 0"
       },
       {
         "type": "command",
         "timeoutSec": 5,
-        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" harness-detect COPILOT_PROJECT_DIR; exit 0"
+        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" harness-detect COPILOT_PROJECT_DIR; exit 0"
       }
     ],
     "postToolUse": [
       {
         "type": "command",
         "timeoutSec": 10,
-        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-$PWD}\"; python3 -I \"$root/scripts/hook_support.py\" token-sentinel-post-tool-use COPILOT_PROJECT_DIR; exit 0"
+        "bash": "root=\"${COPILOT_PLUGIN_ROOT:-}\"; case \"$root\" in /*|[A-Za-z]:[\\\\/]*) ;; *) echo \"[mARC] hook script not found: installed plugin root is unavailable\" >&2; exit 0 ;; esac; python3 -I \"$root/scripts/hook_support.py\" token-sentinel-post-tool-use COPILOT_PROJECT_DIR; exit 0"
       }
     ]
   }

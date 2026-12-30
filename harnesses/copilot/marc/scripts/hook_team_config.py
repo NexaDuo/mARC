@@ -91,6 +91,10 @@ def config_bytes(root: Path, path: Path) -> bytes:
         return stream.read(LIMIT + 1)
 
 
+def emit(text: str) -> None:
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+
+
 def dump(project: Path, agents_dir: str, config_dir: str) -> None:
     root = project.resolve(strict=True)
     primary = Path(agents_dir) / "team.toml"
@@ -104,7 +108,7 @@ def dump(project: Path, agents_dir: str, config_dir: str) -> None:
         try:
             data = config_bytes(root, path)
         except Refusal as error:
-            print(f"[mARC] refusing to dump {name}: {error}")
+            emit(f"[mARC] refusing to dump {name}: {error}")
             return
         except (OSError, RuntimeError):
             sys.stdout.buffer.write(HEADER + f"[mARC] {name} exists but is not readable\n".encode() + FOOTER)
@@ -117,15 +121,15 @@ def dump(project: Path, agents_dir: str, config_dir: str) -> None:
         sys.stdout.buffer.write(HEADER + data + marker + FOOTER)
         sys.stdout.buffer.flush()
         if rel != primary:
-            print(f"[mARC] DEPRECATED path: {name} — re-run /marc:init to migrate to "
+            emit(f"[mARC] DEPRECATED path: {name} — re-run /marc:init to migrate to "
                   f"{primary.as_posix()} (it will offer to remove the old file).")
         return
     if (root / legacy).is_file():
-        print(f"[mARC] DEPRECATED: {legacy.as_posix()} found but mARC now reads "
+        emit(f"[mARC] DEPRECATED: {legacy.as_posix()} found but mARC now reads "
               f"{primary.as_posix()} (or {fallback.as_posix()} as a fallback) — re-run /marc:init "
               "or convert by hand from docs/team.toml.example.")
     else:
-        print(f"[mARC] no {primary.as_posix()} (or {fallback.as_posix()}) in this repo — "
+        emit(f"[mARC] no {primary.as_posix()} (or {fallback.as_posix()}) in this repo — "
               "@techlead will fall back to runtime discovery (gh repo view / gh project list). "
               "Add one from docs/team.toml.example to pin repo/project facts.")
 
@@ -139,7 +143,7 @@ def main() -> int:
     try:
         dump(Path(os.environ.get(args.project_env) or os.getcwd()), args.agents_dir, args.config_dir)
     except (OSError, RuntimeError):
-        print("[mARC] refusing to dump team.toml: could not resolve the configuration directory")
+        emit("[mARC] refusing to dump team.toml: could not resolve the configuration directory")
     return 0
 
 

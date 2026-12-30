@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,23 @@ HOOKS = {
     "token-telemetry": ("hook_support.py", ["token-telemetry"]),
 }
 EVENT_LIMIT = 4 * 1024 * 1024
+WINDOWS_PATH_CONVERTERS = (Path("/usr/bin/wslpath"), Path("/usr/bin/cygpath"))
+
+
+def project_path(value: object) -> Path | None:
+    if not isinstance(value, str):
+        return None
+    path = Path(value)
+    if not path.is_absolute() and re.match(r"^[A-Za-z]:[\\/]", value):
+        # Keep legacy Git Bash / WSL invocations working when the hook
+        # reaches POSIX Python with a workspace path supplied by Windows.
+        for converter in WINDOWS_PATH_CONVERTERS:
+            if converter.is_file():
+                result = subprocess.run([str(converter), "-u", value], capture_output=True, text=True, timeout=2)
+                if result.returncode == 0:
+                    path = Path(result.stdout.rstrip("\r\n"))
+                    break
+    return path if path.is_absolute() and path.is_dir() else None
 
 
 def run(hook: str, event: str) -> dict:
@@ -32,12 +50,13 @@ def run(hook: str, event: str) -> dict:
     project = payload.get("cwd")
     if isinstance(paths, list) and paths and isinstance(paths[0], str):
         project = paths[0]
-    if not isinstance(project, str) or not Path(project).is_absolute() or not Path(project).is_dir():
+    project = project_path(project)
+    if project is None:
         # A conversation with no workspace has no project file to inject.
         if hook in ("team-toml-dump", "harness-detect", "token-telemetry"):
             return {}
-        project = str(SCRIPTS.parent)
-    env = dict(os.environ, AGY_PROJECT_DIR=project, CLAUDE_PROJECT_DIR=project,
+        project = SCRIPTS.parent
+    env = dict(os.environ, AGY_PROJECT_DIR=str(project), CLAUDE_PROJECT_DIR=str(project),
                CLAUDE_PLUGIN_ROOT=str(SCRIPTS.parent))
     path = SCRIPTS / script
     if not path.is_file():
