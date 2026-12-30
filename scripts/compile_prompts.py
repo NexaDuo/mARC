@@ -21,7 +21,8 @@ import tempfile
 #     "projectPath", "installPath", "enabled"} covering EVERY scope: user,
 #     managed, synced (installPath ""), and project/local entries for every
 #     project on the machine, each reporting enabled=true wherever you are;
-#   * `codex plugin list --json`: {"installed": [{"name", "marketplaceName",
+#   * `codex plugin list --marketplace nexaduo --json` (unfiltered, Codex also
+#     queries its remote catalog, which can hang): {"installed": [{"name", "marketplaceName",
 #     "version", "enabled", "installed"}]}; the root is Codex's install cache,
 #     ${CODEX_HOME:-~/.codex}/plugins/cache/<mkt>/marc/<version>;
 #   * Copilot's own `config.json` (`//` comment lines, then

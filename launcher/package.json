@@ -1,6 +1,6 @@
 {
   "name": "@nexaduo/marc",
-  "version": "26.1229.1",
+  "version": "26.1230.0",
   "description": "Install and update mARC through native harness plugin CLIs",
   "type": "module",
   "bin": {"marc": "bin/marc.js"},

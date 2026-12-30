@@ -313,14 +313,19 @@ jobs:
       # 5. Anti-anchoring gate: the reusable, cross-repo agent/skill ROLE prose
       #    must not hardcode this-repo/consumer specifics. The NexaDuo name is
       #    allowed in the manifests / README / launcher (branding); the gate is
-      #    scoped to agents/ + skills/ prose only.
+      #    scoped to agents/ + skills/ prose only. One exact generated command is
+      #    exempt, in the Codex skills only: unfiltered, that list queries the
+      #    remote Codex catalog and can hang. The rest of each line is still checked.
       - name: Anti-anchoring grep gate
         run: |
-          if grep -rniE 'nexaduo|chat-services|run-stack|middleware/|chatwoot|dify|instagram' \
+          terms='nexaduo|chat-services|run-stack|middleware/|chatwoot|dify|instagram'
+          if grep -rnaiE "$terms" \
                core/agents \
                core/skills \
                harnesses/*/marc/agents \
-               harnesses/*/marc/skills; then
+               harnesses/*/marc/skills |
+             sed '/^harnesses\/codex\/marc\/skills\//s/codex plugin list --marketplace nexaduo --json/codex plugin list --json/g' |
+             grep -aiE "$terms"; then
             echo "::error::Anti-anchoring gate: consumer/this-repo specifics found in agent/skill role prose (see hits above)."
             exit 1
           fi

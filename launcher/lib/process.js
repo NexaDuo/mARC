@@ -6,7 +6,7 @@ import path from 'node:path';
 export const COMMAND_TIMEOUT_MS = 120000;
 export const SAFE_VALUE = /^[A-Za-z0-9@._/:#-]+$/;
 const SAFE_GENERATED_PATH = /^[A-Za-z0-9@._/:#~\\-]+$/;
-const FLAGS = new Set(['--json', '--dry-run', '--scope', '--depth', '--branch', '--no-checkout', '--no-optional-locks', '--detach', '--force', '-r']);
+const FLAGS = new Set(['--json', '--dry-run', '--scope', '--marketplace', '--depth', '--branch', '--no-checkout', '--no-optional-locks', '--detach', '--force', '-r']);
 export function safeValue(value) {
   if (typeof value !== 'string' || !SAFE_VALUE.test(value) || /[\r\n]/.test(value) || value.startsWith('-')) throw new Error(`Unsafe value: ${JSON.stringify(value)}`);
   return value;

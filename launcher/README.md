@@ -84,6 +84,13 @@ Then open any repository in your harness and run `/marc:tech-lead`.
   runs with that project as the working directory and is listed in the plan;
   no unselected project is written. `update` is a deprecated alias with identical
   behavior.
+- From WSL, Claude project/local installs on a Windows drive (a drive mount in
+  `/proc/mounts`, such as `/mnt/c`) are reported but not offered, not updated by
+  `--all-scopes`, and not counted as drift by `doctor`. To update such an entry,
+  run `install --scope <scope>` from that directory in WSL; the Windows install is
+  separate. A Linux container with a bind-mounted Windows folder may be treated
+  the same way. `--force` still includes
+  them in its plan, because replacing the marketplace would remove them.
 - `doctor` changes nothing and exits non-zero when it finds drift. Claude
   `project` and `local` rows add the project they belong to as an extra field
   (`~/repos/app` under your home directory, otherwise the absolute path). A harness whose only

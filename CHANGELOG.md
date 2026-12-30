@@ -8,6 +8,19 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [26.12.30] - 2026-12-30
+
+### Fixed
+- The installer and the packaged Codex skills list plugins only from the
+  `nexaduo` marketplace. The unfiltered `codex plugin list` also queries the
+  remote Codex catalog, which could hang: `install` and `doctor` failed after
+  120 seconds, and skills could stall while locating their bundled scripts.
+  The skills no longer find a copy installed from a marketplace with another name.
+- Run from WSL, the installer no longer offers or updates Claude project
+  installs on a Windows drive (such as `/mnt/c`), and `doctor` no longer counts
+  them as out of date. Both report them. `install --scope project` or `--scope local` from that
+  directory still updates them.
+
 ## [26.12.29.1] - 2026-12-29
 
 ### Added
