@@ -174,8 +174,18 @@ def lock_status(directory: int) -> str:
 def classify_result(directory: int | Path) -> tuple[str, dict]:
     result, state = read_record(directory, "result.json", MAX_RESULT_BYTES)
     if state == "missing":
-        # No authoritative Windows runner lock exists yet.
-        status = "unknown" if isinstance(directory, Path) else lock_status(directory)
+        if isinstance(directory, Path):
+            from dispatch_windows import PROTOCOL, lock_held
+
+            meta, _ = read_record(directory, "job.json", MAX_META_BYTES)
+            if not meta or meta.get("job_id") != directory.name or meta.get("runner_protocol") != PROTOCOL:
+                return "unknown", {}
+            try:
+                status = "running" if lock_held(directory) else "lost"
+            except OSError:
+                return "unknown", {}
+        else:
+            status = lock_status(directory)
         # A runner may publish result.json before releasing its lock.
         if status == "lost":
             result, state = read_record(directory, "result.json", MAX_RESULT_BYTES)
