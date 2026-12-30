@@ -319,13 +319,13 @@ jobs:
       - name: Anti-anchoring grep gate
         run: |
           terms='nexaduo|chat-services|run-stack|middleware/|chatwoot|dify|instagram'
-          if grep -rniE "$terms" \
+          if grep -rnaiE "$terms" \
                core/agents \
                core/skills \
                harnesses/*/marc/agents \
                harnesses/*/marc/skills |
              sed '/^harnesses\/codex\/marc\/skills\//s/codex plugin list --marketplace nexaduo --json/codex plugin list --json/g' |
-             grep -iE "^[^:]+:[0-9]+:.*($terms)"; then
+             grep -aiE "$terms"; then
             echo "::error::Anti-anchoring gate: consumer/this-repo specifics found in agent/skill role prose (see hits above)."
             exit 1
           fi
