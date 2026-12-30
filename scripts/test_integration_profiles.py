@@ -33,10 +33,11 @@ class IntegrationProfiles(unittest.TestCase):
             for profile, config_dir in (
                 (None, ".agents"), ("pr", ".agents"), ("ff", ".agents"),
                 ("ff", legacy), ("bad", ".agents"), ("unavailable", ".agents"),
+                ("missing-python", ".agents"), ("timeout", ".agents"),
             ):
                 with self.subTest(harness=harness, profile=profile, config_dir=config_dir):
                     with tempfile.TemporaryDirectory() as tmp:
-                        if profile not in (None, "unavailable"):
+                        if profile not in (None, "unavailable", "missing-python", "timeout"):
                             config = Path(tmp) / config_dir / "team.toml"
                             config.parent.mkdir()
                             config.write_text(f'integration = "{profile}"\n', encoding="utf-8")
@@ -45,9 +46,16 @@ class IntegrationProfiles(unittest.TestCase):
                                               "CODEX_PROJECT_DIR", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")}
                         env[env_key] = tmp
                         hook_root = plugin
-                        if profile == "unavailable":
+                        if profile in ("unavailable", "timeout"):
                             hook_root = Path(tmp) / "plugin"
                             shutil.copytree(plugin, hook_root, ignore=shutil.ignore_patterns("ff_gate.py", "__pycache__"))
+                            if profile == "timeout":
+                                (hook_root / "scripts/ff_gate.py").write_text("import time; time.sleep(10)\n", encoding="utf-8")
+                        if profile == "missing-python":
+                            shim = Path(tmp) / "python3"
+                            shim.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+                            shim.chmod(0o755)
+                            env["PATH"] = tmp + os.pathsep + env["PATH"]
                         output = subprocess.run(
                             ["sh", str(hook_root / "hooks/invariants-card.sh")], input='{"source":"compact"}',
                             cwd=tmp, env=env, capture_output=True, check=True, text=True, timeout=10,
@@ -57,7 +65,7 @@ class IntegrationProfiles(unittest.TestCase):
                         self.assertEqual("## marc:sec review" in output, profile != "ff")
                         self.assertEqual("## marc:rev review" in output, profile != "ff")
                         self.assertEqual("Fast-forward profile reminder" in output, profile == "ff")
-                        unresolved = profile in ("bad", "unavailable")
+                        unresolved = profile in ("bad", "unavailable", "missing-python", "timeout")
                         self.assertEqual("profile unresolved" in output, unresolved)
                         self.assertEqual("Integration is blocked" in output, unresolved)
                         self.assertEqual(output.count("Release phases run to validated done"), 1)

@@ -98,10 +98,11 @@ def report_version(recheck: bool) -> None:
 
 def invariants_card() -> None:
     data = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
-    if len(data) > MAX_EVENT_BYTES:
-        return
-    payload = json.loads(data) if data.strip() else {}
-    if not isinstance(payload, dict) or payload.get("source") not in (None, "", "compact"):
+    try:
+        payload = json.loads(data) if len(data) <= MAX_EVENT_BYTES and data.strip() else {}
+    except (ValueError, RecursionError):
+        payload = {}
+    if isinstance(payload, dict) and payload.get("source") not in (None, "", "compact"):
         return
     references = SCRIPTS.parent / "skills" / "tech-lead" / "references"
     override = os.environ.get("MARC_INVARIANTS_CARD")
@@ -110,17 +111,23 @@ def invariants_card() -> None:
     if not override:
         codex = bool(os.environ.get("CODEX_PROJECT_DIR") or os.environ.get("PLUGIN_ROOT"))
         root = os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CODEX_PROJECT_DIR") or str(Path.cwd())
-        proc = subprocess.run(
-            [sys.executable, "-I", str(SCRIPTS / "ff_gate.py"), "--profile",
-             "--root", root, "--legacy-dir", ".codex" if codex else ".claude"],
-            capture_output=True, text=True, timeout=3,
-        )
-        profile = proc.stdout.strip() if proc.returncode == 0 else ""
-        if profile not in ("pr", "ff"):
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPTS / "ff_gate.py"), "--profile",
+                 "--root", root, "--legacy-dir", ".codex" if codex else ".claude"],
+                capture_output=True, text=True, timeout=3,
+            )
+            profile = proc.stdout.strip() if proc.returncode == 0 else ""
+            if profile not in ("pr", "ff"):
+                raise ValueError("unresolved integration profile")
+            output += (references / f"invariants-{profile}.md").read_text(encoding="utf-8")
+        except (OSError, ValueError, subprocess.SubprocessError):
             output += ("\n[mARC] Integration profile unresolved. Integration is blocked until the trusted "
                        "target configuration resolves. PR prerequisites follow as a reminder.\n")
-            profile = "pr"
-        output += (references / f"invariants-{profile}.md").read_text(encoding="utf-8")
+            try:
+                output += (references / "invariants-pr.md").read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                pass
     sys.stdout.buffer.write(output.encode("utf-8"))
 
 
