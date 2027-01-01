@@ -10,7 +10,8 @@ Use the mandate and target mapping from the operating contract.
 Read the checkpoint; if work is active as defined in
 [Director wake-up](#director-wake-up), re-arm the wake-up before this checklist,
 then read downtime owner decisions and restore the watcher under its singleton,
-identity and cursor rules before the remaining checks. Item 3 reconciles other
+identity and cursor rules before the remaining checks, skipping any component the
+owner stopped. Item 3 reconciles other
 authorized schedules.
 (origin: #603 · 2027-01-01)
 <!-- /rules:origin-required -->
@@ -217,8 +218,9 @@ future, and no off mark. A finish condition is optional and additional. Anything
 else is not active: no record, no expiry, expired, or marked off. Never arm for
 work that is not active, on resume or otherwise; if only the expiry is missing,
 ask the owner for one. An owner order to stop only the watcher or only the wake-up
-is a separate component-off mark: the work stays active, every rule below skips
-that component, and only the owner lifts the mark. Do no discovery, backlog triage or new work; the #123/#153
+is a separate component-off mark: the work stays active, every rule in this
+skill, including the resume steps, skips that component, one already armed is
+stopped or cancelled, and only the owner lifts the mark. Do no discovery, backlog triage or new work; the #123/#153
 rejection of cadence automation stands. (origin: #603 · 2027-01-01)
 
 While any work is active, keep exactly one one-shot wake-up, shared by all active
