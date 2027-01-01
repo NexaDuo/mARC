@@ -150,7 +150,7 @@ class WaitTests(unittest.TestCase):
                 self.assertEqual(code, 0 if conclusion in ci.GOOD else 1)
                 if code == 1:
                     self.assertEqual(result["failures"][0]["conclusion"], str(conclusion))
-        self.assertEqual(self.wait([{"checks": [check(conclusion="neutral")]}])[0], 75)
+        self.assertEqual(self.wait([{"checks": [check(conclusion="neutral")]}])[0], 2)
 
     def test_pending_and_unknown_states(self):
         for state in ci.WAITING:
@@ -176,92 +176,146 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(result["counts"]["checks"], 2)
         self.assertEqual(result["counts"]["workflows"], 2)
 
-    def test_new_workflow_supersedes_old_failed_run_and_jobs(self):
-        frame = {"checks": [check(conclusion="failure", check_suite={"id": 9}),
-                            check(2, check_suite={"id": 10})],
-                 "runs": [workflow(conclusion="failure", check_suite_id=9),
-                          workflow(11, check_suite_id=10)]}
-        self.assertEqual(self.wait([frame])[0], 0)
+    def test_new_run_never_erases_failure(self):
+        for conclusion in ("success", "skipped", "neutral", "cancelled"):
+            for event in ("push", "schedule", "pull_request"):
+                with self.subTest(conclusion=conclusion, event=event):
+                    frame = {"runs": [workflow(conclusion="failure", event=event),
+                                      workflow(11, conclusion=conclusion, event=event)]}
+                    self.assertEqual(self.wait([frame])[0], 1)
 
-    def test_workflow_supersession_ref_completion_and_conclusion(self):
-        cases = [
-            ({"head_branch": "v1"}, {}, 1),
-            ({"head_repository": {"id": 101}}, {}, 1),
-            ({"status": "in_progress", "conclusion": None}, {}, 75),
-            ({"status": "in_progress", "conclusion": None, "head_branch": "v1"}, {}, 75),
-            ({}, {}, 0),
-            ({}, {"conclusion": "skipped"}, 1),
-            ({}, {"conclusion": "neutral"}, 1),
-            ({}, {"conclusion": "cancelled"}, 1),
-            ({"head_branch": None}, {}, 1),
-            ({"head_repository": None}, {}, 1),
-            ({"head_repository": {}}, {}, 1),
-            ({}, {"head_branch": None}, 1),
-        ]
-        for older, newer, expected in cases:
-            with self.subTest(older=older, newer=newer):
-                old = workflow(**{"conclusion": "failure", "check_suite_id": 9, **older})
-                new = workflow(11, check_suite_id=10, **newer)
-                frame = {"checks": [check(check_suite={"id": 9},
-                                          conclusion=old["conclusion"], status=old["status"]),
-                                     check(2, check_suite={"id": 10})],
-                         "runs": [old, new]}
-                code, _ = self.wait([frame])
-                self.assertEqual(code, expected)
-        for field in ("head_branch", "head_repository"):
-            old = workflow(conclusion="failure")
-            del old[field]
-            self.assertEqual(self.wait([{"checks": [check()],
-                                         "runs": [old, workflow(11)]}])[0], 1)
+    def test_success_then_skipped_is_green(self):
+        self.assertEqual(self.wait([{"runs": [workflow(), workflow(11, "skipped")]}])[0], 0)
 
-    def test_obsolete_suite_and_attempt_jobs_cannot_hide_unfinished_or_red(self):
-        for shared_suite in (False, True):
-            for conclusion, status, expected in ((None, "in_progress", 75),
-                                                   ("failure", "completed", 1)):
-                with self.subTest(shared_suite=shared_suite, status=status):
-                    frame = {"checks": [check(conclusion=conclusion, status=status,
-                                              check_suite={"id": 9},
-                                              started_at="2027-01-01T00:00:00Z")],
-                             "runs": [workflow(check_suite_id=9), workflow(
-                                 10 if shared_suite else 11, conclusion="skipped",
-                                 run_attempt=2, check_suite_id=9 if shared_suite else 10,
-                                 run_started_at="2027-01-01T01:00:00Z")]}
-                    self.assertEqual(self.wait([frame])[0], expected)
-        for old_status, expected in (("in_progress", 75), ("completed", 0)):
-            frame = {"checks": [check(conclusion=None if expected == 75 else "failure",
-                                      status=old_status, check_suite={"id": 9},
-                                      started_at="2027-01-01T00:00:00Z"), check(2)],
-                     "runs": [workflow(status=old_status, conclusion=None if expected == 75
-                                       else "failure", run_attempt=1, check_suite_id=9),
-                              workflow(run_attempt=2, check_suite_id=9,
-                                       run_started_at="2027-01-01T01:00:00Z"),
-                              workflow(run_attempt=3, check_suite_id=9, conclusion="skipped",
-                                       run_started_at="2027-01-01T02:00:00Z")]}
+    def cancelled_frame(self, **older):
+        return {"checks": [check(conclusion="cancelled", check_suite={"id": 9}),
+                           check(2, "skipped", check_suite={"id": 9})],
+                "runs": [workflow(conclusion="cancelled", check_suite_id=9, **older),
+                         workflow(11, check_suite_id=10)]}
+
+    def test_matching_cancelled_run_is_ignored_and_newer_is_judged(self):
+        for state, conclusion, expected in (("completed", "success", 0),
+                                             ("completed", "failure", 1),
+                                             ("in_progress", None, 75)):
+            frame = self.cancelled_frame()
+            frame["runs"][1].update(status=state, conclusion=conclusion)
             self.assertEqual(self.wait([frame])[0], expected)
 
-    def test_duplicate_collection_ids_are_incomplete_but_attempts_are_distinct(self):
+    def test_unfinished_older_run_is_not_ignored(self):
+        frame = self.cancelled_frame(status="in_progress")
+        frame["checks"] = [check()]
+        self.assertEqual(self.wait([frame])[0], 75)
+
+    def test_missing_identity_is_not_ignored(self):
+        for field in ("head_branch", "head_repository", "workflow_id", "event"):
+            for value in (None, "", "absent"):
+                with self.subTest(field=field, value=value):
+                    frame = self.cancelled_frame()
+                    for run in frame["runs"]:
+                        if value == "absent":
+                            del run[field]
+                        else:
+                            run[field] = {} if field == "head_repository" and value == "" else value
+                    self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_newer_run_on_another_ref_is_not_ignored(self):
+        frame = self.cancelled_frame()
+        frame["runs"][1]["head_branch"] = "another-ref"
+        self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_different_repository_workflow_or_event_is_not_ignored(self):
+        for field, value in (("head_repository", {"id": 101}), ("workflow_id", 8),
+                             ("event", "schedule")):
+            with self.subTest(field=field):
+                frame = self.cancelled_frame()
+                frame["runs"][1][field] = value
+                self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_different_pr_numbers_are_not_ignored(self):
+        frame = self.cancelled_frame()
+        for run, number in zip(frame["runs"], (12, 13)):
+            run.update(event="pull_request", pull_requests=[{"number": number}])
+        self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_matching_pr_number_sets_ignore_cancellation(self):
+        frame = self.cancelled_frame()
+        for run, numbers in zip(frame["runs"], ((12, 13), (13, 12))):
+            run.update(event="pull_request", pull_requests=[{"number": n} for n in numbers])
+        self.assertEqual(self.wait([frame])[0], 0)
+
+    def test_missing_pr_numbers_are_not_ignored(self):
+        for indexes in ((0,), (1,), (0, 1)):
+            for numbers in (None, [], [{}]):
+                with self.subTest(indexes=indexes, numbers=numbers):
+                    frame = self.cancelled_frame()
+                    for run in frame["runs"]:
+                        run.update(event="pull_request", pull_requests=[{"number": 12}])
+                    for index in indexes:
+                        if numbers is None:
+                            del frame["runs"][index]["pull_requests"]
+                        else:
+                            frame["runs"][index]["pull_requests"] = numbers
+                    self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_failed_check_in_cancelled_suite_stays_red(self):
+        frame = self.cancelled_frame()
+        frame["checks"].append(check(3, "failure", check_suite={"id": 9}))
+        self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_unfinished_check_in_cancelled_suite_stays_pending(self):
+        frame = self.cancelled_frame()
+        frame["checks"].append(check(3, "skipped", status="in_progress", check_suite={"id": 9}))
+        self.assertEqual(self.wait([frame])[0], 75)
+
+    def test_cancelled_check_outside_ignored_suite_stays_red(self):
+        for suite in ({"id": 99}, {}):
+            with self.subTest(suite=suite):
+                frame = self.cancelled_frame()
+                frame["checks"].append(check(3, "cancelled", check_suite=suite))
+                self.assertEqual(self.wait([frame])[0], 1)
+        frame = self.cancelled_frame()
+        frame["runs"][0]["check_suite_id"] = None
+        frame["checks"] = [check(conclusion="cancelled")]
+        self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_only_higher_run_id_can_clear_cancellation(self):
+        frame = self.cancelled_frame()
+        frame["runs"][1]["id"] = 9
+        self.assertEqual(self.wait([frame])[0], 1)
+
+    def test_all_skipped_or_neutral_exits_error_after_grace_and_stability(self):
+        for pr in (None, 12):
+            for conclusion in ("skipped", "neutral"):
+                with self.subTest(pr=pr, conclusion=conclusion):
+                    frame = {"checks": [check(conclusion=conclusion)],
+                             "runs": [workflow(conclusion=conclusion)]}
+                    code, result = self.wait([frame], pr=pr)
+                    self.assertEqual((code, result["reason"]), (2, "only skipped checks"))
+                    self.assertEqual(self.clock.now, 60)
+                    self.assertEqual(self.wait([frame], pr=pr, timeout=59)[0], 75)
+                    # A change at the end of grace requires a stable second read.
+                    frames = [frame] * 12 + [{**frame, "checks": [check(2, conclusion)]}]
+                    self.assertEqual(self.wait(frames, pr=pr)[0], 2)
+                    self.assertEqual(self.clock.now, 65)
+        self.assertEqual(self.wait([{"checks": [check(conclusion="skipped")],
+                                     "runs": [workflow(status="queued", conclusion=None)]}])[0], 75)
+
+    def test_duplicate_collection_ids_are_incomplete(self):
         for key, row in (("checks", check()), ("statuses", dict(id=1, state="success")),
                          ("runs", workflow())):
             with self.subTest(key=key):
                 code, result = self.wait([{key: [row, row]}])
-                self.assertEqual(code, 2)
-                self.assertEqual(result["reason"], "incomplete read")
+                self.assertEqual((code, result["reason"]), (2, "incomplete read"))
         self.assertEqual(self.wait([{"runs": [workflow(run_attempt=1),
-                                               workflow(run_attempt=2)]}])[0], 0)
-        duplicate_pages = "\n".join(json.dumps({"total_count": 2, "workflow_runs": [workflow()]})
-                                    for _ in range(2))
-        self.assertEqual(self.wait([{"runs_raw": duplicate_pages}])[0], 2)
+                                               workflow(run_attempt=2)]}])[0], 2)
 
-    def test_rerun_uses_latest_attempt(self):
-        self.assertEqual(self.wait([{"checks": [check()], "runs": [
-            workflow(conclusion="failure", run_attempt=1),
-            workflow(run_attempt=2)]}])[0], 0)
-        frame = {"checks": [check()], "runs": [workflow(run_attempt=2)]}
+    def test_latest_attempt_from_github_needs_no_timestamp_filter(self):
+        frame = {"checks": [check()], "runs": [workflow(run_attempt=2, check_suite_id=9,
+                                 run_started_at="2027-01-01T01:00:00Z")]}
         self.assertEqual(self.wait([frame])[0], 0)
         frame["checks"].append(check(2, "failure", check_suite={"id": 9},
                                      started_at="2027-01-01T00:00:00Z"))
-        frame["runs"][0].update(check_suite_id=9, run_started_at="2027-01-01T01:00:00Z")
-        self.assertEqual(self.wait([frame])[0], 0)
+        self.assertEqual(self.wait([frame])[0], 1)
 
     def test_transient_then_green_and_all_failed_reads_error(self):
         transient = lambda now: ci.ReadError("connection error") if now == 0 else None

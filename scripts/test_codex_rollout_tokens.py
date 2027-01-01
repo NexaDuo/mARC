@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-test for scripts/codex_rollout_tokens.py (issue #346).
 
-Every fixture here is synthetic and built in-process: no real rollout,
+Fixtures are synthetic except for the documented exec wrapper source template: no real rollout,
 transcript, prompt, or user content is read or committed. Covers the cases
 the issue calls out: cumulative vs per-request counters, duplicate records
 and re-emitted token_count events, `compacted` (including a counter reset),
@@ -246,6 +246,28 @@ class ParserTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertNotEqual(crt.classify_call({"name": "exec_command",
                                     "arguments": json.dumps({"cmd": command})}), "poll")
+
+    def test_documented_exec_wait_script_is_poll(self):
+        reference = os.path.join(os.path.dirname(__file__), "..", "core", "skills",
+                                 "tech-lead", "references", "dispatch-detached.md")
+        with open(reference) as source:
+            script = source.read().split("```js\n", 1)[1].split("```", 1)[0]
+        for command in ("python3 /plugin/scripts/ci_wait.py --sha " + "a" * 40,
+                        "python3 /plugin/scripts/dispatch_agent.py wait job --timeout 1800"):
+            with self.subTest(command=command):
+                filled = script.replace("<ci_wait.py command>", command)
+                self.assertEqual(crt.classify_call({"name": "exec", "input": filled}), "poll")
+                if "dispatch_agent.py" in command:
+                    sandboxed = filled.replace(',\n  sandbox_permissions: "require_escalated", justification: "<why>"', '')
+                    self.assertEqual(crt.classify_call({"name": "functions.exec", "input": sandboxed}), "poll")
+        for command in ("cat /plugin/scripts/ci_wait.py", "echo 'python3 ci_wait.py'",
+                        "python3 core/scripts/test_ci_wait.py", "rg ci_wait.py core/scripts",
+                        "python3 -c 'print(42)'", "python3 /plugin/dispatch_agent.py start --role dev"):
+            with self.subTest(command=command):
+                filled = script.replace('"<ci_wait.py command>"', json.dumps(command))
+                self.assertNotEqual(crt.classify_call({"name": "exec", "input": filled}), "poll")
+        filled = script.replace("<ci_wait.py command>", "python3 ci_wait.py --json")
+        self.assertNotEqual(crt.classify_call({"name": "exec", "input": filled + '\nawait tools.exec_command({cmd: "make test"});'}), "poll")
 
     def test_compound_sleep_not_counted_as_poll_turn(self):
         r = Rollout()

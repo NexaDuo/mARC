@@ -45,7 +45,8 @@ sandbox. Never persist an approval for a bare `python3` (or `python3 <anything>`
 prefix for `dispatch_agent.py` or `ci_wait.py`, since that allows every Python
 command. If a persisted rule is used at all, it names the full
 `python3 <plugin-root>/scripts/dispatch_agent.py start` or
-`python3 <plugin-root>/scripts/ci_wait.py` prefix.
+`python3 <plugin-root>/scripts/ci_wait.py` prefix, and only when the full script
+path is outside every directory the sandbox can write to; otherwise approve each call.
 Turning the sandbox off for the whole session is the user's explicit
 choice, never a default. Codex refuses escalation under some approval policies
 (assumed: `approval_policy = "never"`), and there `start` cannot run.
@@ -87,6 +88,8 @@ For the exact pushed commit, run once:
 python3 "{{ bundled_scripts_dir }}/ci_wait.py" --sha <40-hex> --pr <N> --timeout 1800
 ```
 Optional `--repo owner/name`, `--interval SECONDS` (minimum 5) and `--json`.
+Any failed run on the SHA is red, including a scheduled run, a cancellation across events and a run awaiting approval (fork); re-run that job to clear it.
+All-skipped exits `2` with "only skipped checks" after the grace and two stable reads.
 Silent until the final result: `0` green; `1` red (including merge conflict);
 `2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached
 with checks unfinished, including no checks found. For a detached job use

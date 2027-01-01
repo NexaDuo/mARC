@@ -142,7 +142,7 @@ def is_pure_wait(cmd: str | None) -> bool:
     return bool(segs) and all(_POLL_SEGMENT_RE.match(x) for x in segs)
 
 
-def executes_ci_wait(cmd: str | None) -> bool:
+def executes_wait(cmd: str | None) -> bool:
     if not cmd:
         return False
     try:
@@ -151,15 +151,35 @@ def executes_ci_wait(cmd: str | None) -> bool:
         return False
     if not words:
         return False
-    executable = os.path.basename(words[0])
-    if executable == "ci_wait.py":
-        return True
+    executable, args = os.path.basename(words[0]), words[1:]
     if executable in {"python", "python3"}:
-        args = words[1:]
         while args and args[0] in {"-u", "-B", "-I", "-E", "-s", "-S"}:
             args = args[1:]
-        return bool(args) and os.path.basename(args[0]) == "ci_wait.py"
-    return False
+        if not args:
+            return False
+        executable, args = os.path.basename(args[0]), args[1:]
+    return (executable == "ci_wait.py"
+            or executable == "dispatch_agent.py" and bool(args) and args[0] == "wait")
+
+
+def exec_wait_command(script: str) -> str | None:
+    """Recognize the documented exec wrapper, without treating arbitrary JS as waiting."""
+    string = r'"(?:[^"\\]|\\.)*"'
+    match = re.fullmatch(
+        r'\s*(?://[^\n]*\n\s*)*let\s+r\s*=\s*await\s+tools\.exec_command\(\{\s*'
+        r'cmd:\s*(?P<cmd>' + string + r')'
+        r'(?:,\s*(?:yield_time_ms:\s*\d+|sandbox_permissions:\s*"require_escalated"|'
+        r'justification:\s*' + string + r'))*\s*,?\s*\}\);\s*'
+        r'while\s*\(r\.session_id\s*!=\s*null\)\s*\{\s*'
+        r'r\s*=\s*await\s+tools\.write_stdin\(\{session_id:\s*r\.session_id,\s*'
+        r'chars:\s*"",\s*yield_time_ms:\s*\d+\}\);\s*\}\s*'
+        r'text\(\{output:\s*r\.output,\s*exit_code:\s*r\.exit_code\}\);\s*', script)
+    if match:
+        try:
+            return json.loads(match['cmd'])
+        except ValueError:
+            pass
+    return None
 
 
 def classify_call(p: dict) -> str:
@@ -175,7 +195,8 @@ def classify_call(p: dict) -> str:
         if not re.search(r'"chars"\s*:\s*"[^"]', text):
             return "poll"
     t = text.lower().replace("\\\\", "/").replace("\\", "/")
-    if executes_ci_wait(_shell_command(raw)):
+    if (executes_wait(_shell_command(raw))
+            or name in {"exec", "functions.exec"} and executes_wait(exec_wait_command(text))):
         return "poll"
     if "dispatch_agent.py" in t and "--help" not in t:
         return "dispatch"

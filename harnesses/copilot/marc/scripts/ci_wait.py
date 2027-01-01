@@ -84,8 +84,7 @@ def collection(run, endpoint, field, deadline, clock):
     pages = read_json(run, endpoint, deadline, clock, paginate=True)
     try:
         rows = [row for page in pages for row in page[field]]
-        identities = [(row["id"], row.get("run_attempt", 1))
-                      if field == "workflow_runs" else row["id"] for row in rows]
+        identities = [row["id"] for row in rows]
         # A moving collection or truncated pagination must never become green.
         if (any(type(p["total_count"]) is not int or p["total_count"] != len(rows)
                 for p in pages) or len(set(identities)) != len(rows)):
@@ -95,35 +94,32 @@ def collection(run, endpoint, field, deadline, clock):
         raise ReadError("incomplete read")
 
 
-def run_key(run):
-    branch = run.get("head_branch")
-    repository = run.get("head_repository") or {}
-    repository_id = repository.get("id")
-    if branch is None or repository_id is None:
+def cancellation_key(run):
+    key = (run.get("workflow_id"), run.get("event"), run.get("head_branch"),
+           (run.get("head_repository") or {}).get("id"))
+    if not all(key):
         return None
-    return run["workflow_id"], run["event"], branch, repository_id
+    if run.get("event") == "pull_request":
+        numbers = frozenset(pr.get("number") for pr in run.get("pull_requests", []))
+        if not numbers or None in numbers:
+            return None
+        key += (numbers,)
+    return key
 
 
-def supersedes(newer, older):
-    key = run_key(older)
-    return (key is not None and key == run_key(newer)
-            and older["status"] == "completed"
-            and (newer["id"], newer.get("run_attempt", 1))
-            > (older["id"], older.get("run_attempt", 1))
-            and not (older.get("conclusion") not in GOOD
-                     and newer.get("conclusion") in {"skipped", "neutral", "cancelled"}))
-
-
-def latest_runs(runs):
-    return [older for older in runs
-            if not any(supersedes(newer, older) for newer in runs)]
+def ignore_cancellation(older, runs):
+    key = cancellation_key(older)
+    return (older["status"] == "completed" and older.get("conclusion") == "cancelled"
+            and key is not None and any(newer["id"] > older["id"]
+                                       and cancellation_key(newer) == key for newer in runs))
 
 
 def snapshot(run, prefix, sha, deadline, clock):
     all_runs = collection(run, f"{prefix}/actions/runs?head_sha={sha}&per_page=100",
                           "workflow_runs", deadline, clock)
     try:
-        runs = latest_runs(all_runs)
+        ignored = [r for r in all_runs if ignore_cancellation(r, all_runs)]
+        runs = [r for r in all_runs if r not in ignored]
         result = assess([], [], runs)
         try:
             checks = collection(run, f"{prefix}/commits/{sha}/check-runs?filter=latest&per_page=100",
@@ -132,32 +128,11 @@ def snapshot(run, prefix, sha, deadline, clock):
             if result[0]:
                 return result
             raise
-        active_suites = {r.get("check_suite_id") for r in runs}
-        obsolete_suites = {r.get("check_suite_id") for r in all_runs} - active_suites - {None}
-        replaced_failures = {old.get("check_suite_id") for old in all_runs
-                             if any(supersedes(newer, old) and newer.get("conclusion")
-                                    not in {"skipped", "neutral", "cancelled"}
-                                    for newer in all_runs)}
-        checks = [c for c in checks if c["status"] != "completed"
-                  or c.get("check_suite", {}).get("id") not in obsolete_suites
-                  or (c.get("conclusion") not in GOOD
-                      and c.get("check_suite", {}).get("id") not in replaced_failures)]
-        # Re-run attempts share a suite: omit jobs from an older attempt when
-        # GitHub supplies their timestamps. filter=latest handles replaced jobs.
-        reruns = [r for r in all_runs
-                  if r.get("run_attempt", 1) > 1 and r.get("run_started_at")
-                  and r.get("check_suite_id") is not None and run_key(r) is not None
-                  and not any(old is not r and old.get("check_suite_id") == r["check_suite_id"]
-                              and (old["id"], old.get("run_attempt", 1))
-                              < (r["id"], r.get("run_attempt", 1))
-                              and not supersedes(r, old) for old in all_runs)]
+        cancelled_suites = {r["check_suite_id"] for r in ignored
+                            if r.get("check_suite_id") is not None}
         checks = [c for c in checks if not (
-            c["status"] == "completed" and c.get("started_at") and any(
-                c.get("check_suite", {}).get("id") == r["check_suite_id"]
-                and c["started_at"] < r["run_started_at"]
-                and not (c.get("conclusion") not in GOOD
-                         and r.get("conclusion") in {"skipped", "neutral", "cancelled"})
-                for r in reruns))]
+            c["status"] == "completed" and c.get("conclusion") in {"cancelled", "skipped"}
+            and c.get("check_suite", {}).get("id") in cancelled_suites)]
         result = assess(checks, [], runs)
         if result[0]:
             return result
@@ -283,10 +258,13 @@ def wait(sha, pr=None, repo=None, timeout=1800, interval=20, *, run=gh,
                         except (ReadError, AttributeError, KeyError, TypeError):
                             pass
                 return finish(1, "CI failed")
-            if (successes and not unfinished and previous is not None
+            if (any(counts.values()) and not unfinished and previous is not None
                     and previous[0] == signature and now - previous[1] >= interval
                     and now - first_seen >= 60):
-                return finish(0, "CI passed")
+                if successes:
+                    return finish(0, "CI passed")
+                if not any(row[3] == "success" for row in signature):
+                    return finish(2, "only skipped checks")
             previous = (signature, now)
             if successes and not unfinished:
                 reason = "waiting for late checks"

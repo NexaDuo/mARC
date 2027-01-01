@@ -45,7 +45,8 @@ sandbox. Never persist an approval for a bare `python3` (or `python3 <anything>`
 prefix for `dispatch_agent.py` or `ci_wait.py`, since that allows every Python
 command. If a persisted rule is used at all, it names the full
 `python3 <plugin-root>/scripts/dispatch_agent.py start` or
-`python3 <plugin-root>/scripts/ci_wait.py` prefix.
+`python3 <plugin-root>/scripts/ci_wait.py` prefix, and only when the full script
+path is outside every directory the sandbox can write to; otherwise approve each call.
 Turning the sandbox off for the whole session is the user's explicit
 choice, never a default. Codex refuses escalation under some approval policies
 (assumed: `approval_policy = "never"`), and there `start` cannot run.
@@ -87,6 +88,8 @@ For the exact pushed commit, run once:
 python3 "$(cat "${COPILOT_HOME:-$HOME/.copilot}/config.json" | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/ci_wait.py" --sha <40-hex> --pr <N> --timeout 1800
 ```
 Optional `--repo owner/name`, `--interval SECONDS` (minimum 5) and `--json`.
+Any failed run on the SHA is red, including a scheduled run, a cancellation across events and a run awaiting approval (fork); re-run that job to clear it.
+All-skipped exits `2` with "only skipped checks" after the grace and two stable reads.
 Silent until the final result: `0` green; `1` red (including merge conflict);
 `2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached
 with checks unfinished, including no checks found. For a detached job use
