@@ -187,101 +187,16 @@ class WaitTests(unittest.TestCase):
     def test_success_then_skipped_is_green(self):
         self.assertEqual(self.wait([{"runs": [workflow(), workflow(11, "skipped")]}])[0], 0)
 
-    def cancelled_frame(self, **older):
-        return {"checks": [check(conclusion="cancelled", check_suite={"id": 9}),
-                           check(2, "skipped", check_suite={"id": 9})],
-                "runs": [workflow(conclusion="cancelled", check_suite_id=9, **older),
-                         workflow(11, check_suite_id=10)]}
-
-    def test_matching_cancelled_run_is_ignored_and_newer_is_judged(self):
-        for state, conclusion, expected in (("completed", "success", 0),
-                                             ("completed", "failure", 1),
-                                             ("in_progress", None, 75)):
-            frame = self.cancelled_frame()
-            frame["runs"][1].update(status=state, conclusion=conclusion)
-            self.assertEqual(self.wait([frame])[0], expected)
-
-    def test_unfinished_older_run_is_not_ignored(self):
-        frame = self.cancelled_frame(status="in_progress")
-        frame["checks"] = [check()]
-        self.assertEqual(self.wait([frame])[0], 75)
-
-    def test_missing_identity_is_not_ignored(self):
-        for field in ("head_branch", "head_repository", "workflow_id", "event"):
-            for value in (None, "", "absent"):
-                with self.subTest(field=field, value=value):
-                    frame = self.cancelled_frame()
-                    for run in frame["runs"]:
-                        if value == "absent":
-                            del run[field]
-                        else:
-                            run[field] = {} if field == "head_repository" and value == "" else value
-                    self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_newer_run_on_another_ref_is_not_ignored(self):
-        frame = self.cancelled_frame()
-        frame["runs"][1]["head_branch"] = "another-ref"
-        self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_different_repository_workflow_or_event_is_not_ignored(self):
-        for field, value in (("head_repository", {"id": 101}), ("workflow_id", 8),
-                             ("event", "schedule")):
-            with self.subTest(field=field):
-                frame = self.cancelled_frame()
-                frame["runs"][1][field] = value
-                self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_different_pr_numbers_are_not_ignored(self):
-        frame = self.cancelled_frame()
-        for run, number in zip(frame["runs"], (12, 13)):
-            run.update(event="pull_request", pull_requests=[{"number": number}])
-        self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_matching_pr_number_sets_ignore_cancellation(self):
-        frame = self.cancelled_frame()
-        for run, numbers in zip(frame["runs"], ((12, 13), (13, 12))):
-            run.update(event="pull_request", pull_requests=[{"number": n} for n in numbers])
-        self.assertEqual(self.wait([frame])[0], 0)
-
-    def test_missing_pr_numbers_are_not_ignored(self):
-        for indexes in ((0,), (1,), (0, 1)):
-            for numbers in (None, [], [{}]):
-                with self.subTest(indexes=indexes, numbers=numbers):
-                    frame = self.cancelled_frame()
-                    for run in frame["runs"]:
-                        run.update(event="pull_request", pull_requests=[{"number": 12}])
-                    for index in indexes:
-                        if numbers is None:
-                            del frame["runs"][index]["pull_requests"]
-                        else:
-                            frame["runs"][index]["pull_requests"] = numbers
-                    self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_failed_check_in_cancelled_suite_stays_red(self):
-        frame = self.cancelled_frame()
-        frame["checks"].append(check(3, "failure", check_suite={"id": 9}))
-        self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_unfinished_check_in_cancelled_suite_stays_pending(self):
-        frame = self.cancelled_frame()
-        frame["checks"].append(check(3, "skipped", status="in_progress", check_suite={"id": 9}))
-        self.assertEqual(self.wait([frame])[0], 75)
-
-    def test_cancelled_check_outside_ignored_suite_stays_red(self):
-        for suite in ({"id": 99}, {}):
-            with self.subTest(suite=suite):
-                frame = self.cancelled_frame()
-                frame["checks"].append(check(3, "cancelled", check_suite=suite))
-                self.assertEqual(self.wait([frame])[0], 1)
-        frame = self.cancelled_frame()
-        frame["runs"][0]["check_suite_id"] = None
-        frame["checks"] = [check(conclusion="cancelled")]
-        self.assertEqual(self.wait([frame])[0], 1)
-
-    def test_only_higher_run_id_can_clear_cancellation(self):
-        frame = self.cancelled_frame()
-        frame["runs"][1]["id"] = 9
-        self.assertEqual(self.wait([frame])[0], 1)
+    def test_cancelled_run_stays_red_with_newer_run(self):
+        for status, conclusion in (("completed", "success"),
+                                   ("completed", "skipped"),
+                                   ("in_progress", None)):
+            with self.subTest(status=status, conclusion=conclusion):
+                frame = {"runs": [workflow(conclusion="cancelled"),
+                                  workflow(11, conclusion, status)]}
+                code, result = self.wait([frame])
+                self.assertEqual(code, 1)
+                self.assertEqual(result["failures"][0]["conclusion"], "cancelled")
 
     def test_all_skipped_or_neutral_exits_error_after_grace_and_stability(self):
         for pr in (None, 12):
@@ -323,6 +238,12 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.clock.now, 65)
         code, _ = self.wait(error=lambda now: ci.ReadError("request timeout"))
         self.assertEqual(code, 2)
+
+    def test_failed_read_resets_stability_after_grace(self):
+        transient = lambda now: ci.ReadError("connection error") if now == 60 else None
+        code, _ = self.wait(error=transient)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.clock.now, 70)
 
     def test_truncated_json_is_retried(self):
         self.assertEqual(self.wait([{"checks_raw": '{"check_runs": ['},

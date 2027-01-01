@@ -88,7 +88,7 @@ For the exact pushed commit, run once:
 python3 "{{ bundled_scripts_dir }}/ci_wait.py" --sha <40-hex> --pr <N> --timeout 1800
 ```
 Optional `--repo owner/name`, `--interval SECONDS` (minimum 5) and `--json`.
-Any failed run on the SHA is red, including a scheduled run, a cancellation across events and a run awaiting approval (fork); re-run that job to clear it.
+Any failed run on the SHA is red, including scheduled or approval-blocked runs; a cancelled run stays red even if a newer run passed. Re-run that run.
 All-skipped exits `2` with "only skipped checks" after the grace and two stable reads.
 Silent until the final result: `0` green; `1` red (including merge conflict);
 `2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached

@@ -94,32 +94,10 @@ def collection(run, endpoint, field, deadline, clock):
         raise ReadError("incomplete read")
 
 
-def cancellation_key(run):
-    key = (run.get("workflow_id"), run.get("event"), run.get("head_branch"),
-           (run.get("head_repository") or {}).get("id"))
-    if not all(key):
-        return None
-    if run.get("event") == "pull_request":
-        numbers = frozenset(pr.get("number") for pr in run.get("pull_requests", []))
-        if not numbers or None in numbers:
-            return None
-        key += (numbers,)
-    return key
-
-
-def ignore_cancellation(older, runs):
-    key = cancellation_key(older)
-    return (older["status"] == "completed" and older.get("conclusion") == "cancelled"
-            and key is not None and any(newer["id"] > older["id"]
-                                       and cancellation_key(newer) == key for newer in runs))
-
-
 def snapshot(run, prefix, sha, deadline, clock):
-    all_runs = collection(run, f"{prefix}/actions/runs?head_sha={sha}&per_page=100",
-                          "workflow_runs", deadline, clock)
+    runs = collection(run, f"{prefix}/actions/runs?head_sha={sha}&per_page=100",
+                      "workflow_runs", deadline, clock)
     try:
-        ignored = [r for r in all_runs if ignore_cancellation(r, all_runs)]
-        runs = [r for r in all_runs if r not in ignored]
         result = assess([], [], runs)
         try:
             checks = collection(run, f"{prefix}/commits/{sha}/check-runs?filter=latest&per_page=100",
@@ -128,11 +106,6 @@ def snapshot(run, prefix, sha, deadline, clock):
             if result[0]:
                 return result
             raise
-        cancelled_suites = {r["check_suite_id"] for r in ignored
-                            if r.get("check_suite_id") is not None}
-        checks = [c for c in checks if not (
-            c["status"] == "completed" and c.get("conclusion") in {"cancelled", "skipped"}
-            and c.get("check_suite", {}).get("id") in cancelled_suites)]
         result = assess(checks, [], runs)
         if result[0]:
             return result

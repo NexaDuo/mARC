@@ -151,6 +151,15 @@ def executes_wait(cmd: str | None) -> bool:
         return False
     if not words:
         return False
+    if words[0] == "cd":
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        words = list(lexer)
+        if (len(words) < 4 or words[2] != "&&"
+                or any(re.fullmatch(r"[;&|()<>\n]+", word) for word in words[3:])):
+            return False
+        words = words[3:]
     executable, args = os.path.basename(words[0]), words[1:]
     if executable in {"python", "python3"}:
         while args and args[0] in {"-u", "-B", "-I", "-E", "-s", "-S"}:

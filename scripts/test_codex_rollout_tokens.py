@@ -269,6 +269,34 @@ class ParserTests(unittest.TestCase):
         filled = script.replace("<ci_wait.py command>", "python3 ci_wait.py --json")
         self.assertNotEqual(crt.classify_call({"name": "exec", "input": filled + '\nawait tools.exec_command({cmd: "make test"});'}), "poll")
 
+    def test_leading_cd_wait_poll_plain_and_documented_wrapper(self):
+        reference = os.path.join(os.path.dirname(__file__), "..", "core", "skills",
+                                 "tech-lead", "references", "dispatch-detached.md")
+        with open(reference) as source:
+            script = source.read().split("```js\n", 1)[1].split("```", 1)[0]
+        for wait in ("python3 /plugin/scripts/ci_wait.py --sha abc",
+                     "python3 /plugin/scripts/dispatch_agent.py wait job --timeout 1800"):
+            fallback = "dispatch" if "dispatch_agent.py" in wait else "other_tool"
+            cases = [("cd /repo && " + wait, "poll"),
+                     ("cd '/repo root' && " + wait, "poll"),
+                     ("cd /repo&&" + wait, "poll"),
+                     ("true && " + wait, fallback),
+                     ("cd /repo; " + wait, fallback),
+                     ("cd /repo || " + wait, fallback),
+                     ("cd /repo && cd /other && " + wait, fallback),
+                     ("cd /repo && echo ready && " + wait, fallback),
+                     ("cd /repo && " + wait + " && echo done", fallback),
+                     ("cd /repo && " + wait + "\necho done", fallback),
+                     ("cd /repo && cat " + wait, fallback)]
+            for command, expected in cases:
+                with self.subTest(command=command):
+                    filled = script.replace('"<ci_wait.py command>"', json.dumps(command))
+                    calls = ({"name": "exec_command", "arguments": json.dumps({"cmd": command})},
+                             {"name": "exec", "input": command},
+                             {"name": "exec", "input": filled})
+                    for call in calls:
+                        self.assertEqual(crt.classify_call(call), expected, call["name"])
+
     def test_compound_sleep_not_counted_as_poll_turn(self):
         r = Rollout()
         r.request(u(100, 0, 5))
