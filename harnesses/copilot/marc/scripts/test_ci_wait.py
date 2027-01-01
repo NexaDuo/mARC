@@ -281,6 +281,27 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(ci.wait(SHA, timeout=20, interval=5, run=run,
                                  clock=clock, sleep=clock.sleep)[0], 1)
 
+    def test_deadline_during_request_reason(self):
+        for frame, reason in ((None, "request timeout"), ({}, "no checks found"),
+                ({"checks": [check(conclusion=None, status="in_progress")]},
+                 "checks unfinished")):
+            for permanent in (False, True):
+                with self.subTest(reason=reason, permanent=permanent):
+                    clock = Clock()
+                    api = API(clock, [frame])
+
+                    def run(args, timeout):
+                        if frame is None or clock.now >= 5:
+                            clock.now = 20
+                            raise ci.ReadError("request timeout", permanent)
+                        return api(args, timeout)
+
+                    code, result = ci.wait(SHA, timeout=20, interval=5, run=run,
+                                          clock=clock, sleep=clock.sleep)
+                    self.assertEqual(code, 2 if permanent or frame is None else 75)
+                    self.assertEqual(result["reason"],
+                                     "request timeout" if permanent else reason)
+
     def test_hostile_names_and_failure_cap(self):
         name = "\x1b\n\r\u202eevil https://example.invalid/secret " + "x" * 200
         frames = [{"checks": [check(i, "failure", name=name) for i in range(15)]}]
@@ -318,6 +339,10 @@ class WaitTests(unittest.TestCase):
                 ("HTTP 403 secondary rate limit", False), ("HTTP 403", True),
                 ("HTTP 401", True), ("not authenticated", True),
                 ("HTTP 404", True), ("HTTP 422 No commit", True),
+                ("connection error: https://api.github.com/repos/o/r/commits/"
+                 "abc401def/404/check-runs", False),
+                ("connection error: https://api.github.com/repos/o/r/403/422/", False),
+                ("HTTP 4010", False),
                 ("connection error", False)):
             with self.subTest(stderr=stderr), patch.object(ci.subprocess, "run", return_value=
                     subprocess.CompletedProcess([], 1, "", stderr)):

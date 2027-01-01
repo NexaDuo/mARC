@@ -40,12 +40,12 @@ def gh(args, timeout):
             raise ReadError("rate limited")
         if re.search(r"http 5\d\d", detail):
             raise ReadError("server error")
-        if "401" in detail or any(s in detail for s in (
+        if re.search(r"\bhttp 401\b", detail) or any(s in detail for s in (
                 "not authenticated", "gh auth login", "authentication required")):
             raise ReadError("not authenticated", True)
         for code, reason in ((403, "forbidden"), (404, "not found"),
                              (422, "invalid commit")):
-            if re.search(rf"\b{code}\b", detail):
+            if re.search(rf"\bhttp {code}\b", detail):
                 raise ReadError(reason, True)
         raise ReadError("connection error")
     return r.stdout
@@ -256,14 +256,15 @@ def wait(sha, pr=None, repo=None, timeout=1800, interval=20, *, run=gh,
             previous = (signature, now)
             reason = "checks unfinished" if any(counts.values()) else "no checks found"
         except ReadError as error:
-            reason = str(error)
+            if not complete:
+                reason = str(error)
             previous = None
             if error.permanent:
                 # A permanent API error still gets one final head read if possible.
                 try:
-                    return finish(2, reason)
+                    return finish(2, str(error))
                 except ReadError:
-                    return result(2, reason)
+                    return result(2, str(error))
         left = deadline - clock()
         if left <= 0:
             return result(1 if seen_failures else (75 if complete else 2),
