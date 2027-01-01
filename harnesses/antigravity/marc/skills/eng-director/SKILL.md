@@ -19,9 +19,9 @@ including multiple teams in one repository.
 ## Minimal sequence
 
 <!-- rules:origin-required -->
-On resume, read the checkpoint; if it records owner-switched-on work not
-positively off or expired, re-arm the wake-up first, then read downtime owner decisions and restore the watcher under
-its singleton, identity and cursor rules before the rest of the checklist; see
+On resume, read the checkpoint; if it records active work (owner order, future
+expiry, no off mark), re-arm the wake-up first, then read downtime owner decisions
+and restore the watcher before the rest of the checklist; see
 [Director wake-up](references/operations.md#director-wake-up). (origin: #603 · 2027-01-01)
 <!-- /rules:origin-required -->
 

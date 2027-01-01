@@ -7,10 +7,11 @@ Use the mandate and target mapping from the operating contract.
 ## Resume checklist
 
 <!-- rules:origin-required -->
-Read the checkpoint; if it records owner-switched-on work not positively off or
-expired, re-arm the [Director wake-up](#director-wake-up) before this checklist, then read downtime
-owner decisions and restore the watcher under its singleton, identity and cursor
-rules before the remaining checks. Item 3 reconciles other authorized schedules.
+Read the checkpoint; if work is active as defined in
+[Director wake-up](#director-wake-up), re-arm the wake-up before this checklist,
+then read downtime owner decisions and restore the watcher under its singleton,
+identity and cursor rules before the remaining checks. Item 3 reconciles other
+authorized schedules.
 (origin: #603 · 2027-01-01)
 <!-- /rules:origin-required -->
 
@@ -210,46 +211,52 @@ in-session schedules did not prevent it. This wake-up restores supervision while
 the session lives; never claim it keeps a session alive, overnight or otherwise.
 (origin: #603 · 2027-01-01)
 
-Use only for work the owner explicitly switched on, with an absolute expiry
-date and time recorded in the checkpoint. A finish condition is optional and
-additional. Without an expiry, ask the owner for one and do not arm. With no
-record that the owner switched work on, never arm, on resume or otherwise.
-Do no discovery, backlog triage or new work; the #123/#153 rejection of cadence
-automation stands. (origin: #603 · 2027-01-01)
+**Active work** means a checkpoint record with all three: a reference to the
+owner's order that switched it on, an absolute expiry date and time still in the
+future, and no off mark. A finish condition is optional and additional. Anything
+else is not active: no record, no expiry, expired, or marked off. Never arm for
+work that is not active, on resume or otherwise; if only the expiry is missing,
+ask the owner for one. Do no discovery, backlog triage or new work; the #123/#153
+rejection of cadence automation stands. (origin: #603 · 2027-01-01)
 
-Arm one one-shot wake-up about 45 minutes ahead through the conversation's native
-scheduler, re-arming at each wake. Keep exactly one: list first, retain its ID in
-the checkpoint and read the actual next run time from the scheduler's answer.
-In cron, `*/45` fires at minutes 0 and 45, not every 45 minutes; recurring jobs
-may arrive late. Never use OS cron, a systemd timer or a Windows scheduled task
-for this wake-up. (origin: #603 · 2027-01-01)
+While any work is active, keep exactly one one-shot wake-up, shared by all active
+work, about 45 minutes ahead in the conversation's native scheduler. List first,
+record its ID in the checkpoint, and read the actual next run time from the
+scheduler's answer. Put each active work's reference and expiry in the wake-up's
+own prompt. In cron, `*/45` fires at minutes 0 and 45, not every 45 minutes;
+recurring jobs may arrive late. Never use OS cron, a systemd timer or a Windows
+scheduled task for this wake-up. (origin: #603 · 2027-01-01)
 
 At each wake, in order:
-1. Read the checkpoint; only if it positively says switched off or expired, use Stand down and stop. If unreadable or unclear, continue; if still unclear at the next wake, tell the owner and do not arm again until they answer. (origin: #603 · 2027-01-01)
+1. Read the checkpoint. If no work is active, stand down and stop. If it cannot be read, use the references and expiries in the wake-up's prompt instead and tell the owner in this turn. (origin: #603 · 2027-01-01)
 2. Re-arm the next wake-up; the one that fired is already gone. (origin: #603 · 2027-01-01)
-3. Check owner decisions, then verify the watcher by heartbeat or last successful observation; if gone, re-arm under Watcher and coordinator health below. (origin: #603 · 2027-01-01)
+3. Read new owner decisions and record any stop or off order. For work still active, verify the watcher by heartbeat or last successful observation; if gone, re-arm it under Watcher and coordinator health below. (origin: #603 · 2027-01-01)
 4. Check teams and quota with the cheapest existing checks. (origin: #603 · 2027-01-01)
 5. If nothing changed, end the turn with no text. Write only for an exception, a decision or material progress. (origin: #603 · 2027-01-01)
 
 A notice that the watcher or wake-up ended, failed or was killed means re-arm
-that component now while work is on, even if expected. Exempt stops requested by
-the director or owner; normal one-shot firing is handled by step 2. Watcher starts
-follow Watcher and coordinator health. After three consecutive starts without a
-successful observation, stop restarting the watcher on notices, report the
-exception, keep the wake-up and try at most once per wake. (origin: #603 · 2027-01-01)
+that component now while its work is active, even if the exit looks expected. The
+exceptions are a stop by the director or the owner, and the normal firing of the
+one-shot, which step 2 handles. After three consecutive watcher starts without a
+successful observation, stop restarting it on notices, report the exception, keep
+the wake-up and try at most once per wake. (origin: #603 · 2027-01-01)
 
-After a stop, restart, resume or context loss, read the checkpoint; if it records
-owner-switched-on work not positively off or expired, re-arm the wake-up before
-the resume checklist. If it is missing or unreadable, ask the owner right away.
-Then read owner decisions from downtime, restore the watcher under the singleton,
-identity and cursor rules of Watcher and coordinator health, then finish the
-checklist. Verify surviving schedules by listing. (origin: #603 · 2027-01-01)
+After a stop, restart, resume or context loss, read the checkpoint. If work is
+active, re-arm the wake-up before the resume checklist. Then read owner decisions
+from the downtime, restore the watcher under the singleton, identity and cursor
+rules of Watcher and coordinator health, and finish the checklist. If the
+checkpoint cannot be read, arm nothing and ask the owner right away. Assume
+earlier in-session schedules are gone until the list shows them.
+(origin: #603 · 2027-01-01)
 
-Stand down: if any step, including recovery, shows work finished, switched off
-or expired, cancel this wake-up by its recorded ID, including one just armed,
-and stop this work's watcher by its verified identity. List again and verify
-both are gone. Leave every other authorized schedule or watcher alone. Report
-a failed cancellation. (origin: #603 · 2027-01-01)
+Stand down, for each work that finished, expired or was switched off: first mark
+it off in the checkpoint with the reason, so no later resume re-arms it. Then stop
+that work's watcher by its verified identity. An owner order to stop only the
+watcher is recorded the same way, and only the owner lifts it. Cancel the wake-up
+by its recorded ID, including one just armed, only when no work is active;
+otherwise re-arm it without the ended work in its prompt. List again, verify the
+result and report a failed cancellation. Leave every other authorized schedule or
+watcher alone. (origin: #603 · 2027-01-01)
 
 Harness support, labelled by evidence:
 
@@ -258,7 +265,7 @@ Harness support, labelled by evidence:
 | Claude Code | Native in-conversation scheduler: `CronCreate` one-shot, `CronList`, `CronDelete`; session-only, idle delivery | Observed on 2.1.355 about 4 minutes ahead, delivered idle with a background task running; 45 minutes and overnight unproven |
 | Antigravity | A `schedule` tool with a one-shot duration timer is listed | Presence seen in 1.6.7; delivery not tested |
 | Codex | No native in-conversation scheduler verified | Once the turn ends, nothing inside the session wakes it. An outside sender may reach an idle thread via `codex queue` (capability notes above); that is not a self wake-up |
-| Copilot CLI | Not verified | State that support is unverified |
+| Copilot CLI | Not verified | No observation |
 
 Without a scheduler, tell the owner plainly that supervision stops when the
 session goes idle and let them choose; do not simulate one with a polling loop.
