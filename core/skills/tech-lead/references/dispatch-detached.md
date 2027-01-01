@@ -42,9 +42,11 @@ with `sandbox_permissions: "require_escalated"` and a justification. Under Codex
 when the sandbox exits. Run dispatch `wait` sandboxed, without escalation: liveness is a
 file lock, not a pid lookup, so it reports `running` correctly from inside the
 sandbox. Never persist an approval for a bare `python3` (or `python3 <anything>`)
-prefix, since that allows every Python command. If a persisted rule is used at
-all, it names the full `python3 <plugin-root>/scripts/dispatch_agent.py start`
-prefix. Turning the sandbox off for the whole session is the user's explicit
+prefix for `dispatch_agent.py` or `ci_wait.py`, since that allows every Python
+command. If a persisted rule is used at all, it names the full
+`python3 <plugin-root>/scripts/dispatch_agent.py start` or
+`python3 <plugin-root>/scripts/ci_wait.py` prefix.
+Turning the sandbox off for the whole session is the user's explicit
 choice, never a default. Codex refuses escalation under some approval policies
 (assumed: `approval_policy = "never"`), and there `start` cannot run.
 
@@ -89,6 +91,9 @@ Silent until the final result: `0` green; `1` red (including merge conflict);
 `2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached
 with checks unfinished, including no checks found. For a detached job use
 `dispatch_agent.py wait <job_id> --timeout <real-deadline-seconds>` instead.
+Both SHA-only and `--pr` waits apply a 60 s registration grace after the first
+checks appear, plus two stable reads. Even finished checks take at least about
+a minute to return green; a deadline during grace reports "waiting for late checks".
 When a writer should wait for its own CI, give it the resolved absolute path of
 `ci_wait.py` in the dispatch prompt; agent definitions do not carry it.
 
@@ -96,21 +101,26 @@ Measured 2027-01-01; versions may differ:
 
 | Host | One-call wait behavior and measured cost |
 | --- | --- |
-| Codex CLI 0.180.0 | `exec_command` returns after at most 30 s; empty `write_stdin` may wait up to 300 s. One `exec` script can hold both in a loop. A 400 s command took 1 model-visible call; a 100 s command split into separate calls took 2. |
+| Codex CLI 0.180.0 | `exec_command` returns after at most 30 s; empty `write_stdin` may wait up to 300 s. One `exec` script can hold both in a loop. Commands of 400 s and 700 s each took 1 model-visible call (exec-level yield 600 s and 1860 s); a 100 s command split into separate calls took 2. |
 | Claude Code | Run once with the Bash tool's `run_in_background`; exit wakes the session. 1 call plus the wake-up turn. Do not read the output file meanwhile. A foreground call is capped at 600 s. |
 | Antigravity 1.6.7 | `run_command` waits at most 10 s, then backgrounds the command and wakes the agent on exit. A 75 s command took 1 call, no status polling. Leave NotificationTimeoutSeconds unset or above the wait's timeout. |
 | Copilot CLI | Not measured. |
 
-Codex exec script (set the exec-level yield above the wait's own `--timeout`):
+Codex exec script for `ci_wait.py` (set the exec-level yield above the wait's
+own `--timeout`). The two escalation fields below are needed for its network
+access; omit them for `dispatch_agent.py wait`, which runs sandboxed:
 ```js
-// @exec: {"yield_time_ms":600000}
-let r = await tools.exec_command({cmd: "<wait command>", yield_time_ms: 30000});
+// @exec: {"yield_time_ms": <wait timeout in ms plus 60000>}
+let r = await tools.exec_command({
+  cmd: "<ci_wait.py command>", yield_time_ms: 30000,
+  sandbox_permissions: "require_escalated", justification: "<why>"
+});
 while (r.session_id != null) {
   r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 300000});
 }
 text({output: r.output, exit_code: r.exit_code});
 ```
-Waits longer than 400 s in one call were not measured. If exec yields early,
+Waits longer than 700 s in one call were not measured. If exec yields early,
 continue with one long `functions.wait`; expect about one extra turn per yield.
 Without the exec script tool: one turn for the first 30 s plus one per 300 s,
 so a 15 minute wait costs about 4 turns.

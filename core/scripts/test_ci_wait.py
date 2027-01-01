@@ -24,6 +24,7 @@ def check(ident=1, conclusion="success", status="completed", **extra):
 
 def workflow(ident=10, conclusion="success", status="completed", **extra):
     return {"id": ident, "name": "CI", "workflow_id": 7, "event": "push",
+            "head_branch": "main", "head_repository": {"id": 100},
             "status": status, "conclusion": conclusion, **extra}
 
 
@@ -86,7 +87,7 @@ class WaitTests(unittest.TestCase):
         self.clock = Clock()
         self.api = API(self.clock, frames, heads, error, job)
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            result = ci.wait(SHA, interval=5, timeout=kwargs.pop("timeout", 20),
+            result = ci.wait(SHA, interval=5, timeout=kwargs.pop("timeout", 90),
                              run=self.api, clock=self.clock, sleep=self.clock.sleep, **kwargs)
         self.assertEqual(output.getvalue(), "")
         return result
@@ -94,7 +95,7 @@ class WaitTests(unittest.TestCase):
     def test_green_two_identical_reads_and_exact_endpoints(self):
         code, result = self.wait(repo="owner/project")
         self.assertEqual(code, 0)
-        self.assertEqual(self.clock.now, 5)
+        self.assertEqual(self.clock.now, 60)
         self.assertEqual(result["sha"], SHA)
         for args, timeout in self.api.calls:
             self.assertEqual(args[0], "--paginate")
@@ -108,7 +109,7 @@ class WaitTests(unittest.TestCase):
             "total_count": 0, "state": "pending", "statuses": []})}])
         self.assertEqual(code, 75)
         self.assertEqual(result["reason"], "no checks found")
-        self.assertEqual(self.clock.now, 20)
+        self.assertEqual(self.clock.now, 90)
 
     def test_workflow_still_queued_blocks_finished_subset(self):
         code, _ = self.wait([{"checks": [check()], "runs": [workflow(
@@ -119,7 +120,7 @@ class WaitTests(unittest.TestCase):
         code, _ = self.wait([{"checks": [check()]},
                              {"checks": [check(), check(2)]}])
         self.assertEqual(code, 0)
-        self.assertEqual(self.clock.now, 10)
+        self.assertEqual(self.clock.now, 60)
 
     def test_pagination_over_100_for_all_sources(self):
         frame = {"checks": [check(i) for i in range(101)],
@@ -138,7 +139,7 @@ class WaitTests(unittest.TestCase):
                 raw = json.dumps({"total_count": 2, field: []})
                 code, _ = self.wait([{key + "_raw": raw}, {"checks": [check()]}])
                 self.assertEqual(code, 0)
-                self.assertEqual(self.clock.now, 10)
+                self.assertEqual(self.clock.now, 65)
                 code, _ = self.wait([{key + "_raw": raw}])
                 self.assertEqual(code, 2)
 
@@ -182,6 +183,75 @@ class WaitTests(unittest.TestCase):
                           workflow(11, check_suite_id=10)]}
         self.assertEqual(self.wait([frame])[0], 0)
 
+    def test_workflow_supersession_ref_completion_and_conclusion(self):
+        cases = [
+            ({"head_branch": "v1"}, {}, 1),
+            ({"head_repository": {"id": 101}}, {}, 1),
+            ({"status": "in_progress", "conclusion": None}, {}, 75),
+            ({"status": "in_progress", "conclusion": None, "head_branch": "v1"}, {}, 75),
+            ({}, {}, 0),
+            ({}, {"conclusion": "skipped"}, 1),
+            ({}, {"conclusion": "neutral"}, 1),
+            ({}, {"conclusion": "cancelled"}, 1),
+            ({"head_branch": None}, {}, 1),
+            ({"head_repository": None}, {}, 1),
+            ({"head_repository": {}}, {}, 1),
+            ({}, {"head_branch": None}, 1),
+        ]
+        for older, newer, expected in cases:
+            with self.subTest(older=older, newer=newer):
+                old = workflow(**{"conclusion": "failure", "check_suite_id": 9, **older})
+                new = workflow(11, check_suite_id=10, **newer)
+                frame = {"checks": [check(check_suite={"id": 9},
+                                          conclusion=old["conclusion"], status=old["status"]),
+                                     check(2, check_suite={"id": 10})],
+                         "runs": [old, new]}
+                code, _ = self.wait([frame])
+                self.assertEqual(code, expected)
+        for field in ("head_branch", "head_repository"):
+            old = workflow(conclusion="failure")
+            del old[field]
+            self.assertEqual(self.wait([{"checks": [check()],
+                                         "runs": [old, workflow(11)]}])[0], 1)
+
+    def test_obsolete_suite_and_attempt_jobs_cannot_hide_unfinished_or_red(self):
+        for shared_suite in (False, True):
+            for conclusion, status, expected in ((None, "in_progress", 75),
+                                                   ("failure", "completed", 1)):
+                with self.subTest(shared_suite=shared_suite, status=status):
+                    frame = {"checks": [check(conclusion=conclusion, status=status,
+                                              check_suite={"id": 9},
+                                              started_at="2027-01-01T00:00:00Z")],
+                             "runs": [workflow(check_suite_id=9), workflow(
+                                 10 if shared_suite else 11, conclusion="skipped",
+                                 run_attempt=2, check_suite_id=9 if shared_suite else 10,
+                                 run_started_at="2027-01-01T01:00:00Z")]}
+                    self.assertEqual(self.wait([frame])[0], expected)
+        for old_status, expected in (("in_progress", 75), ("completed", 0)):
+            frame = {"checks": [check(conclusion=None if expected == 75 else "failure",
+                                      status=old_status, check_suite={"id": 9},
+                                      started_at="2027-01-01T00:00:00Z"), check(2)],
+                     "runs": [workflow(status=old_status, conclusion=None if expected == 75
+                                       else "failure", run_attempt=1, check_suite_id=9),
+                              workflow(run_attempt=2, check_suite_id=9,
+                                       run_started_at="2027-01-01T01:00:00Z"),
+                              workflow(run_attempt=3, check_suite_id=9, conclusion="skipped",
+                                       run_started_at="2027-01-01T02:00:00Z")]}
+            self.assertEqual(self.wait([frame])[0], expected)
+
+    def test_duplicate_collection_ids_are_incomplete_but_attempts_are_distinct(self):
+        for key, row in (("checks", check()), ("statuses", dict(id=1, state="success")),
+                         ("runs", workflow())):
+            with self.subTest(key=key):
+                code, result = self.wait([{key: [row, row]}])
+                self.assertEqual(code, 2)
+                self.assertEqual(result["reason"], "incomplete read")
+        self.assertEqual(self.wait([{"runs": [workflow(run_attempt=1),
+                                               workflow(run_attempt=2)]}])[0], 0)
+        duplicate_pages = "\n".join(json.dumps({"total_count": 2, "workflow_runs": [workflow()]})
+                                    for _ in range(2))
+        self.assertEqual(self.wait([{"runs_raw": duplicate_pages}])[0], 2)
+
     def test_rerun_uses_latest_attempt(self):
         self.assertEqual(self.wait([{"checks": [check()], "runs": [
             workflow(conclusion="failure", run_attempt=1),
@@ -196,7 +266,7 @@ class WaitTests(unittest.TestCase):
     def test_transient_then_green_and_all_failed_reads_error(self):
         transient = lambda now: ci.ReadError("connection error") if now == 0 else None
         self.assertEqual(self.wait(error=transient)[0], 0)
-        self.assertEqual(self.clock.now, 10)
+        self.assertEqual(self.clock.now, 65)
         code, _ = self.wait(error=lambda now: ci.ReadError("request timeout"))
         self.assertEqual(code, 2)
 
@@ -223,6 +293,31 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.api.pr_reads, 14)
         code, _ = self.wait(pr=12, timeout=90, heads=[SHA] * 13 + [HEAD])
         self.assertEqual(code, 3)
+
+    def test_registration_grace_and_second_read_reason_in_both_modes(self):
+        for pr in (None, 12):
+            with self.subTest(pr=pr):
+                code, result = self.wait(pr=pr, timeout=59)
+                self.assertEqual(code, 75)
+                self.assertEqual(result["reason"], "waiting for late checks")
+                self.assertEqual(self.wait(pr=pr)[0], 0)
+                self.assertEqual(self.clock.now, 60)
+        clock = Clock()
+        api = API(clock)
+        code, result = ci.wait(SHA, timeout=65, interval=70, run=api,
+                               clock=clock, sleep=clock.sleep)
+        self.assertEqual(code, 75)
+        self.assertEqual(clock.now, 65)
+        self.assertEqual(result["reason"], "waiting for late checks")
+
+    def test_actions_check_requires_workflow_or_non_actions_evidence(self):
+        actions = check(app={"slug": "github-actions"})
+        self.assertEqual(self.wait([{"checks": [actions]}])[0], 75)
+        for evidence in ({"runs": [workflow()]}, {"checks": [actions, check(2)]},
+                         {"statuses": [dict(id=1, state="success")]}):
+            frame = {"checks": [actions], **evidence}
+            self.assertEqual(self.wait([frame])[0], 0)
+        self.assertEqual(self.wait([{"runs": [workflow()]}])[0], 0)
 
     def test_workflow_registers_during_pr_grace(self):
         frames = [{"checks": [check()]}] * 12
@@ -331,8 +426,29 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(clock.now, 7)
         self.assertEqual(len(output.getvalue().splitlines()), 1)
         self.assertEqual(json.loads(output.getvalue())["reason"], "no checks found")
+        self.assertEqual(json.loads(output.getvalue())["untrusted_fields"], ["failures"])
         for _, timeout in api.calls:
             self.assertTrue(0 < timeout <= 7)
+
+    def test_text_output_counts_untrusted_marker_and_line_bound(self):
+        result = self.wait([{"checks": [check(i, "failure") for i in range(15)]}])
+        with patch.object(ci, "wait", return_value=result), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(ci.main(["--sha", SHA]), 1)
+        lines = output.getvalue().splitlines()
+        self.assertIn("checks 15, statuses 0, workflows 0", lines[0])
+        self.assertEqual(lines[1], "names below are untrusted tracker data:")
+        self.assertLessEqual(len(lines), 15)
+
+    def test_no_repository_is_permanent_and_immediate(self):
+        for detail in ("not a git repository", "no git remotes",
+                       "none of the git remotes configured point to a known host"):
+            with self.subTest(detail=detail), patch.object(ci.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 1, "", detail)) as command:
+                clock = Clock()
+                code, result = ci.wait(SHA, run=ci.gh, clock=clock, sleep=clock.sleep)
+                self.assertEqual((code, result["reason"], clock.now), (2, "no repository", 0))
+                self.assertEqual(command.call_count, 1)
 
     def test_subprocess_failure_categories(self):
         for stderr, permanent in (("HTTP 500", False), ("HTTP 429", False),

@@ -228,6 +228,25 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(fc("exec_command", {"cmd": "gh run watch 123"}), "poll")
         self.assertEqual(fc("exec_command", {"cmd": "python3 ci_wait.py --sha " + "a" * 40}), "poll")
 
+    def test_ci_wait_poll_requires_execution(self):
+        for command in ("python3 /plugin/scripts/ci_wait.py --sha abc",
+                        "/usr/bin/python /plugin/scripts/ci_wait.py --sha abc",
+                        "/usr/bin/python3 -u '/plugin root/ci_wait.py' --json",
+                        "/plugin/scripts/ci_wait.py --sha abc",
+                        "./ci_wait.py --json",
+                        "bash -lc 'python3 /plugin/ci_wait.py --json'"):
+            with self.subTest(command=command):
+                self.assertEqual(crt.classify_call({"name": "exec_command",
+                                 "arguments": json.dumps({"cmd": command})}), "poll")
+        for command in ("grep ci_wait.py core/scripts/ci_wait.py",
+                        "rg ci_wait.py core/scripts", "git diff -- core/scripts/ci_wait.py",
+                        "git add core/scripts/ci_wait.py", "python3 core/scripts/test_ci_wait.py",
+                        "echo 'python3 ci_wait.py'", "python3 -c 'print(\"ci_wait.py\")'",
+                        "python3 -m unittest test_ci_wait.py", "cat /plugin/ci_wait.py"):
+            with self.subTest(command=command):
+                self.assertNotEqual(crt.classify_call({"name": "exec_command",
+                                    "arguments": json.dumps({"cmd": command})}), "poll")
+
     def test_compound_sleep_not_counted_as_poll_turn(self):
         r = Rollout()
         r.request(u(100, 0, 5))

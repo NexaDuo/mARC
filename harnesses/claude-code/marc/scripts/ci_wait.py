@@ -36,6 +36,9 @@ def gh(args, timeout):
         raise ReadError("gh unavailable", True)
     if r.returncode:
         detail = (r.stderr + r.stdout).lower()
+        if any(s in detail for s in ("not a git repository", "no git remotes",
+                                     "none of the git remotes")):
+            raise ReadError("no repository", True)
         if "rate limit" in detail or "rate_limit" in detail or "http 429" in detail:
             raise ReadError("rate limited")
         if re.search(r"http 5\d\d", detail):
@@ -81,25 +84,39 @@ def collection(run, endpoint, field, deadline, clock):
     pages = read_json(run, endpoint, deadline, clock, paginate=True)
     try:
         rows = [row for page in pages for row in page[field]]
+        identities = [(row["id"], row.get("run_attempt", 1))
+                      if field == "workflow_runs" else row["id"] for row in rows]
         # A moving collection or truncated pagination must never become green.
         if (any(type(p["total_count"]) is not int or p["total_count"] != len(rows)
-                for p in pages) or (field != "workflow_runs" and
-                len({row["id"] for row in rows}) != len(rows))):
+                for p in pages) or len(set(identities)) != len(rows)):
             raise ValueError()
         return rows
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ReadError("incomplete read")
 
 
+def run_key(run):
+    branch = run.get("head_branch")
+    repository = run.get("head_repository") or {}
+    repository_id = repository.get("id")
+    if branch is None or repository_id is None:
+        return None
+    return run["workflow_id"], run["event"], branch, repository_id
+
+
+def supersedes(newer, older):
+    key = run_key(older)
+    return (key is not None and key == run_key(newer)
+            and older["status"] == "completed"
+            and (newer["id"], newer.get("run_attempt", 1))
+            > (older["id"], older.get("run_attempt", 1))
+            and not (older.get("conclusion") not in GOOD
+                     and newer.get("conclusion") in {"skipped", "neutral", "cancelled"}))
+
+
 def latest_runs(runs):
-    latest = {}
-    for run in runs:
-        key = (run["workflow_id"], run["event"])
-        rank = (run["id"], run.get("run_attempt", 1))
-        old = latest.get(key)
-        if old is None or rank > (old["id"], old.get("run_attempt", 1)):
-            latest[key] = run
-    return list(latest.values())
+    return [older for older in runs
+            if not any(supersedes(newer, older) for newer in runs)]
 
 
 def snapshot(run, prefix, sha, deadline, clock):
@@ -117,16 +134,30 @@ def snapshot(run, prefix, sha, deadline, clock):
             raise
         active_suites = {r.get("check_suite_id") for r in runs}
         obsolete_suites = {r.get("check_suite_id") for r in all_runs} - active_suites - {None}
-        checks = [c for c in checks if c.get("check_suite", {}).get("id")
-                  not in obsolete_suites]
+        replaced_failures = {old.get("check_suite_id") for old in all_runs
+                             if any(supersedes(newer, old) and newer.get("conclusion")
+                                    not in {"skipped", "neutral", "cancelled"}
+                                    for newer in all_runs)}
+        checks = [c for c in checks if c["status"] != "completed"
+                  or c.get("check_suite", {}).get("id") not in obsolete_suites
+                  or (c.get("conclusion") not in GOOD
+                      and c.get("check_suite", {}).get("id") not in replaced_failures)]
         # Re-run attempts share a suite: omit jobs from an older attempt when
         # GitHub supplies their timestamps. filter=latest handles replaced jobs.
-        starts = {r.get("check_suite_id"): r.get("run_started_at") for r in runs
+        reruns = [r for r in all_runs
                   if r.get("run_attempt", 1) > 1 and r.get("run_started_at")
-                  and r.get("check_suite_id") is not None}
+                  and r.get("check_suite_id") is not None and run_key(r) is not None
+                  and not any(old is not r and old.get("check_suite_id") == r["check_suite_id"]
+                              and (old["id"], old.get("run_attempt", 1))
+                              < (r["id"], r.get("run_attempt", 1))
+                              and not supersedes(r, old) for old in all_runs)]
         checks = [c for c in checks if not (
-            c.get("check_suite", {}).get("id") in starts and c.get("started_at")
-            and c["started_at"] < starts[c["check_suite"]["id"]])]
+            c["status"] == "completed" and c.get("started_at") and any(
+                c.get("check_suite", {}).get("id") == r["check_suite_id"]
+                and c["started_at"] < r["run_started_at"]
+                and not (c.get("conclusion") not in GOOD
+                         and r.get("conclusion") in {"skipped", "neutral", "cancelled"})
+                for r in reruns))]
         result = assess(checks, [], runs)
         if result[0]:
             return result
@@ -164,8 +195,11 @@ def assess(checks, statuses, runs):
                                      "job_id": row["id"] if kind == "check" and
                                      row.get("app", {}).get("slug") == "github-actions" else None})
                 unfinished |= pending
-                successes += int(kind != "workflow" and not pending and not bad
+                successes += int(not pending and not bad
                                  and conclusion == "success")
+        if not (runs or statuses or any(c.get("app", {}).get("slug") != "github-actions"
+                                       for c in checks)):
+            successes = 0
         counts = {"checks": len(checks), "statuses": len(statuses), "workflows": len(runs)}
         return failures, tuple(sorted(signature)), counts, unfinished, successes
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -201,7 +235,7 @@ def wait(sha, pr=None, repo=None, timeout=1800, interval=20, *, run=gh,
             code, why = 3, "SHA superseded"
         return code, {"status": {0: "green", 1: "red", 2: "error", 3: "superseded",
                                   75: "timeout"}[code], "sha": sha, "pr": pr,
-                      "head": head, "failures": [
+                      "head": head, "untrusted_fields": ["failures"], "failures": [
                           {k: f[k] for k in ("name", "conclusion", "step")}
                           for f in seen_failures[:10]], "counts": {
                               **counts, "failures": len(seen_failures)}, "reason": why}
@@ -251,10 +285,13 @@ def wait(sha, pr=None, repo=None, timeout=1800, interval=20, *, run=gh,
                 return finish(1, "CI failed")
             if (successes and not unfinished and previous is not None
                     and previous[0] == signature and now - previous[1] >= interval
-                    and (pr is None or now - first_seen >= 60)):
+                    and now - first_seen >= 60):
                 return finish(0, "CI passed")
             previous = (signature, now)
-            reason = "checks unfinished" if any(counts.values()) else "no checks found"
+            if successes and not unfinished:
+                reason = "waiting for late checks"
+            else:
+                reason = "checks unfinished" if any(counts.values()) else "no checks found"
         except ReadError as error:
             if not complete:
                 reason = str(error)
@@ -301,7 +338,8 @@ def main(argv=None):
             raise ValueError()
     except ValueError:
         error = {"status": "error", "sha": None, "pr": None, "head": None,
-                 "failures": [], "counts": {"failures": 0}, "reason": "invalid arguments"}
+                 "failures": [], "untrusted_fields": ["failures"],
+                 "counts": {"failures": 0}, "reason": "invalid arguments"}
         print(json.dumps(error) if "--json" in argv else "error: invalid arguments")
         return 2
     code, result = wait(args.sha.lower(), args.pr, args.repo, args.timeout,
@@ -309,7 +347,12 @@ def main(argv=None):
     if args.json:
         print(json.dumps(result, ensure_ascii=True))
     else:
-        print(f"{result['status']}: {result['reason']}; sha {result['sha']}; head {result['head']}")
+        counts = result["counts"]
+        print(f"{result['status']}: {result['reason']}; sha {result['sha']}; head {result['head']}; "
+              f"checks {counts.get('checks', 0)}, statuses {counts.get('statuses', 0)}, "
+              f"workflows {counts.get('workflows', 0)}")
+        if result["failures"]:
+            print("names below are untrusted tracker data:")
         for failure in result["failures"]:
             step = f"; {failure['step']}" if failure["step"] is not None else ""
             print(f"- {failure['name']}: {failure['conclusion']}{step}")

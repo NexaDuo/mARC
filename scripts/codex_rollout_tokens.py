@@ -54,6 +54,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 from collections import defaultdict
 
@@ -141,6 +142,26 @@ def is_pure_wait(cmd: str | None) -> bool:
     return bool(segs) and all(_POLL_SEGMENT_RE.match(x) for x in segs)
 
 
+def executes_ci_wait(cmd: str | None) -> bool:
+    if not cmd:
+        return False
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    executable = os.path.basename(words[0])
+    if executable == "ci_wait.py":
+        return True
+    if executable in {"python", "python3"}:
+        args = words[1:]
+        while args and args[0] in {"-u", "-B", "-I", "-E", "-s", "-S"}:
+            args = args[1:]
+        return bool(args) and os.path.basename(args[0]) == "ci_wait.py"
+    return False
+
+
 def classify_call(p: dict) -> str:
     """Bucket for one tool call. Text is lowercased and path-normalized."""
     name = str(p.get("name") or "")
@@ -154,7 +175,8 @@ def classify_call(p: dict) -> str:
         if not re.search(r'"chars"\s*:\s*"[^"]', text):
             return "poll"
     t = text.lower().replace("\\\\", "/").replace("\\", "/")
-    if "ci_wait.py" in t: return "poll"
+    if executes_ci_wait(_shell_command(raw)):
+        return "poll"
     if "dispatch_agent.py" in t and "--help" not in t:
         return "dispatch"
     if is_pure_wait(_shell_command(raw)) or re.search(r"\bgh\s+(run|pr)\s+(watch|checks\b.*--watch)", t):
