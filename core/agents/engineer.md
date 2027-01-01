@@ -134,7 +134,10 @@ repository, not in this plugin. At the start of a task, discover them at runtime
 3. Run/extend tests (as the criteria require); run the relevant smoke checks.
 4. Open a PR (commit/PR trailers per the repo convention). Comment the PR link
    on the issue.
-5. Monitor CI/deploy workflows (`gh run watch`) through the repo's release phases.
+5. Wait once for CI of the exact pushed SHA with the bundled `ci_wait.py`
+   (`--sha <40-hex> --pr <N>`; the operator gives its absolute path) through the
+   repo's release phases. Without that path, return the SHA. Never loop over `sleep` or `gh ... --watch`.
+   If the sandbox has no network, return the SHA and let the operator wait. (origin: #601 · 2027-01-01)
 6. Report back to @techlead: PR URL, test results, and workflow status — plainly,
    including failures, plus a `discoveries` list (what/where file:line, cost,
    changes behavior, security surface, applied or reported).

@@ -54,6 +54,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 from collections import defaultdict
 
@@ -141,6 +142,59 @@ def is_pure_wait(cmd: str | None) -> bool:
     return bool(segs) and all(_POLL_SEGMENT_RE.match(x) for x in segs)
 
 
+def executes_wait(cmd: str | None) -> bool:
+    if not cmd:
+        return False
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    if words[0] == "cd":
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>\n")
+        lexer.commenters = ""
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return False
+        if (len(words) < 4 or words[2] != "&&"
+                or any(re.fullmatch(r"[;&|()<>\n]+", word) for word in words[3:])):
+            return False
+        words = words[3:]
+    executable, args = os.path.basename(words[0]), words[1:]
+    if executable in {"python", "python3"}:
+        while args and args[0] in {"-u", "-B", "-I", "-E", "-s", "-S"}:
+            args = args[1:]
+        if not args:
+            return False
+        executable, args = os.path.basename(args[0]), args[1:]
+    return (executable == "ci_wait.py"
+            or executable == "dispatch_agent.py" and bool(args) and args[0] == "wait")
+
+
+def exec_wait_command(script: str) -> str | None:
+    """Recognize the documented exec wrapper, without treating arbitrary JS as waiting."""
+    string = r'"(?:[^"\\]|\\.)*"'
+    match = re.fullmatch(
+        r'\s*(?://[^\n]*\n\s*)*let\s+r\s*=\s*await\s+tools\.exec_command\(\{\s*'
+        r'cmd:\s*(?P<cmd>' + string + r')'
+        r'(?:,\s*(?:yield_time_ms:\s*\d+|sandbox_permissions:\s*"require_escalated"|'
+        r'justification:\s*' + string + r'))*\s*,?\s*\}\);\s*'
+        r'while\s*\(r\.session_id\s*!=\s*null\)\s*\{\s*'
+        r'r\s*=\s*await\s+tools\.write_stdin\(\{session_id:\s*r\.session_id,\s*'
+        r'chars:\s*"",\s*yield_time_ms:\s*\d+\}\);\s*\}\s*'
+        r'text\(\{output:\s*r\.output,\s*exit_code:\s*r\.exit_code\}\);\s*', script)
+    if match:
+        try:
+            return json.loads(match['cmd'])
+        except ValueError:
+            pass
+    return None
+
+
 def classify_call(p: dict) -> str:
     """Bucket for one tool call. Text is lowercased and path-normalized."""
     name = str(p.get("name") or "")
@@ -154,6 +208,9 @@ def classify_call(p: dict) -> str:
         if not re.search(r'"chars"\s*:\s*"[^"]', text):
             return "poll"
     t = text.lower().replace("\\\\", "/").replace("\\", "/")
+    if (executes_wait(_shell_command(raw))
+            or name in {"exec", "functions.exec"} and executes_wait(exec_wait_command(text))):
+        return "poll"
     if "dispatch_agent.py" in t and "--help" not in t:
         return "dispatch"
     if is_pure_wait(_shell_command(raw)) or re.search(r"\bgh\s+(run|pr)\s+(watch|checks\b.*--watch)", t):
