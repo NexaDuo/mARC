@@ -67,6 +67,9 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
   a remote thread leaves no local transcript, so nothing could ever be observed.
 - Claude Code: no external sender; a native in-conversation scheduler is
   `unknown` unless proven in the session. Use `unsupported` honestly.
+  <!-- rules:origin-required -->
+  See [Director wake-up](operations.md#director-wake-up) for its different purpose of supervising switched-on work rather than delivering scheduled reviews. (origin: #603 · 2027-01-01)
+  <!-- /rules:origin-required -->
 - OS clocks (cron, systemd timer, `schtasks`) are candidates: lines are printed
   (print only), none has been installed or run. POSIX lines use shell quoting
   and the `--timezone` (`CRON_TZ`, systemd `OnCalendar` suffix); the Windows line

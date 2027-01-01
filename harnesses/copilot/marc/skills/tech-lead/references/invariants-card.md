@@ -35,6 +35,7 @@ rejection from first principles or re-propose the same pattern:
   guarded mini-Ralph loop inside one bounded dispatch (origin #155) — that is
   a scoped carve-out of #69, not a reopening of the raw pattern. (origin:
   #153 · 2026-07-21)
+<!-- rules:origin-required -->
 - **Autonomous scheduled/cadence automation** (discovery/triage that runs on
   its own timer, unprompted). Conflicts with the opt-in-only reconcile
   stance: reconcile fires only on three explicit triggers — never session
@@ -43,6 +44,10 @@ rejection from first principles or re-propose the same pattern:
   its operations procedure; this opt-in extension does not authorize autonomous
   discovery or change techlead defaults. (origin: #153 · 2026-07-21)
   (origin: #411 · 2026-11-23)
+  The director wake-up is a bounded extension for owner-switched-on work with a
+  defined end and no discovery; default techlead behaviour stays unchanged.
+  (origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
 - **Unprompted / volume-based compaction advisories** (suggesting `/compact`
   or session restart based on work volume or task boundaries). Conflicts with
   the token-guard rule: compaction advice comes solely from measuring token

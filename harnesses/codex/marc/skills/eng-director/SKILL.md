@@ -18,6 +18,11 @@ including multiple teams in one repository.
 
 ## Minimal sequence
 
+<!-- rules:origin-required -->
+On resume with switched-on work, re-arm first; read
+[Director wake-up](references/operations.md#director-wake-up). (origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
+
 1. Establish the operating picture (workspace AGENTS.md/CLAUDE.md, approved
    registry or session-only inventory). Read
    [entry detail](references/entry-detail.md) for the steps and the contact

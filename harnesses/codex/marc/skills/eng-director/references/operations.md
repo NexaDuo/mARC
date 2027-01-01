@@ -6,6 +6,12 @@ Use the mandate and target mapping from the operating contract.
 
 ## Resume checklist
 
+<!-- rules:origin-required -->
+For active switched-on work, do the [Director wake-up](#director-wake-up) re-arm
+first, before this checklist; item 3 restores all other authorized schedules.
+(origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
+
 On each coordination resumption, reconcile these four sources before declaring
 operations restored. Missing evidence stays explicitly unknown; do not block
 independent checks because a source is unavailable.
@@ -191,6 +197,61 @@ consumer's opted-in watcher; without a working check (no watcher, failed check),
 treat queue state as unknown per Prerequisite failures and re-check on the
 director's next ready-queue read instead of suppressing indefinitely.
 (origin: #415 · 2026-11-24)
+<!-- /rules:origin-required -->
+
+## Director wake-up
+
+<!-- rules:origin-required -->
+A director session idle for about an hour was ended by its host application along
+with its background tasks, leaving teams unsupervised for hours. The hour was
+inferred from logs, not documented; existing in-session schedules did not prevent
+it. This wake-up restores supervision while the session lives. It is not proven
+to keep a session alive, overnight or otherwise; never report it as such.
+(origin: #603 · 2027-01-01)
+
+Use only for work the owner explicitly switched on, with a finish condition or
+expiry recorded in the checkpoint. If no end is defined, ask and do not arm.
+Do no discovery, backlog triage or new work; the #123/#153 rejection of cadence
+automation stands. (origin: #603 · 2027-01-01)
+
+Arm one one-shot wake-up about 45 minutes ahead through the conversation's native
+scheduler, re-arming at each wake. Keep exactly one: list first, retain its ID in
+the checkpoint and read the actual next run time from the scheduler's answer.
+In cron, `*/45` fires at minutes 0 and 45, not every 45 minutes; recurring jobs
+may arrive late. Never use OS cron, a systemd timer or a Windows scheduled task
+for this wake-up. (origin: #603 · 2027-01-01)
+
+At each wake, in order:
+1. If the work ended, expired or was switched off, cancel and stop. (origin: #603 · 2027-01-01)
+2. Re-arm the next wake-up first, so a later failure cannot leave the director without one. (origin: #603 · 2027-01-01)
+3. Verify the watcher by heartbeat or last successful observation, not process existence; if gone, re-arm under the watcher rules below. (origin: #603 · 2027-01-01)
+4. Check teams and quota with the cheapest existing checks. (origin: #603 · 2027-01-01)
+5. If nothing changed, end the turn with no text. Write only for an exception, a decision or material progress. (origin: #603 · 2027-01-01)
+
+A notice that the watcher or wake-up ended, failed or was killed means re-arm now
+while the work is on, even if it looks like an expected exit. Only cancellation
+the director itself requested is exempt. (origin: #603 · 2027-01-01)
+
+After any stop, restart, resume or context loss with switched-on work active,
+re-arm the wake-up and watcher before anything else, including the resume
+checklist, then continue with it. Assume earlier in-session schedules are gone
+until the list shows them. (origin: #603 · 2027-01-01)
+
+Switching work off cancels the wake-up and watcher, then lists schedules to verify
+none remains. Report a failed cancellation. (origin: #603 · 2027-01-01)
+
+Harness support, labelled by evidence:
+
+| Harness | Support | Evidence |
+| --- | --- | --- |
+| Claude Code | Native in-conversation scheduler: `CronCreate` one-shot, `CronList`, `CronDelete`; jobs live only in that session and fire only while it is idle | One-shot delivery observed on 2.1.355, set about 4 minutes ahead and delivered in an idle session while a background task still ran; a 45 minute or overnight run is not proven |
+| Antigravity | A `schedule` tool with a one-shot duration timer is listed | Presence seen in 1.6.7; delivery not tested |
+| Codex | No native in-conversation scheduler verified | Say so; while a turn is open, the director may hold one long wait on its watcher; once the turn ends nothing wakes it |
+| Copilot CLI | Not verified | State that support is unverified |
+
+Without a scheduler, tell the owner plainly that supervision stops when the
+session goes idle and let them choose; do not simulate one with a polling loop.
+(origin: #603 · 2027-01-01)
 <!-- /rules:origin-required -->
 
 ## Watcher and coordinator health
