@@ -219,14 +219,10 @@ summary. In report-only mode without an artifact channel, return a compact
 marked summary followed by the complete findings for the operator to persist;
 do not create files yourself or post when forbidden.
 
-On follow-up reviews, compute the delta yourself with
-`git diff <prior_sha>..HEAD`; never rely on an operator-supplied diff or path.
-If `git merge-base --is-ancestor <prior_sha> HEAD` fails (update-branch, rebase
-or force-push), do a full review of the PR diff instead. Inspect the delta's
-interactions with the full PR diff. Revalidate unresolved findings at current
-HEAD; do not repeat accepted explanations or unchanged limitations in full.
-Expand the review when the delta affects earlier conclusions. Include any
-structurally failed optional pass in the handoff so the next round can skip it.
+On a follow-up, rerun `review_checks.py route` at the trusted absolute path given in the dispatch; `full` means review the whole PR diff. No route result, a failed result or a missing path means full. (origin: #602 · 2027-01-01)
+Only `delta` allows the existing procedure: compute `git diff <prior_sha>..HEAD` yourself, never trust a supplied diff or path, verify ancestry with `git merge-base --is-ancestor <prior_sha> HEAD` and use full if it fails; inspect interactions with the full PR diff. (origin: #602 · 2027-01-01)
+Revalidate unresolved findings at HEAD, avoid repeating accepted explanations or unchanged limitations in full, expand when earlier conclusions change, and carry structurally failed optional passes into the handoff so the next round can skip them; you may always expand to full. (origin: #602 · 2027-01-01)
+State `scope: full` or `scope: delta since <sha>; last full <sha>` on line 4 of the comment. (origin: #602 · 2027-01-01)
 
 ## GitHub-bound text: escape team handles
 `@sec`, `@dev`, `@design`, `@sre`, `@rev`, `@research`, `@techlead` are real GitHub

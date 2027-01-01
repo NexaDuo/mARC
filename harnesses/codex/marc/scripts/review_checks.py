@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from decimal import Decimal, InvalidOperation
-import fnmatch
 import json
 import math
 import os
@@ -23,8 +22,19 @@ SMALL_FILES = 5
 SMALL_LINES = 60
 
 # Conservative, stack-agnostic floors. Reviewers may always expand to full.
+# Identifier fragments intentionally match without word boundaries. (origin: #602 · 2027-01-01)
+ACCESS_WORDS = (
+    r"secret|password|passwd|pwd|credential|token|(?:api|access|private)[_ -]?key|"
+    r"auth|bearer|cookie|session|permission|permit|role|admin|privilege|login|"
+    r"owner[_ -]?check|(?:allow|deny)[_ -]?list|csrf|cors|encrypt|decrypt|"
+    r"signature|hmac|certificate|tls|ssl"
+)
 SENSITIVE_PATH = re.compile(
-    r"(?i)(?:^|/)(?:\.github|\.gitlab|\.circleci|\.buildkite|\.agents|\.claude|"
+    rf"(?i)(?:{ACCESS_WORDS})|(?:^|/)\.[^/]+|"
+    r"(?:^|/)(?:codeowners|[^/]*compose[^/]*\.y[^/]*ml|"
+    r"[^/]*(?:gate|marker_detection|hook|guard|dispatch|trust|claim|release)[^/]*)$|"
+    r"\.(?:pem|key|crt|p12|conf)$|"
+    r"(?:^|/)(?:\.github|\.gitlab|\.circleci|\.buildkite|\.agents|\.claude|"
     r"\.codex|\.vscode|ci|automation|skills?|agents?|hooks?|migrations?|"
     r"terraform|ansible|containers?|helm|k8s|kubernetes)(?:/|$)|"
     r"(?:auth|session|secret|credential|token|crypto|permission|security)|"
@@ -43,7 +53,8 @@ SENSITIVE_PATH = re.compile(
     r"\.(?:sh|bash|zsh|fish|ps1|bat|cmd|nsi|iss|sql|tf|tfvars|hcl)$"
 )
 SENSITIVE_CONTENT = re.compile(
-    r"(?i)\b(?:subprocess|popen|system|spawn|exec\w*|eval|pickle|unpickle|"
+    rf"(?i)(?:{ACCESS_WORDS})|privileged|hostPath|docker\.sock|"
+    r"\b(?:subprocess|popen|system|spawn|exec\w*|eval|pickle|unpickle|"
     r"deserialize\w*|marshal|unsafe_load|child_process|posix_spawn|fork|"
     r"curl|wget|fetch|requests|urllib|httpx|aiohttp|axios|https?|socket|"
     r"HttpClient|WebClient|password|passwd|secret\w*|credential\w*|token\w*|"
@@ -113,13 +124,42 @@ def base_check(base_ref: str, base_sha: str, head_sha: str) -> dict:
 
 
 def checked_git(*args: str) -> str:
-    result = git(*args)
+    # Path arguments always refer to the repository root. (origin: #602 · 2027-01-01)
+    top = git("rev-parse", "--path-format=absolute", "--show-toplevel")
+    if top.returncode:
+        raise ValueError("git inspection failed")
+    result = git("-C", top.stdout.removesuffix("\n"), *args)
     if result.returncode:
         raise ValueError("git inspection failed")
     return result.stdout
 
 
-def hot_surfaces(base_sha: str) -> list[str]:
+def hot_pattern(value: str) -> re.Pattern:
+    """Reject invalid component globs. (origin: #602 · 2027-01-01)"""
+    if (not value or not re.fullmatch(r"[A-Za-z0-9_./*?-]+", value)
+            or ".." in value):
+        raise ValueError("base review config has invalid hot_surfaces")
+    value = value.removeprefix("./").removeprefix("/")
+    value = value.removesuffix("/*").removesuffix("/")
+    components = value.split("/")
+    if any(not p or ("**" in p and p != "**") for p in components):
+        raise ValueError("base review config has invalid hot_surfaces")
+    # The descendant suffix below also covers zero trailing components.
+    while len(components) > 1 and components[-1] == "**":
+        components.pop()
+    expression = ""
+    for index, component in enumerate(components):
+        last = index == len(components) - 1
+        if component == "**":
+            expression += r"(?:[^/]+(?:/[^/]+)*)?" if last else r"(?:[^/]+/)*"
+        else:
+            expression += re.escape(component).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            if not last:
+                expression += "/"
+    return re.compile("^" + expression + r"(?:/.*)?$", re.IGNORECASE | re.DOTALL)
+
+
+def hot_surfaces(base_sha: str) -> list[re.Pattern]:
     """Read only the first existing base-commit config, never workspace TOML."""
     for path in (".agents/team.toml", ".claude/team.toml"):
         tree = checked_git("--literal-pathspecs", "ls-tree", "-z", "--full-tree",
@@ -136,7 +176,7 @@ def hot_surfaces(base_sha: str) -> list[str]:
         entries = review.get("hot_surfaces", [])
         if not isinstance(entries, list) or any(not isinstance(p, str) or not p for p in entries):
             raise ValueError("base review config has invalid hot_surfaces")
-        return entries
+        return [hot_pattern(p) for p in entries]
     return []
 
 
@@ -146,8 +186,8 @@ def nul_records(output: str) -> list[str]:
     return output[:-1].split("\0") if output else []
 
 
-def range_metrics(start: str, head: str, hot: list[str]) -> dict:
-    """Count unique line sequences, but inspect every path and both diff sides."""
+def range_metrics(start: str, head: str, hot: list[re.Pattern]) -> dict:
+    """Collapse small mirror groups; inspect every path, blob and diff side."""
     if checked_git("rev-list", "--merges", f"{start}..{head}").strip():
         raise ValueError("merge commit in review range")
     flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
@@ -160,24 +200,26 @@ def range_metrics(start: str, head: str, hot: list[str]) -> dict:
         raise ValueError("unreadable diff inventory")
     if not raw and start != head:
         raise ValueError("empty range with different SHAs")
-    signatures = set()
+    signatures = {}
     sensitive = False
     for index, stat_line in enumerate(stats):
         added, removed, path = stat_line.split("\t", 2)
         header, raw_path = raw[2 * index:2 * index + 2]
-        match = re.fullmatch(r":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [AMDT]", header)
+        match = re.fullmatch(r":([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]", header)
         if not match or path != raw_path or not path:
             raise ValueError("unreadable diff entry")
         if not added.isdecimal() or not removed.isdecimal():
             raise ValueError("binary or unreadable diff")
-        old_mode, new_mode = match.groups()
+        old_mode, new_mode, old_oid, new_oid = match.groups()
+        # Attributes cannot make a NUL-containing blob safe to route as text. (origin: #602 · 2027-01-01)
+        for mode, oid in ((old_mode, old_oid), (new_mode, new_oid)):
+            if mode not in {"000000", "160000"} and "\0" in checked_git("cat-file", "blob", oid):
+                raise ValueError("binary or unreadable diff")
         modes = {old_mode, new_mode} - {"000000"}
         if modes - {"100644", "100755"} or len(modes) > 1:
             sensitive = True
         lower = path.lower()
-        sensitive |= bool(SENSITIVE_PATH.search(lower)) or any(
-            lower == p.lower().rstrip("/") or lower.startswith(p.lower().rstrip("/") + "/")
-            or fnmatch.fnmatchcase(lower, p.lower()) for p in hot)
+        sensitive |= bool(SENSITIVE_PATH.search(lower)) or any(p.fullmatch(path) for p in hot)
         patch_text = checked_git(*flags, "--unified=0", "--inter-hunk-context=0",
                                  span, "--", path)
         additions, removals = [], []
@@ -186,13 +228,18 @@ def range_metrics(start: str, head: str, hot: list[str]) -> dict:
             if line.startswith("@@ "):
                 in_hunk = True
             elif in_hunk and line.startswith(("+", "-")):
+                if "\0" in line:
+                    raise ValueError("binary or unreadable diff")
                 (additions if line[0] == "+" else removals).append(line[1:])
                 sensitive |= bool(SENSITIVE_CONTENT.search(line[1:]))
         if (len(additions), len(removals)) != (int(added), int(removed)):
             raise ValueError("unreadable diff lines")
-        signatures.add((tuple(additions), tuple(removals)))
-    files = len(signatures)
-    lines = sum(len(a) + len(r) for a, r in signatures)
+        signature = (path.rsplit("/", 1)[-1], tuple(additions), tuple(removals))
+        signatures[signature] = signatures.get(signature, 0) + 1
+    # Only matching basenames in groups of at most six can be mirrors. (origin: #602 · 2027-01-01)
+    files = sum(1 if n <= 6 else n for n in signatures.values())
+    lines = sum((len(a) + len(r)) * (1 if n <= 6 else n)
+                for (_, a, r), n in signatures.items())
     return {"files": files, "lines": lines, "sensitive": sensitive,
             "small": files <= SMALL_FILES and lines <= SMALL_LINES}
 
@@ -202,7 +249,8 @@ def route_check(base_ref: str, base_sha: str, head_sha: str, **reviews) -> dict:
     result = {"status": "computed", "head_sha": head_sha, "small": False,
               "sensitive": True, "counts": {"files": 0, "lines": 0}}
     for kind in ("sec", "rev"):
-        result[kind] = {"route": "full", "reasons": [], "delta_from": reviews[f"{kind}_last"]}
+        result[kind] = {"route": "full", "reasons": [], "delta_from": reviews[f"{kind}_last"],
+                        "small": False, "sensitive": True, "counts": {"files": 0, "lines": 0}}
     try:
         if commit_sha("HEAD") != head_sha:
             raise ValueError("checkout HEAD differs from head-sha")
@@ -223,11 +271,13 @@ def route_check(base_ref: str, base_sha: str, head_sha: str, **reviews) -> dict:
         sensitive = any(m["sensitive"] for m in metrics)
         result.update(small=small, sensitive=sensitive,
                       counts={key: max(m[key] for m in metrics) for key in ("files", "lines")})
-        for kind in ("sec", "rev"):
+        for kind, metric in zip(("sec", "rev"), metrics):
+            result[kind].update(small=metric["small"], sensitive=metric["sensitive"],
+                                counts={key: metric[key] for key in ("files", "lines")})
             reasons = result[kind]["reasons"]
-            if not small:
+            if not metric["small"]:
                 reasons.append("cumulative change since last full review exceeds small limits")
-            elif kind == "sec" and sensitive:
+            elif kind == "sec" and metric["sensitive"]:
                 reasons.append("sensitive cumulative change")
             elif reviews[f"{kind}_verdict"] == "BLOCK":
                 reasons.append("reviewer's last verdict was BLOCK")

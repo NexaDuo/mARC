@@ -9,7 +9,9 @@
 - **Review only a closed batch.** Dispatch `@sec` and `@rev` together in the background without asking permission,
   once full scope is delivered, CI is green at exact PR HEAD, nothing is uncommitted or unpushed, and the base is in sync.
   Supersedes only #243's "as soon as the PR opens" timing; no-permission stays. See [review-release.md](review-release.md)
-  for no-CI validation, full/delta re-review and the #604 pipeline exception. (origin: #243 · 2026-09-08) (origin: #602 · 2027-01-01)
+  for validation when no CI applies (never called green; required checks still block),
+  separate reviewer scratch directories, trusted route paths, proven scope, per-reviewer
+  full/delta routing, finding disposition and the #604 pipeline exception. (origin: #243 · 2026-09-08) (origin: #602 · 2027-01-01)
 <!-- /rules:origin-required -->
 - **Branch from a freshly-fetched `origin/main`.** `git fetch origin` before
   every `checkout -b`; never branch from a local/stale `main`.

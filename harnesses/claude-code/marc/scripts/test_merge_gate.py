@@ -1089,7 +1089,7 @@ class ReviewRouteTests(unittest.TestCase):
         self.base = self.commit()
         self.git("update-ref", "refs/heads/base", self.base)
 
-    def route(self, **overrides):
+    def route(self, cwd=None, **overrides):
         import subprocess
         import review_checks as rc
         args = dict(base_ref="base", base_sha=self.base, head_sha=self.git("rev-parse", "HEAD"),
@@ -1099,7 +1099,7 @@ class ReviewRouteTests(unittest.TestCase):
         command = [sys.executable, "-I", rc.__file__, "route"]
         for key, value in args.items():
             command += ["--" + key.replace("_", "-"), value]
-        run = subprocess.run(command, cwd=self.repo, text=True, capture_output=True)
+        run = subprocess.run(command, cwd=cwd or self.repo, text=True, capture_output=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
@@ -1143,14 +1143,93 @@ class ReviewRouteTests(unittest.TestCase):
         self.assertEqual(result["counts"]["lines"], 61)
 
     def test_mirrors_count_once_but_all_paths_are_sensitive(self):
-        for index in range(7):
-            self.write(f"copy{index}.txt", "hello\n" * 40)
-        self.write("skills/example.md", "hello\n" * 40)
+        for directory in ("source", "a", "b", "c", "d", "skills"):
+            self.write(f"{directory}/example.md", "hello\n" * 40)
         self.commit()
         result = self.route()
         self.routes(result, "full", "delta")
         self.assertEqual(result["counts"], {"files": 1, "lines": 40})
         self.routes(self.route(rev_verdict="BLOCK"), "full", "full")
+
+    def test_same_basename_group_over_six_counts_every_file(self):
+        for index in range(7):
+            self.write(f"d{index}/note.txt", "hello\n")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"], {"files": 7, "lines": 7})
+
+    def test_unrelated_identical_removals_do_not_collapse(self):
+        for index in range(40):
+            self.write(f"note{index}.txt", "discard\nkeep\n")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        for index in range(40):
+            self.write(f"note{index}.txt", "keep\n")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"], {"files": 40, "lines": 40})
+
+    def test_mirror_sequences_must_match_both_sides(self):
+        self.write("a/note.txt", "first\n")
+        self.write("b/note.txt", "second\n")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        self.write("a/note.txt", "same\n")
+        self.write("b/note.txt", "same\n")
+        self.commit()
+        self.assertEqual(self.route()["counts"], {"files": 2, "lines": 4})
+
+    def test_access_identifier_fragments_on_both_diff_sides(self):
+        examples = (
+            "GH_TOKEN", "client_secret", "db_password", "AWS_SECRET_ACCESS_KEY",
+            "access_token", "if not user.is_admin", "@login_required",
+            "dbPasswd", "userPWD", "clientCredential", "apiKey", "private_key",
+            "clientAuth", "Bearer", "savedCookie", "userSession", "Permission",
+            "isPermitted", "currentRole", "hasPrivilege", "ownerCheck",
+            "allow_list", "deny-list", "checkCsrf", "enableCors", "encryptData",
+            "decryptData", "checkSignature", "verifyHmac", "Certificate", "TLS", "SSL",
+            "privileged: true", "hostPath: /var/run", "docker.sock",
+        )
+        last = self.base
+        for text in examples:
+            with self.subTest(text=text):
+                self.write("lib/plain.txt", text + "\n")
+                head = self.commit()
+                self.routes(self.route(sec_full=last, sec_last=last,
+                                       rev_full=last, rev_last=last), "full", "delta")
+                self.write("lib/plain.txt", "ordinary prose\n")
+                removed = self.commit()
+                self.routes(self.route(sec_full=head, sec_last=head,
+                                       rev_full=head, rev_last=head), "full", "delta")
+                last = removed
+
+    def test_additional_sensitive_paths_in_real_trees(self):
+        paths = (
+            "infra/docker-compose.yml", "infra/myCompose.YAML", "infra/compose.ycustomml",
+            ".env", ".env.local",
+            "CODEOWNERS", ".npmrc", ".pypirc", ".netrc", "nested/.tool/options",
+            "certs/site.PEM", "certs/site.key", "certs/site.crt", "certs/site.p12",
+            "server/site.conf", "scripts/custom_gate.py", "scripts/marker_detection.py",
+            "scripts/pre_hook.py", "scripts/guard.py", "scripts/dispatch.js",
+            "scripts/trust.rb", "scripts/claim.py", "scripts/release.py",
+        )
+        last = self.base
+        for path in paths:
+            with self.subTest(path=path):
+                self.write(path, "ordinary prose\n")
+                self.commit()
+                self.routes(self.route(sec_full=last, sec_last=last,
+                                       rev_full=last, rev_last=last), "full", "delta")
+                last = self.git("rev-parse", "HEAD")
+
+    def test_plain_documentation_can_be_non_sensitive(self):
+        self.write("docs/guide.md", "A short guide to writing clear prose.\n")
+        self.commit()
+        result = self.route()
+        self.routes(result)
+        self.assertFalse(result["sensitive"])
 
     def test_sensitive_paths_and_content_patterns(self):
         import review_checks as rc
@@ -1192,6 +1271,43 @@ class ReviewRouteTests(unittest.TestCase):
             self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last),
                         "full", "delta")
             last = self.git("rev-parse", "HEAD")
+
+    def test_hot_surface_component_globs_and_normalization(self):
+        cases = (
+            ("./Docs/", "docs/a.txt", True),
+            ("./Docs/", "docs/line\nname.txt", True),
+            ("/docs/*", "docs/deep/a.txt", True),
+            ("src/pay*nt?/", "src/payments/a.txt", True),
+            ("src/*/note.?xt", "src/one/note.txt", True),
+            ("src/*/note.?xt", "src/one/two/note.txt", False),
+            ("**/payments/**", "payments/x.txt", True),
+            ("**/payments/**", "src/payments/x.txt", True),
+            ("**/ledger/**", "ledger", True),
+            ("**/balance/**/**", "balance", True),
+            ("**", "root.txt", True),
+            ("src/**/note.txt", "src/note.txt", True),
+            ("src/**/note.txt", "src/one/two/note.txt", True),
+            ("docs/note.txt", "other/docs/note.txt", False),
+        )
+        for pattern, path, expected in cases:
+            with self.subTest(pattern=pattern, path=path):
+                self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
+                self.write(path, self.base + "\n")
+                self.commit()
+                result = self.route()
+                self.assertEqual(result["status"], "computed", result)
+                self.routes(result, "full" if expected else "delta", "delta")
+
+    def test_invalid_hot_surface_patterns_fail_closed(self):
+        for pattern in ("", " ", "\t", "{a,b}", "!docs", "[ab]", "docs\\a",
+                        "../docs", "a/../b", "/", "a//b", "abc**def"):
+            with self.subTest(pattern=pattern):
+                self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
+                self.write("note.txt", self.base + "\n")
+                self.commit()
+                result = self.route()
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
 
     def test_pr_cannot_remove_base_hot_surface(self):
         self.configure_base('[review]\nhot_surfaces=["note.txt"]\n')
@@ -1244,6 +1360,30 @@ class ReviewRouteTests(unittest.TestCase):
         self.routes(result, "full", "full")
         self.assertIn("binary", result["sec"]["reasons"][0])
 
+    def test_nul_blobs_fail_closed_despite_text_attributes(self):
+        for data, replacement in ((b"plain\n", b"changed\0line\n"),
+                                  (b"keep\0here\nold\n", b"keep\0here\nnew\n"),
+                                  (b"removed\0line\n", b"plain\n")):
+            with self.subTest(data=data, replacement=replacement):
+                self.write(".gitattributes", "sample.dat diff text\n")
+                self.write("sample.dat", data)
+                before = self.commit()
+                self.write("sample.dat", replacement)
+                self.commit()
+                result = self.route(sec_full=before, sec_last=before,
+                                    rev_full=before, rev_last=before)
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
+
+    def test_subdirectory_uses_root_config_and_blob_paths(self):
+        self.configure_base('[review]\nhot_surfaces=["docs/plain.txt"]\n')
+        self.write("docs/plain.txt", "ordinary prose\n")
+        self.commit()
+        result = self.route(cwd=self.repo / "docs")
+        self.routes(result, "full", "delta")
+        self.assertEqual(result["status"], "computed", result)
+        self.assertEqual(result["counts"], {"files": 1, "lines": 1})
+
     def test_rename_uses_no_renames_and_checks_destination(self):
         self.write("note.txt", "hello\n")
         self.base = self.commit()
@@ -1288,19 +1428,50 @@ class ReviewRouteTests(unittest.TestCase):
         self.write("note.txt", "line\n" * 65)
         self.commit()
         result = self.route(sec_last=last, rev_full=last, rev_last=last)
-        self.routes(result, "full", "full")
+        self.routes(result, "full", "delta")
         self.assertFalse(result["small"])
+        self.assertFalse(result["sec"]["small"])
+        self.assertTrue(result["rev"]["small"])
+        self.assertEqual(result["sec"]["counts"], {"files": 1, "lines": 65})
+        self.assertEqual(result["rev"]["counts"], {"files": 1, "lines": 30})
         self.assertEqual(result["sec"]["delta_from"], last)
         self.assertEqual(result["counts"]["lines"], 65)
         result = self.route(sec_full=last, sec_last=last, rev_last=last)
-        self.routes(result, "full", "full")
+        self.routes(result, "delta", "full")
+
+    def test_reviewer_sensitivity_uses_its_own_range(self):
+        self.write("note.txt", "accessToken\n")
+        last = self.commit()
+        self.write("guide.txt", "ordinary prose\n")
+        self.commit()
+        result = self.route(sec_full=last, sec_last=last)
+        self.routes(result)
+        self.assertTrue(result["sensitive"])
+        self.assertFalse(result["sec"]["sensitive"])
+        self.assertTrue(result["rev"]["sensitive"])
+        result = self.route(rev_full=last, rev_last=last)
+        self.routes(result, "full", "delta")
+        self.assertTrue(result["sec"]["sensitive"])
+        self.assertFalse(result["rev"]["sensitive"])
+
+    def test_failure_in_either_range_makes_both_full(self):
+        self.write("sample.dat", b"bad\0line\n")
+        before = self.commit()
+        self.write("guide.txt", "ordinary prose\n")
+        self.commit()
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_full": before, kind + "_last": before})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
 
     def test_head_base_mismatch_empty_commit_and_odd_names(self):
         for path in ("space name.txt", "tab\tname.txt", "line\nname.txt", "-leading.txt",
                      'quote".txt', "carriage\rname.txt", "caf\u00e9.txt"):
             self.write(path, "hello\n")
         head = self.commit()
-        self.routes(self.route())
+        self.routes(self.route(), "full", "full")
+        self.assertEqual(self.route()["counts"], {"files": 7, "lines": 7})
         self.routes(self.route(head_sha=self.base), "full", "full")
         self.routes(self.route(base_sha=head), "full", "full")
         self.commit()
