@@ -86,6 +86,11 @@ agents_doc = "AGENTS.md"
 # subagent) — a diff touching a declared hot surface instead escalates to the
 # OPERATOR running `/code-review` at `high` directly, or @rev being dispatched
 # with an explicit high-effort override. Native TOML array; empty by default.
+# Hot surfaces also send security to a full re-review on a match.
+# Normalize away . components; . or an empty result means the whole repository.
+# No /: match at any depth; with /: anchor at root. * and ? stay within a component; ** spans components.
+# @, spaces, [ ], and Unicode letters are literal; control characters, .., and backslash are invalid.
+# ** must occupy a whole component; invalid patterns force full review.
 hot_surfaces = []
 
 # --- Key source paths (where the specialists do their work) ---

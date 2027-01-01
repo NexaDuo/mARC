@@ -1261,6 +1261,71 @@ class ReviewRouteTests(unittest.TestCase):
                             rev_full=sensitive_head, rev_last=sensitive_head)
         self.routes(result, "full", "delta")
 
+    def test_routing_sensitivity_corrections(self):
+        cases = [
+            ("note.txt", text, True) for text in (
+                "spawnSync(x)", "execSync(x)", "spawnFile(x)", "execFileSync(x)",
+                "popenSync(x)", "new Function(x)", "node.innerHTML = x",
+                "dangerouslySetInnerHTML=x", "network_mode: host", 'network_mode: "host"',
+                "hostNetwork: true", "cap_add: [ALL]", "sudo tool", "chmod 755 tool",
+                "--dangerously-skip-checks")
+        ] + [
+            (path, "hello", True) for path in (
+                "action.yml", "action.yaml", "nested/action.yml", "nested/action.yaml",
+                "pipeline.txt", "build/pipelines/note.txt")
+        ] + [
+            (path, "hello", False) for path in (
+                "author.py", "authors.py", "authored.py", "authoring.py",
+                "navigate.py", "navigation.py", "nested/reaction.yml")
+        ] + [
+            (path, "hello", True) for path in (
+                "authorize.py", "authorization.py", "authority.py",
+                "merge_gate.py", "gate.py", "quality-gate")
+        ] + [
+            ("note.txt", text, False) for text in (
+                "author authors authored authoring", "navigate navigation", "new Widget(x)",
+                "node.outerHTML = x", "network_mode: bridge", "cap_drop: [ALL]", "pseudo chmode")
+        ] + [
+            ("note.txt", text, True) for text in ("authorize", "authorization", "authority")
+        ] + [
+            ("link" + suffix, "https://example.com/guide", expected)
+            for suffix, expected in ((".md", False), (".markdown", False), (".txt", True),
+                                     (".text", True), (".py", True), (".json", True))
+        ] + [
+            ("note.md", text, True) for text in (
+                "fetch('https://example.com')", "https://example.com/authorization",
+                "https://example.com --dangerously-skip-checks")
+        ]
+        last = self.base
+        for index, (path, text, expected) in enumerate(cases):
+            with self.subTest(path=path, text=text):
+                # A new directory isolates each case without changing its basename.
+                dest = f"case{index}/{path}"
+                self.write(dest, text + "\n")
+                head = self.commit()
+                result = self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last)
+                self.assertEqual(result["status"], "computed", result)
+                self.assertEqual(result["sensitive"], expected, result)
+                self.routes(result, "full" if expected else "delta", "delta")
+                last = head
+
+    def test_root_action_and_added_executable(self):
+        for path in ("action.yml", "action.yaml"):
+            last = self.git("rev-parse", "HEAD")
+            self.write(path, "hello\n")
+            self.commit()
+            self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last),
+                        "full", "delta")
+        last = self.git("rev-parse", "HEAD")
+        self.write("plain", "hello\n")
+        normal = self.commit()
+        self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last))
+        self.write("executable", "hello\n")
+        (self.repo / "executable").chmod(0o755)
+        self.commit()
+        self.routes(self.route(sec_full=normal, sec_last=normal, rev_full=normal, rev_last=normal),
+                    "full", "delta")
+
     def test_base_hot_surfaces_exact_directory_glob_and_fallback(self):
         self.configure_base('[review]\nhot_surfaces=["note.txt", "docs/", "*.data"]\n',
                             ".claude/team.toml")
@@ -1288,6 +1353,28 @@ class ReviewRouteTests(unittest.TestCase):
             ("src/**/note.txt", "src/note.txt", True),
             ("src/**/note.txt", "src/one/two/note.txt", True),
             ("docs/note.txt", "other/docs/note.txt", False),
+            ("src/.", "src/note.txt", True),
+            ("././src", "src/note.txt", True),
+            ("src/.", "other/src/note.txt", False),
+            ("././src", "other/src/note.txt", False),
+            (".", "any/depth/note.txt", True),
+            ("././", "any/depth/note.txt", True),
+            ("", "any/depth/note.txt", True),
+            ("/", "any/depth/note.txt", True),
+            ("*.ledger", "nested/book.ledger", True),
+            ("*.ledger", "nested/book.txt", False),
+            ("payments", "nested/payments/note.txt", True),
+            ("payments", "nested/repayments/note.txt", False),
+            ("/payments", "nested/payments/note.txt", False),
+            ("@team", "nested/@team/note.txt", True),
+            ("@team", "nested/team/note.txt", False),
+            ("two words", "nested/two words/note.txt", True),
+            ("two words", "nested/twowords/note.txt", False),
+            ("[ab]", "nested/[ab]/note.txt", True),
+            ("[ab]", "nested/a/note.txt", False),
+            ("café", "nested/café/note.txt", True),
+            ("café", "nested/cafe/note.txt", False),
+            (" ", "nested/ /note.txt", True),
         )
         for pattern, path, expected in cases:
             with self.subTest(pattern=pattern, path=path):
@@ -1299,8 +1386,8 @@ class ReviewRouteTests(unittest.TestCase):
                 self.routes(result, "full" if expected else "delta", "delta")
 
     def test_invalid_hot_surface_patterns_fail_closed(self):
-        for pattern in ("", " ", "\t", "{a,b}", "!docs", "[ab]", "docs\\a",
-                        "../docs", "a/../b", "/", "a//b", "abc**def"):
+        for pattern in ("\t", "\n", "\0", "\x1f", "\x7f", "\x85", "{a,b}", "!docs", "docs\\a",
+                        "../docs", "a/../b", "a//b", "abc**def", "a/**b", "***"):
             with self.subTest(pattern=pattern):
                 self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
                 self.write("note.txt", self.base + "\n")
@@ -1421,6 +1508,41 @@ class ReviewRouteTests(unittest.TestCase):
         self.routes(result, "full", "full")
         self.assertIn("merge commit", result["sec"]["reasons"][0])
         self.routes(self.route(sec_full=main, sec_last=self.base), "full", "full")
+
+    def test_base_ref_mismatch_alone_fails_closed(self):
+        self.write("note.txt", "hello\n")
+        head = self.commit()
+        self.routes(self.route())
+        result = self.route(base_sha=head)
+        self.routes(result, "full", "full")
+        self.assertEqual(result["status"], "fail_closed")
+        self.assertIn("base-ref differs", result["sec"]["reasons"][0])
+
+    def test_last_sha_outside_head_history_alone_fails_closed(self):
+        self.git("checkout", "-qb", "side")
+        self.write("side.txt", "hello\n")
+        side = self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("note.txt", "hello\n")
+        self.commit()
+        self.routes(self.route())
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_last": side})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed")
+
+    def test_full_sha_not_ancestor_of_last_alone_fails_closed(self):
+        self.write("note.txt", "hello\n")
+        full = self.commit()
+        self.write("note.txt", "hello again\n")
+        self.commit()
+        self.routes(self.route(sec_full=full, sec_last=full, rev_full=full, rev_last=full))
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_full": full})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed")
 
     def test_chained_deltas_use_each_last_full(self):
         self.write("note.txt", "line\n" * 35)

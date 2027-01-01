@@ -25,21 +25,21 @@ SMALL_LINES = 60
 # Identifier fragments intentionally match without word boundaries. (origin: #602 · 2027-01-01)
 ACCESS_WORDS = (
     r"secret|password|passwd|pwd|credential|token|(?:api|access|private)[_ -]?key|"
-    r"auth|bearer|cookie|session|permission|permit|role|admin|privilege|login|"
+    r"auth(?!or(?:s|ed|ing)?(?:\b|_))|bearer|cookie|session|permission|permit|role|admin|privilege|login|"
     r"owner[_ -]?check|(?:allow|deny)[_ -]?list|csrf|cors|encrypt|decrypt|"
     r"signature|hmac|certificate|tls|ssl"
 )
 SENSITIVE_PATH = re.compile(
     rf"(?i)(?:{ACCESS_WORDS})|(?:^|/)\.[^/]+|"
     r"(?:^|/)(?:codeowners|[^/]*compose[^/]*\.y[^/]*ml|"
-    r"[^/]*(?:gate|marker_detection|hook|guard|dispatch|trust|claim|release)[^/]*)$|"
+    r"[^/]*(?:(?<!navi)gate|marker_detection|hook|guard|dispatch|trust|claim|release)[^/]*)$|pipeline|"
     r"\.(?:pem|key|crt|p12|conf)$|"
     r"(?:^|/)(?:\.github|\.gitlab|\.circleci|\.buildkite|\.agents|\.claude|"
     r"\.codex|\.vscode|ci|automation|skills?|agents?|hooks?|migrations?|"
     r"terraform|ansible|containers?|helm|k8s|kubernetes)(?:/|$)|"
-    r"(?:auth|session|secret|credential|token|crypto|permission|security)|"
+    r"(?:session|secret|credential|token|crypto|permission|security)|"
     r"(?:^|/)(?:agents\.md|claude\.md|team\.toml|\.gitattributes|\.gitmodules|"
-    r"dockerfile[^/]*|compose[^/]*|makefile|jenkinsfile|install[^/]*|"
+    r"action\.ya?ml|dockerfile[^/]*|compose[^/]*|makefile|jenkinsfile|install[^/]*|"
     r"\.travis\.yml|\.gitlab-ci\.yml|(?:azure|bitbucket)-pipelines\.ya?ml|"
     r"[^/]*(?:mcp|plugin|settings)[^/]*|"
     r"(?:merge_gate|ff_gate|review_checks|release_gate)(?:\.[^/]*)?|"
@@ -53,8 +53,10 @@ SENSITIVE_PATH = re.compile(
     r"\.(?:sh|bash|zsh|fish|ps1|bat|cmd|nsi|iss|sql|tf|tfvars|hcl)$"
 )
 SENSITIVE_CONTENT = re.compile(
-    rf"(?i)(?:{ACCESS_WORDS})|privileged|hostPath|docker\.sock|"
-    r"\b(?:subprocess|popen|system|spawn|exec\w*|eval|pickle|unpickle|"
+    rf"(?i)(?:{ACCESS_WORDS})|privileged|hostPath|hostNetwork|cap_add|docker\.sock|"
+    r"\bnetwork_mode\s*:\s*['\"]?host\b|\bnew\s+Function\b|"
+    r"\b(?:innerHTML|dangerouslySetInnerHTML|sudo|chmod)\b|"
+    r"\b(?:subprocess\w*|popen\w*|system\w*|spawn\w*|exec\w*|eval|pickle|unpickle|"
     r"deserialize\w*|marshal|unsafe_load|child_process|posix_spawn|fork|"
     r"curl|wget|fetch|requests|urllib|httpx|aiohttp|axios|https?|socket|"
     r"HttpClient|WebClient|password|passwd|secret\w*|credential\w*|token\w*|"
@@ -62,7 +64,7 @@ SENSITIVE_CONTENT = re.compile(
     r"\b(?:yaml|json)\.(?:load\w*|parse)\b|"
     r"(?:verify|verification|validate|ssl_verify|check_hostname)\s*[:=]\s*(?:false|0|off|no)\b|"
     r"(?:skip|disable)[_-]?(?:verify|verification|validation)\s*[:=]\s*true|"
-    r"--(?:no-verify|insecure)|\b(?:shell\s*=\s*true|rejectUnauthorized\s*:\s*false)|"
+    r"--(?:no-verify|insecure|dangerously-)|\b(?:shell\s*=\s*true|rejectUnauthorized\s*:\s*false)|"
     r"^#!.*\b(?:sh|bash|zsh|fish|pwsh)\b|\b(?:CERT_NONE|_create_unverified_context)\b"
 )
 
@@ -136,18 +138,22 @@ def checked_git(*args: str) -> str:
 
 def hot_pattern(value: str) -> re.Pattern:
     """Reject invalid component globs. (origin: #602 · 2027-01-01)"""
-    if (not value or not re.fullmatch(r"[A-Za-z0-9_./*?-]+", value)
+    if (any(not (c.isalnum() or c in "_./*?-@ []") for c in value)
             or ".." in value):
         raise ValueError("base review config has invalid hot_surfaces")
-    value = value.removeprefix("./").removeprefix("/")
-    value = value.removesuffix("/*").removesuffix("/")
-    components = value.split("/")
+    anchored = "/" in value
+    components = value.strip("/").split("/") if value.strip("/") else []
     if any(not p or ("**" in p and p != "**") for p in components):
         raise ValueError("base review config has invalid hot_surfaces")
+    components = [p for p in components if p != "."]
+    if not components:
+        return re.compile(r"^.*$", re.DOTALL)
+    if len(components) > 1 and components[-1] == "*":
+        components.pop()
     # The descendant suffix below also covers zero trailing components.
     while len(components) > 1 and components[-1] == "**":
         components.pop()
-    expression = ""
+    expression = "" if anchored else r"(?:[^/]+/)*"
     for index, component in enumerate(components):
         last = index == len(components) - 1
         if component == "**":
@@ -174,7 +180,7 @@ def hot_surfaces(base_sha: str) -> list[re.Pattern]:
         if not isinstance(review, dict):
             raise ValueError("base review config has invalid review table")
         entries = review.get("hot_surfaces", [])
-        if not isinstance(entries, list) or any(not isinstance(p, str) or not p for p in entries):
+        if not isinstance(entries, list) or any(not isinstance(p, str) for p in entries):
             raise ValueError("base review config has invalid hot_surfaces")
         return [hot_pattern(p) for p in entries]
     return []
@@ -216,7 +222,8 @@ def range_metrics(start: str, head: str, hot: list[re.Pattern]) -> dict:
             if mode not in {"000000", "160000"} and "\0" in checked_git("cat-file", "blob", oid):
                 raise ValueError("binary or unreadable diff")
         modes = {old_mode, new_mode} - {"000000"}
-        if modes - {"100644", "100755"} or len(modes) > 1:
+        if (modes - {"100644", "100755"} or len(modes) > 1
+                or (old_mode == "000000" and new_mode == "100755")):
             sensitive = True
         lower = path.lower()
         sensitive |= bool(SENSITIVE_PATH.search(lower)) or any(p.fullmatch(path) for p in hot)
@@ -231,7 +238,12 @@ def range_metrics(start: str, head: str, hot: list[re.Pattern]) -> dict:
                 if "\0" in line:
                     raise ValueError("binary or unreadable diff")
                 (additions if line[0] == "+" else removals).append(line[1:])
-                sensitive |= bool(SENSITIVE_CONTENT.search(line[1:]))
+                content = line[1:]
+                # Only a standalone Markdown link exempts its HTTPS scheme.
+                if (Path(path).suffix.lower() in {".md", ".markdown"}
+                        and re.fullmatch(r"\s*https://[^\s`<>\"']+\s*", content)):
+                    content = content.replace("https://", "", 1)
+                sensitive |= bool(SENSITIVE_CONTENT.search(content))
         if (len(additions), len(removals)) != (int(added), int(removed)):
             raise ValueError("unreadable diff lines")
         signature = (path.rsplit("/", 1)[-1], tuple(additions), tuple(removals))

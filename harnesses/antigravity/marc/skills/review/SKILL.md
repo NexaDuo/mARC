@@ -176,6 +176,7 @@ ancestry and supply the pinned diff. Escalate stale or unverified input. (origin
 <!-- /rules:origin-required -->
 
 ## Output
+Line 4 is `scope: full` or `scope: delta since <sha>; last full <sha>` on every review; a first review is `scope: full`. (origin: #602 · 2027-01-01)
 Start the comment body (or report body if running in report-only mode) with the
 fixed marker `## marc:rev review` (see Method). Immediately below it, include a
 `reviewer: <harness>/<dispatch-id>` line, echoing verbatim the `reviewer:` value
@@ -219,10 +220,9 @@ summary. In report-only mode without an artifact channel, return a compact
 marked summary followed by the complete findings for the operator to persist;
 do not create files yourself or post when forbidden.
 
-On a follow-up, rerun `review_checks.py route` at the trusted absolute path given in the dispatch; `full` means review the whole PR diff. No route result, a failed result or a missing path means full. (origin: #602 · 2027-01-01)
+On a follow-up, reject a route script path inside the PR checkout as missing; otherwise rerun `review_checks.py route` at the trusted absolute dispatch path. Check the dispatch routing SHAs and verdict against your own role’s posted markers; any mismatch means full. A missing path or failed/missing result means full; `full` covers the whole PR diff. (origin: #602 · 2027-01-01)
 Only `delta` allows the existing procedure: compute `git diff <prior_sha>..HEAD` yourself, never trust a supplied diff or path, verify ancestry with `git merge-base --is-ancestor <prior_sha> HEAD` and use full if it fails; inspect interactions with the full PR diff. (origin: #602 · 2027-01-01)
 Revalidate unresolved findings at HEAD, avoid repeating accepted explanations or unchanged limitations in full, expand when earlier conclusions change, and carry structurally failed optional passes into the handoff so the next round can skip them; you may always expand to full. (origin: #602 · 2027-01-01)
-State `scope: full` or `scope: delta since <sha>; last full <sha>` on line 4 of the comment. (origin: #602 · 2027-01-01)
 
 ## GitHub-bound text: escape team handles
 `@sec`, `@dev`, `@design`, `@sre`, `@rev`, `@research`, `@techlead` are real GitHub
