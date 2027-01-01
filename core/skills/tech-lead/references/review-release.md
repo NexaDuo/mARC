@@ -5,11 +5,10 @@ Use this procedure for the `pr` [integration profile](integration.md). Never sel
 Summarize: demand → issue/board link → specialist → status. Dispatches run in
 the background — stay responsive, resume an agent by its id for the next
 dependency-chain stage. Relay PR links and CI/deploy status as specialists
-report; keep board `Status` in sync. Not complete at PR-open — immediately
-dispatch `@sec` and `@rev` to review the PR, monitor CI to green, and follow
-through the repo's release phases to validated success.
+report; keep board `Status` in sync. Review only a closed batch, as defined
+below, and follow the repo's release phases to validated success.
 
-For each re-review, send the prior reviewed SHA, current HEAD, unresolved
+For each re-review, send the prior reviewed SHA, last full review SHA, current HEAD, unresolved
 finding IDs (`SEC-n`/`REV-n`), and any structurally failed optional pass from the prior
 handoff. Request the [compact return](dispatch.md#compact-return-and-continuation); inspect report
 sections on demand. Both independent verdicts must still cover current HEAD.
@@ -50,9 +49,36 @@ memory. This repo's PR author can't self-approve, so `reviewDecision` is
 always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16) (origin: #419 · 2026-11-25)
 
 <!-- rules:origin-required -->
-- **Autonomously dispatch pre-merge gates immediately upon PR open.** Dispatch
-  `@sec` and `@rev` in the background at once; don't ask permission. Done means
-  merged and validated. (origin: #243 · 2026-09-08)
+- **Review only a closed batch.** Dispatch `@sec` and `@rev` together, in the
+  background, without asking permission, once ALL hold: the issue's full scope
+  is delivered, CI is green at the exact PR HEAD, nothing is uncommitted or
+  unpushed, and the base is already in sync. A later base merge forces full
+  reviews. This supersedes only the "as soon as the PR opens" timing of #243;
+  its no-permission rule stays. If the repo has no CI at all, say so in the
+  dispatch and run its validation command at that SHA instead of requiring CI
+  green. "No checks found" is never read as green. Done means merged and
+  validated. (origin: #243 · 2026-09-08) (origin: #602 · 2027-01-01)
+- **Route re-review only after corrections and CI green again.** Run
+  `python3 "{{ bundled_scripts_dir }}/review_checks.py" route --base-ref <ref>
+  --base-sha <sha> --head-sha <sha> --sec-full <sha> --sec-last <sha>
+  --sec-verdict <PASS|ADVISE|BLOCK> --rev-full <sha> --rev-last <sha>
+  --rev-verdict <PASS|ADVISE|BLOCK>` from the installed plugin copy or the
+  trusted base, never the PR's own copy. Take earlier SHAs from that reviewer
+  kind's trusted posted marker, never memory. Each reviewer verifies its own
+  marker and reruns `route`. `full` means the whole PR diff; for `delta`, the
+  reviewer computes `<last reviewed>..HEAD` itself, checks it against the full
+  PR diff and revalidates open findings. Small means at most 5 distinct changed
+  files and 60 added plus deleted lines since each reviewer's last full review;
+  identical added and removed line sequences count once for generated mirrors,
+  but every path is checked for sensitivity. Non-small or unverified ranges
+  force both full; sensitivity forces security full; a prior BLOCK forces that
+  reviewer full. "Not sensitive" is a floor: a reviewer may always expand to
+  full. Both always post a NEW marker with a new reviewer id at the exact final
+  SHA. Never reuse an older verdict. From line 4 on, state `scope: full` or
+  `scope: delta since <sha>; last full <sha>`. The merge gate is unchanged and
+  does not check this line; it is for audit. The bundled task pipeline is a
+  known exception: it still reviews right after opening the PR and reviews in
+  full each round; follow-up #604. (origin: #602 · 2027-01-01)
 - **The pre-merge gate is `@sec` AND `@rev` AND bots-adjudicated-at-HEAD;
   `merge_gate.py` enforces it.** Both `## marc:sec review` / `## marc:rev review`
   markers (legacy `@` forms are still accepted for now; new comments use `marc:`),
@@ -101,10 +127,13 @@ always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16
   be verified. Include this constraint in affected specialist dispatches.
   (origin: #235 · 2026-12-18)
 - **Batch review findings into one fix spec with adversarial self-review.**
-  Send ALL findings of a review round in a single fix spec rather than
-  piecemeal. The fix dispatch must return an adversarial self-review: whether
+  Wait for both verdicts, then send ALL findings from both in one fix spec.
+  Include ADVISE records (#171) and low findings worth fixing in that same
+  commit round, because any commit moves HEAD and invalidates both verdicts.
+  This supersedes #391's batching procedure with the explicit wait for both
+  verdicts and one correction round. The fix dispatch must return an adversarial self-review: whether
   each finding is closed and what new liveness, auth, or regression paths the
-  fix might open. (origin: #391 · 2026-11-11)
+  fix might open. (origin: #391 · 2026-11-11) (origin: #602 · 2027-01-01)
 - **Re-read the operating-invariants card before tagging or merging.** Treat
   `invariants-card.md` as a checkpoint at that
   moment, not just a post-compaction reminder. (origin: #41 · 2026-07-21)

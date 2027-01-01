@@ -1,6 +1,10 @@
 #### Task pipeline: Codex implements, headless reviews, fix rounds
 This procedure applies to the `pr` profile.
 
+<!-- rules:origin-required -->
+**Known exception to [Review only a closed batch](review-release.md).** The bundled task pipeline still reviews right after opening the PR and reviews in full each round; follow-up #604. (origin: #602 · 2027-01-01)
+<!-- /rules:origin-required -->
+
 For an implementation task Codex can do alone, hand the whole loop to one
 command instead of driving each round from this session (each round you drive
 reloads diffs, test output and reports into your context):
