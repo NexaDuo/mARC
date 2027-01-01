@@ -89,6 +89,8 @@ Silent until the final result: `0` green; `1` red (including merge conflict);
 `2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached
 with checks unfinished, including no checks found. For a detached job use
 `dispatch_agent.py wait <job_id> --timeout <real-deadline-seconds>` instead.
+When a writer should wait for its own CI, give it the resolved absolute path of
+`ci_wait.py` in the dispatch prompt; agent definitions do not carry it.
 
 Measured 2027-01-01; versions may differ:
 
