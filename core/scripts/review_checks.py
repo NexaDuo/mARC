@@ -25,7 +25,7 @@ SMALL_LINES = 60
 # Identifier fragments intentionally match without word boundaries. (origin: #602 · 2027-01-01)
 ACCESS_WORDS = (
     r"secret|password|passwd|pwd|credential|token|(?:api|access|private)[_ -]?key|"
-    r"auth(?!or(?:s|ed|ing)?(?:\b|_))|bearer|cookie|session|permission|permit|role|admin|privilege|login|"
+    r"auth|bearer|cookie|session|permission|permit|role|admin|privilege|login|"
     r"owner[_ -]?check|(?:allow|deny)[_ -]?list|csrf|cors|encrypt|decrypt|"
     r"signature|hmac|certificate|tls|ssl"
 )
@@ -138,12 +138,12 @@ def checked_git(*args: str) -> str:
 
 def hot_pattern(value: str) -> re.Pattern:
     """Reject invalid component globs. (origin: #602 · 2027-01-01)"""
-    if (any(not (c.isalnum() or c in "_./*?-@ []") for c in value)
-            or ".." in value):
+    if (any(not (c.isalnum() or c in "_./*?-@ ") for c in value)
+            or ".." in value or value != value.strip()):
         raise ValueError("base review config has invalid hot_surfaces")
     anchored = "/" in value
     components = value.strip("/").split("/") if value.strip("/") else []
-    if any(not p or ("**" in p and p != "**") for p in components):
+    if any(not p or p != p.strip() or ("**" in p and p != "**") for p in components):
         raise ValueError("base review config has invalid hot_surfaces")
     components = [p for p in components if p != "."]
     if not components:
@@ -238,12 +238,7 @@ def range_metrics(start: str, head: str, hot: list[re.Pattern]) -> dict:
                 if "\0" in line:
                     raise ValueError("binary or unreadable diff")
                 (additions if line[0] == "+" else removals).append(line[1:])
-                content = line[1:]
-                # Only a standalone Markdown link exempts its HTTPS scheme.
-                if (Path(path).suffix.lower() in {".md", ".markdown"}
-                        and re.fullmatch(r"\s*https://[^\s`<>\"']+\s*", content)):
-                    content = content.replace("https://", "", 1)
-                sensitive |= bool(SENSITIVE_CONTENT.search(content))
+                sensitive |= bool(SENSITIVE_CONTENT.search(line[1:]))
         if (len(additions), len(removals)) != (int(added), int(removed)):
             raise ValueError("unreadable diff lines")
         signature = (path.rsplit("/", 1)[-1], tuple(additions), tuple(removals))

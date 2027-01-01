@@ -1185,6 +1185,7 @@ class ReviewRouteTests(unittest.TestCase):
         examples = (
             "GH_TOKEN", "client_secret", "db_password", "AWS_SECRET_ACCESS_KEY",
             "access_token", "if not user.is_admin", "@login_required",
+            "@author_required", "is_author(user)",
             "dbPasswd", "userPWD", "clientCredential", "apiKey", "private_key",
             "clientAuth", "Bearer", "savedCookie", "userSession", "Permission",
             "isPermitted", "currentRole", "hasPrivilege", "ownerCheck",
@@ -1275,22 +1276,22 @@ class ReviewRouteTests(unittest.TestCase):
                 "pipeline.txt", "build/pipelines/note.txt")
         ] + [
             (path, "hello", False) for path in (
-                "author.py", "authors.py", "authored.py", "authoring.py",
                 "navigate.py", "navigation.py", "nested/reaction.yml")
         ] + [
             (path, "hello", True) for path in (
+                "author.py", "authors.py", "authored.py", "authoring.py",
                 "authorize.py", "authorization.py", "authority.py",
                 "merge_gate.py", "gate.py", "quality-gate")
         ] + [
             ("note.txt", text, False) for text in (
-                "author authors authored authoring", "navigate navigation", "new Widget(x)",
+                "navigate navigation", "new Widget(x)",
                 "node.outerHTML = x", "network_mode: bridge", "cap_drop: [ALL]", "pseudo chmode")
         ] + [
-            ("note.txt", text, True) for text in ("authorize", "authorization", "authority")
+            ("note.txt", text, True) for text in (
+                "author authors authored authoring", "authorize", "authorization", "authority")
         ] + [
-            ("link" + suffix, "https://example.com/guide", expected)
-            for suffix, expected in ((".md", False), (".markdown", False), (".txt", True),
-                                     (".text", True), (".py", True), (".json", True))
+            ("link" + suffix, "https://example.com/guide", True)
+            for suffix in (".md", ".markdown", ".txt", ".text", ".py", ".json")
         ] + [
             ("note.md", text, True) for text in (
                 "fetch('https://example.com')", "https://example.com/authorization",
@@ -1308,6 +1309,15 @@ class ReviewRouteTests(unittest.TestCase):
                 self.assertEqual(result["sensitive"], expected, result)
                 self.routes(result, "full" if expected else "delta", "delta")
                 last = head
+
+    def test_url_only_line_changed_in_markdown_code_block_is_sensitive(self):
+        self.write("note.md", "```\nhttps://example.com/before\n```\n")
+        last = self.commit()
+        self.write("note.md", "```\nhttps://example.com/after\n```\n")
+        self.commit()
+        result = self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last)
+        self.assertTrue(result["sensitive"], result)
+        self.routes(result, "full", "delta")
 
     def test_root_action_and_added_executable(self):
         for path in ("action.yml", "action.yaml"):
@@ -1370,11 +1380,9 @@ class ReviewRouteTests(unittest.TestCase):
             ("@team", "nested/team/note.txt", False),
             ("two words", "nested/two words/note.txt", True),
             ("two words", "nested/twowords/note.txt", False),
-            ("[ab]", "nested/[ab]/note.txt", True),
-            ("[ab]", "nested/a/note.txt", False),
+            ("app/?id?/", "app/[id]/page.tsx", True),
             ("café", "nested/café/note.txt", True),
             ("café", "nested/cafe/note.txt", False),
-            (" ", "nested/ /note.txt", True),
         )
         for pattern, path, expected in cases:
             with self.subTest(pattern=pattern, path=path):
@@ -1387,7 +1395,9 @@ class ReviewRouteTests(unittest.TestCase):
 
     def test_invalid_hot_surface_patterns_fail_closed(self):
         for pattern in ("\t", "\n", "\0", "\x1f", "\x7f", "\x85", "{a,b}", "!docs", "docs\\a",
-                        "../docs", "a/../b", "a//b", "abc**def", "a/**b", "***"):
+                        "../docs", "a/../b", "a//b", "abc**def", "a/**b", "***",
+                        "[ab]", "db/[0-9]*.up", "app/[id]/", " ", "docs/ ",
+                        " docs", "docs ", " docs/", "docs /note.txt", "docs/ note.txt"):
             with self.subTest(pattern=pattern):
                 self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
                 self.write("note.txt", self.base + "\n")

@@ -89,8 +89,8 @@ agents_doc = "AGENTS.md"
 # Hot surfaces also send security to a full re-review on a match.
 # Normalize away . components; . or an empty result means the whole repository.
 # No /: match at any depth; with /: anchor at root. * and ? stay within a component; ** spans components.
-# @, spaces, [ ], and Unicode letters are literal; control characters, .., and backslash are invalid.
-# ** must occupy a whole component; invalid patterns force full review.
+# @, inner spaces, and Unicode letters are literal; leading/trailing whitespace in entries or components is invalid.
+# ** must occupy a whole component; .. is invalid. Any other character, such as [ ] ( ) +, is invalid and forces full review on every re-review; use ? in its place.
 hot_surfaces = []
 
 # --- Key source paths (where the specialists do their work) ---
