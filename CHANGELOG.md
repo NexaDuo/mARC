@@ -8,6 +8,39 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [27.1.1] - 2027-01-01
+
+### Added
+- `ci_wait.py` waits once, silently, for the checks of an exact commit and
+  returns only the final result: green, red with the failed job and step, error,
+  superseded commit or deadline. No checks, or only skipped ones, are never
+  green. A failed or cancelled run stays red until it is re-run, even if a newer
+  run passed. On Codex CLI 0.180.0, waits of 400 s and 700 s each took one
+  model-visible call. Longer waits, Copilot CLI and native Windows were not
+  measured or tested (#601).
+- `review_checks.py route` tells each reviewer whether a re-review covers the
+  whole PR or only the new changes. Sensitive changes, a previous `BLOCK` or
+  anything unreadable mean a full review for the reviewer concerned or for both.
+  It is a heuristic: reviewers still read every changed line. The limits of 5 files
+  and 60 lines are a starting value, and the saving has not been measured (#602).
+- The engineering director keeps one wake-up about 45 minutes ahead while work
+  that the owner switched on is active and has not expired. It re-arms after a stop
+  or resume and honours an order to stop only the watcher or only the wake-up. A
+  one-shot about 4 minutes ahead reached an idle Claude Code session; a 45 minute
+  or overnight run is unproven, delivery on Antigravity was not tested, and no
+  native scheduler was verified for Codex or Copilot CLI. The wake-up is not
+  claimed to keep a session alive (#603).
+
+### Changed
+- `@sec` and `@rev` start together only when the full scope is delivered and CI is
+  green at the exact commit, instead of as soon as the PR opens. Both verdicts are
+  still required at the final commit; the merge gate is unchanged. The bundled task
+  pipeline still reviews right after opening the PR (#602, follow-up #604).
+- `hot_surfaces` in `team.toml` also sends security to a full re-review. Entries
+  without `/` match at any depth, and an invalid pattern forces full reviews;
+  `docs/team.toml.example` documents the syntax (#602).
+- Writers use `ci_wait.py` instead of `gh run watch` (#601).
+
 ## [26.12.30.1] - 2026-12-30
 
 ### Fixed
