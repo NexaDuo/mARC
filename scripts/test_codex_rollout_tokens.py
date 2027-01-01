@@ -226,6 +226,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(fc("write_stdin", {"session_id": 3, "chars": ""}), "poll")
         self.assertNotEqual(fc("write_stdin", {"session_id": 3, "chars": "\u0003"}), "poll")
         self.assertEqual(fc("exec_command", {"cmd": "gh run watch 123"}), "poll")
+        self.assertEqual(fc("exec_command", {"cmd": "python3 ci_wait.py --sha " + "a" * 40}), "poll")
 
     def test_compound_sleep_not_counted_as_poll_turn(self):
         r = Rollout()

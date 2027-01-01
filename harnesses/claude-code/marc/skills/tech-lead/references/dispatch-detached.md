@@ -4,7 +4,7 @@ synchronous form in [dispatch-routing.md](dispatch-routing.md) and then poll it.
 ```bash
 python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" start \
   --role dev --prompt-file <scratch>/spec.md --timeout 3600   # prints {"job_id":...}
-python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" wait <job_id> --timeout 25
+python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/dispatch_agent.py" wait <job_id> --timeout 3600
 ```
 Write the spec to a session scratch dir outside the working tree, mode `0600`, and
 pass `--prompt-file`: `--prompt` puts the whole spec in the process list, and a
@@ -34,12 +34,12 @@ git common dir (`<git-common-dir>/marc/jobs/`), so it is shared by all worktrees
 and never dirties `git status`; from outside the clone, pass `wait --store <dir>`
 (the directory two levels above `result_path`).
 
-**Sandboxed hosts (Codex):** escalate only the `start` call (and the synchronous
+**Sandboxed hosts (Codex):** escalate the `start` call (and the synchronous
 form, which also launches another agent CLI), one call at a time: `exec_command`
 with `sandbox_permissions: "require_escalated"` and a justification. Under Codex's
 `workspace-write` sandbox the git dir is read-only, so a sandboxed `start` exits
 `2` with "Read-only file system", and a runner spawned inside the sandbox dies
-when the sandbox exits. Run `wait` sandboxed, without escalation: liveness is a
+when the sandbox exits. Run dispatch `wait` sandboxed, without escalation: liveness is a
 file lock, not a pid lookup, so it reports `running` correctly from inside the
 sandbox. Never persist an approval for a bare `python3` (or `python3 <anything>`)
 prefix, since that allows every Python command. If a persisted rule is used at
@@ -67,16 +67,55 @@ the cancellation command's bound. (origin: #496 · 2026-12-28)
 - **Collect detached dispatches with `wait`, never with a polling loop.** Fan out
   with several `start` calls, then issue one `wait` over all job ids (`--any` to
   react to the first finisher). On exit `75`, issue the same `wait` again. Do not
-  `sleep`, send empty `write_stdin` polls, run `gh ... --watch`, or read specialist
+  `sleep`, send short repeated empty `write_stdin` polls, run `gh ... --watch`, or read specialist
   transcripts or session logs to check progress: each of those re-sends your
-  whole context and yields no information. Keep each `wait --timeout` below the
-  host's tool-call yield, so the call returns on its own with a status instead of
-  leaving a backgrounded session to poll. On Codex `exec_command`, set
-  `yield_time_ms` to `30000` (the maximum) and use `wait --timeout 25`. What this
-  does not change: `--timeout` on `start` bounds the specialist's wall clock, not
-  its tokens or tool calls, and a long job still costs one `wait` turn per
-  timeout window. (origin: #352 · 2026-10-14)
+  whole context and yields no information. `--timeout` on `start` bounds the
+  specialist's wall clock, not its tokens or tool calls. (origin: #352 · 2026-10-14)
+  Superseded only for empty `write_stdin` and the short wait/yield limit:
+  one long empty `write_stdin` on a running wait is the cheap form; set the wait's
+  `--timeout` to the real deadline and hold it with the exec script below,
+  whose yield exceeds that deadline. Start several, one wait, never a polling
+  loop. (origin: #601 · 2027-01-01)
 <!-- /rules:origin-required -->
+
+#### Waiting for CI or a job: one call
+
+For the exact pushed commit, run once:
+```bash
+python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/ci_wait.py" --sha <40-hex> --pr <N> --timeout 1800
+```
+Optional `--repo owner/name`, `--interval SECONDS` (minimum 5) and `--json`.
+Silent until the final result: `0` green; `1` red (including merge conflict);
+`2` error/usage; `3` SHA superseded (prints the new HEAD); `75` deadline reached
+with checks unfinished, including no checks found. For a detached job use
+`dispatch_agent.py wait <job_id> --timeout <real-deadline-seconds>` instead.
+
+Measured 2027-01-01; versions may differ:
+
+| Host | One-call wait behavior and measured cost |
+| --- | --- |
+| Codex CLI 0.180.0 | `exec_command` returns after at most 30 s; empty `write_stdin` may wait up to 300 s. One `exec` script can hold both in a loop. A 400 s command took 1 model-visible call; a 100 s command split into separate calls took 2. |
+| Claude Code | Run once with the Bash tool's `run_in_background`; exit wakes the session. 1 call plus the wake-up turn. Do not read the output file meanwhile. A foreground call is capped at 600 s. |
+| Antigravity 1.6.7 | `run_command` waits at most 10 s, then backgrounds the command and wakes the agent on exit. A 75 s command took 1 call, no status polling. Leave NotificationTimeoutSeconds unset or above the wait's timeout. |
+| Copilot CLI | Not measured. |
+
+Codex exec script (set the exec-level yield above the wait's own `--timeout`):
+```js
+// @exec: {"yield_time_ms":600000}
+let r = await tools.exec_command({cmd: "<wait command>", yield_time_ms: 30000});
+while (r.session_id != null) {
+  r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 300000});
+}
+text({output: r.output, exit_code: r.exit_code});
+```
+Waits longer than 400 s in one call were not measured. If exec yields early,
+continue with one long `functions.wait`; expect about one extra turn per yield.
+Without the exec script tool: one turn for the first 30 s plus one per 300 s,
+so a 15 minute wait costs about 4 turns.
+
+Network: `gh` has no network in the default `workspace-write` sandbox
+(measured: connection error). `ci_wait.py` needs the same one-call escalation as
+`start`; where escalation is refused, the operator on another host waits.
 
 **Job retention (#356).** Each `start` opportunistically prunes known
 terminal job directories with an unlocked job lock and a result older than

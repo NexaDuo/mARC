@@ -154,6 +154,7 @@ def classify_call(p: dict) -> str:
         if not re.search(r'"chars"\s*:\s*"[^"]', text):
             return "poll"
     t = text.lower().replace("\\\\", "/").replace("\\", "/")
+    if "ci_wait.py" in t: return "poll"
     if "dispatch_agent.py" in t and "--help" not in t:
         return "dispatch"
     if is_pure_wait(_shell_command(raw)) or re.search(r"\bgh\s+(run|pr)\s+(watch|checks\b.*--watch)", t):
