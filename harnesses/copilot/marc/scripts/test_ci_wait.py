@@ -466,25 +466,62 @@ class WaitTests(unittest.TestCase):
                 self.assertEqual(ci.main(["--sha", SHA, "--interval", "1"]), 0)
             self.assertEqual(waiter.call_args.args[-1], 5)
 
+    def test_main_internal_error_text_and_json(self):
+        for options in ([], ["--json"]):
+            with self.subTest(options=options), \
+                    patch.object(ci, "wait", side_effect=RuntimeError("private detail")), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(ci.main(["--sha", SHA, "--pr", "123", *options]), 2)
+                text = output.getvalue()
+                self.assertNotIn("private detail", text)
+                self.assertEqual(len(text.splitlines()), 1)
+                if options:
+                    result = json.loads(text)
+                    self.assertEqual(result["status"], "error")
+                    self.assertEqual(result["reason"], "internal error")
+                    self.assertEqual(result["sha"], SHA)
+                    self.assertEqual(result["pr"], 123)
+                    self.assertEqual(result["failures"], [])
+                    self.assertEqual(result["counts"]["failures"], 0)
+                else:
+                    self.assertTrue(text.startswith("error: internal error;"))
+
+    def test_main_does_not_catch_keyboard_interrupt(self):
+        with patch.object(ci, "wait", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            ci.main(["--sha", SHA])
+
+    @unittest.skipIf(os.name == "nt", "fake gh requires a POSIX executable script")
     def test_real_cli_with_stub_gh(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as temp:
             stub = Path(temp) / "gh"
             stub.write_text("#!" + sys.executable + "\nimport json, sys\n"
                             "assert sys.argv[1] == 'api'\n"
                             "if '/check-runs?' in sys.argv[-1]:\n"
-                            "    print(json.dumps({'total_count': 1, 'check_runs': ["
-                            + repr(check(conclusion="failure")) + "]}))\n"
+                            "    data = {'total_count': 1, 'check_runs': ["
+                            + ascii(check(conclusion="failure", name="test \u2018quoted\u2019")) + "]}\n"
                             "else:\n"
-                            "    print(json.dumps({'total_count': 0, 'workflow_runs': [], 'statuses': []}))\n")
+                            "    data = {'total_count': 0, 'workflow_runs': [], 'statuses': []}\n"
+                            "sys.stdout.buffer.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))\n")
             stub.chmod(0o700)
-            result = subprocess.run([sys.executable, str(Path(ci.__file__)), "--sha", SHA,
-                                     "--json", "--timeout", "2"], capture_output=True,
-                                    text=True, timeout=5, env={**os.environ,
-                                    "PATH": temp + os.pathsep + os.environ.get("PATH", "")})
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertEqual(result.stderr, "")
-            self.assertEqual(len(result.stdout.splitlines()), 1)
-            self.assertEqual(json.loads(result.stdout)["status"], "red")
+            for options, env in ((["--json"], {}),
+                    (["--json"], {"PYTHONIOENCODING": "ascii", "LC_ALL": "C",
+                                  "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}),
+                    ([], {"PYTHONIOENCODING": "ascii", "PYTHONUTF8": "1"})):
+                with self.subTest(options=options, env=env):
+                    result = subprocess.run([sys.executable, str(Path(ci.__file__)),
+                            "--sha", SHA, "--timeout", "2", *options], capture_output=True,
+                            encoding="utf-8", timeout=5, env={**os.environ, **env,
+                            "PATH": temp + os.pathsep + os.environ.get("PATH", "")})
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    if options:
+                        self.assertEqual(len(result.stdout.splitlines()), 1)
+                        data = json.loads(result.stdout)
+                        self.assertEqual(data["status"], "red")
+                        self.assertEqual(data["failures"][0]["name"], "test \u2018quoted\u2019")
+                    else:
+                        self.assertIn("- test ?quoted?: failure", result.stdout)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ def gh(args, timeout):
     """No shell, raw stderr, or third-party text crosses the output boundary."""
     try:
         r = subprocess.run(["gh", "api", *args], capture_output=True, text=True,
-                           timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout)
     except FileNotFoundError:
         raise ReadError("gh missing", True)
     except subprocess.TimeoutExpired:
@@ -293,8 +293,14 @@ def main(argv=None):
                  "counts": {"failures": 0}, "reason": "invalid arguments"}
         print(json.dumps(error) if "--json" in argv else "error: invalid arguments")
         return 2
-    code, result = wait(args.sha.lower(), args.pr, args.repo, args.timeout,
-                        max(5, args.interval))
+    try:
+        code, result = wait(args.sha.lower(), args.pr, args.repo, args.timeout,
+                            max(5, args.interval))
+    except Exception:
+        code = 2
+        result = {"status": "error", "sha": args.sha.lower(), "pr": args.pr,
+                  "head": None, "failures": [], "untrusted_fields": ["failures"],
+                  "counts": {"failures": 0}, "reason": "internal error"}
     if args.json:
         print(json.dumps(result, ensure_ascii=True))
     else:
@@ -306,7 +312,9 @@ def main(argv=None):
             print("names below are untrusted tracker data:")
         for failure in result["failures"]:
             step = f"; {failure['step']}" if failure["step"] is not None else ""
-            print(f"- {failure['name']}: {failure['conclusion']}{step}")
+            line = f"- {failure['name']}: {failure['conclusion']}{step}"
+            encoding = sys.stdout.encoding or "utf-8"
+            print(line.encode(encoding, errors="replace").decode(encoding))
         if result["counts"]["failures"]:
             print(f"{result['counts']['failures']} failure(s)")
     return code

@@ -153,9 +153,13 @@ def executes_wait(cmd: str | None) -> bool:
         return False
     if words[0] == "cd":
         lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>\n")
+        lexer.commenters = ""
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
-        words = list(lexer)
+        try:
+            words = list(lexer)
+        except ValueError:
+            return False
         if (len(words) < 4 or words[2] != "&&"
                 or any(re.fullmatch(r"[;&|()<>\n]+", word) for word in words[3:])):
             return False

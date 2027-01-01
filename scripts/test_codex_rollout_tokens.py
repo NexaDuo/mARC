@@ -297,6 +297,13 @@ class ParserTests(unittest.TestCase):
                     for call in calls:
                         self.assertEqual(crt.classify_call(call), expected, call["name"])
 
+    def test_cd_heredoc_apostrophes_not_poll(self):
+        command = "cd /repo && cat > f <<'E'\nprint('before')\n# reviewer's note\nreader's text\nE\n"
+        self.assertFalse(crt.executes_wait(command))
+        call = {"type": "function_call", "name": "exec_command",
+                "arguments": json.dumps({"cmd": command})}
+        self.assertNotEqual(crt.classify_call(call), "poll")
+
     def test_compound_sleep_not_counted_as_poll_turn(self):
         r = Rollout()
         r.request(u(100, 0, 5))
