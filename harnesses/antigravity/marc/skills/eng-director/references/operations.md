@@ -6,6 +6,16 @@ Use the mandate and target mapping from the operating contract.
 
 ## Resume checklist
 
+<!-- rules:origin-required -->
+Read the checkpoint; if work is active as defined in
+[Director wake-up](#director-wake-up), re-arm the wake-up before this checklist,
+then read downtime owner decisions and restore the watcher under its singleton,
+identity and cursor rules before the remaining checks, skipping any component the
+owner stopped. Item 3 reconciles other
+authorized schedules.
+(origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
+
 On each coordination resumption, reconcile these four sources before declaring
 operations restored. Missing evidence stays explicitly unknown; do not block
 independent checks because a source is unavailable.
@@ -191,6 +201,78 @@ consumer's opted-in watcher; without a working check (no watcher, failed check),
 treat queue state as unknown per Prerequisite failures and re-check on the
 director's next ready-queue read instead of suppressing indefinitely.
 (origin: #415 · 2026-11-24)
+<!-- /rules:origin-required -->
+
+## Director wake-up
+
+<!-- rules:origin-required -->
+A host ended a director session and its background tasks after about an idle
+hour, leaving teams unsupervised. That interval came from logs, not documentation;
+in-session schedules did not prevent it. This wake-up restores supervision while
+the session lives; never claim it keeps a session alive, overnight or otherwise.
+(origin: #603 · 2027-01-01)
+
+**Active work** means a checkpoint record with all three: a reference to the
+owner's order that switched it on, an absolute expiry date and time still in the
+future, and no off mark. A finish condition is optional and additional. Anything
+else is not active: no record, no expiry, expired, or marked off. Never arm for
+work that is not active, on resume or otherwise; if only the expiry is missing,
+ask the owner for one. An owner order to stop only the watcher or only the wake-up
+is a separate component-off mark: the work stays active, every rule in this
+skill, including the resume steps, skips that component, one already armed is
+stopped or cancelled, and only the owner lifts the mark. Do no discovery, backlog triage or new work; the #123/#153
+rejection of cadence automation stands. (origin: #603 · 2027-01-01)
+
+While any work is active, keep exactly one one-shot wake-up, shared by all active
+work, about 45 minutes ahead in the conversation's native scheduler. List first,
+record its ID in the checkpoint, and read the actual next run time from the
+scheduler's answer. Put each active work's reference and expiry in the wake-up's
+own prompt, with any component-off mark. In cron, `*/45` fires at minutes 0 and 45, not every 45 minutes;
+recurring jobs may arrive late. Never use OS cron, a systemd timer or a Windows
+scheduled task for this wake-up. (origin: #603 · 2027-01-01)
+
+At each wake, in order:
+1. Read the checkpoint. If no work is active, stand down and stop. If it is missing or cannot be read, use the references and expiries in the wake-up's prompt instead and tell the owner in this turn. (origin: #603 · 2027-01-01)
+2. Re-arm the next wake-up; the one that fired is already gone. (origin: #603 · 2027-01-01)
+3. Read new owner decisions and record any stop or off order. For work still active, verify the watcher by heartbeat or last successful observation; if gone, re-arm it under Watcher and coordinator health below. (origin: #603 · 2027-01-01)
+4. Check teams and quota with the cheapest existing checks. (origin: #603 · 2027-01-01)
+5. If nothing changed, end the turn with no text. Write only for an exception, a decision or material progress. (origin: #603 · 2027-01-01)
+
+A notice that the watcher or wake-up ended, failed or was killed means re-arm
+that component now while its work is active, even if the exit looks expected. The
+exceptions are a stop by the director or the owner, and the normal firing of the
+one-shot, which step 2 handles. After three consecutive watcher starts without a
+successful observation, stop restarting it on notices, report the exception, keep
+the wake-up and try at most once per wake. (origin: #603 · 2027-01-01)
+
+After a stop, restart, resume or context loss, read the checkpoint. If work is
+active, re-arm the wake-up before the resume checklist. Then read owner decisions
+from the downtime, restore the watcher under the singleton, identity and cursor
+rules of Watcher and coordinator health, and finish the checklist. If the
+checkpoint is missing or cannot be read, arm nothing and ask the owner right away. Assume
+earlier in-session schedules are gone until the list shows them.
+(origin: #603 · 2027-01-01)
+
+Stand down, for each work that finished, expired or was switched off: first mark
+it off in the checkpoint with the reason, so no later resume re-arms it. Then stop
+its watcher by verified identity, unless other active work still uses it. Cancel
+the wake-up by its recorded ID, including one just armed; if other work is still
+active, arm one replacement without the ended work in its prompt. List again, verify the
+result and report a failed cancellation. Leave every other authorized schedule or
+watcher alone. (origin: #603 · 2027-01-01)
+
+Harness support, labelled by evidence:
+
+| Harness | Support | Evidence |
+| --- | --- | --- |
+| Claude Code | Native in-conversation scheduler: `CronCreate` one-shot, `CronList`, `CronDelete`; session-only, idle delivery | Observed on 2.1.355 about 4 minutes ahead, delivered idle with a background task running; 45 minutes and overnight unproven |
+| Antigravity | A `schedule` tool with a one-shot duration timer is listed | Presence seen in 1.6.7; delivery not tested |
+| Codex | No native in-conversation scheduler verified | Once the turn ends, nothing inside the session wakes it. An outside sender may reach an idle thread via `codex queue` (capability notes above); that is not a self wake-up |
+| Copilot CLI | Not verified | No observation |
+
+Without a scheduler, tell the owner plainly that supervision stops when the
+session goes idle and let them choose; do not simulate one with a polling loop.
+(origin: #603 · 2027-01-01)
 <!-- /rules:origin-required -->
 
 ## Watcher and coordinator health

@@ -65,8 +65,11 @@ entry to remove. A `--resume` warning with exit 0 is still only `enqueued`.
   name under `${CODEX_HOME:-~/.codex}/sessions` (or `--transcript`). Local server
   only: `plan` refuses any other `--server`. Remote is a candidate, not supported:
   a remote thread leaves no local transcript, so nothing could ever be observed.
-- Claude Code: no external sender; a native in-conversation scheduler is
-  `unknown` unless proven in the session. Use `unsupported` honestly.
+<!-- rules:origin-required -->
+- Claude Code: this adapter has no external sender, so scheduled reviews stay
+  `unsupported`. The in-conversation scheduler has been observed only for the
+  [Director wake-up](operations.md#director-wake-up). (origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
 - OS clocks (cron, systemd timer, `schtasks`) are candidates: lines are printed
   (print only), none has been installed or run. POSIX lines use shell quoting
   and the `--timezone` (`CRON_TZ`, systemd `OnCalendar` suffix); the Windows line

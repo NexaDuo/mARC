@@ -18,6 +18,14 @@ including multiple teams in one repository.
 
 ## Minimal sequence
 
+<!-- rules:origin-required -->
+On resume, read the checkpoint; if it records active work (owner order, future
+expiry, no off mark), re-arm the wake-up first, then read downtime owner decisions
+and restore the watcher before the rest of the checklist, skipping any component
+the owner stopped; see
+[Director wake-up](references/operations.md#director-wake-up). (origin: #603 · 2027-01-01)
+<!-- /rules:origin-required -->
+
 1. Establish the operating picture (workspace AGENTS.md/CLAUDE.md, approved
    registry or session-only inventory). Read
    [entry detail](references/entry-detail.md) for the steps and the contact
