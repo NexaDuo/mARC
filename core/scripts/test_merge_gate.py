@@ -1055,5 +1055,606 @@ class ReviewChecksTests(unittest.TestCase):
             self.assertFalse(over.exists())
 
 
+class ReviewRouteTests(unittest.TestCase):
+    """Routing fixtures use actual trees, modes, histories and NUL paths."""
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "fixture")
+        self.git("config", "user.email", "fixture@example.test")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+
+    def git(self, *args):
+        import subprocess
+        return subprocess.check_output(["git", "-C", str(self.repo), *args],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+
+    def write(self, path, data):
+        dest = self.repo / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "--allow-empty", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def configure_base(self, data, path=".agents/team.toml"):
+        self.write(path, data)
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+
+    def route(self, cwd=None, **overrides):
+        import subprocess
+        import review_checks as rc
+        args = dict(base_ref="base", base_sha=self.base, head_sha=self.git("rev-parse", "HEAD"),
+                    sec_full=self.base, sec_last=self.base, sec_verdict="PASS",
+                    rev_full=self.base, rev_last=self.base, rev_verdict="PASS")
+        args.update(overrides)
+        command = [sys.executable, "-I", rc.__file__, "route"]
+        for key, value in args.items():
+            command += ["--" + key.replace("_", "-"), value]
+        run = subprocess.run(command, cwd=cwd or self.repo, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def routes(self, result, sec="delta", rev="delta"):
+        self.assertEqual((result["sec"]["route"], result["rev"]["route"]), (sec, rev), result)
+
+    def test_small_and_each_verdict_combination(self):
+        self.write("note.txt", "hello\n")
+        head = self.commit()
+        for sec in ("PASS", "ADVISE", "BLOCK"):
+            for rev in ("PASS", "ADVISE", "BLOCK"):
+                with self.subTest(sec=sec, rev=rev):
+                    result = self.route(sec_verdict=sec, rev_verdict=rev)
+                    self.routes(result, "full" if sec == "BLOCK" else "delta",
+                                "full" if rev == "BLOCK" else "delta")
+                    self.assertEqual(result["head_sha"], head)
+                    self.assertEqual(result["sec"]["delta_from"], self.base)
+                    self.assertEqual(result["counts"], {"files": 1, "lines": 1})
+                    self.assertTrue(result["small"])
+                    self.assertFalse(result["sensitive"])
+
+    def test_large_by_files(self):
+        for index in range(6):
+            self.write(f"note{index}.txt", f"line {index}\n")
+            if index == 4:
+                self.commit()
+                self.routes(self.route())
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"]["files"], 6)
+
+    def test_large_by_lines_and_exact_limits(self):
+        self.write("note.txt", "line\n" * 60)
+        self.commit()
+        self.routes(self.route())
+        self.write("note.txt", "line\n" * 61)
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"]["lines"], 61)
+
+    def test_mirrors_count_once_but_all_paths_are_sensitive(self):
+        for directory in ("source", "a", "b", "c", "d", "skills"):
+            self.write(f"{directory}/example.md", "hello\n" * 40)
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "delta")
+        self.assertEqual(result["counts"], {"files": 1, "lines": 40})
+        self.routes(self.route(rev_verdict="BLOCK"), "full", "full")
+
+    def test_same_basename_group_over_six_counts_every_file(self):
+        for index in range(7):
+            self.write(f"d{index}/note.txt", "hello\n")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"], {"files": 7, "lines": 7})
+
+    def test_unrelated_identical_removals_do_not_collapse(self):
+        for index in range(40):
+            self.write(f"note{index}.txt", "discard\nkeep\n")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        for index in range(40):
+            self.write(f"note{index}.txt", "keep\n")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertEqual(result["counts"], {"files": 40, "lines": 40})
+
+    def test_mirror_sequences_must_match_both_sides(self):
+        self.write("a/note.txt", "first\n")
+        self.write("b/note.txt", "second\n")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        self.write("a/note.txt", "same\n")
+        self.write("b/note.txt", "same\n")
+        self.commit()
+        self.assertEqual(self.route()["counts"], {"files": 2, "lines": 4})
+
+    def test_access_identifier_fragments_on_both_diff_sides(self):
+        examples = (
+            "GH_TOKEN", "client_secret", "db_password", "AWS_SECRET_ACCESS_KEY",
+            "access_token", "if not user.is_admin", "@login_required",
+            "@author_required", "is_author(user)",
+            "dbPasswd", "userPWD", "clientCredential", "apiKey", "private_key",
+            "clientAuth", "Bearer", "savedCookie", "userSession", "Permission",
+            "isPermitted", "currentRole", "hasPrivilege", "ownerCheck",
+            "allow_list", "deny-list", "checkCsrf", "enableCors", "encryptData",
+            "decryptData", "checkSignature", "verifyHmac", "Certificate", "TLS", "SSL",
+            "privileged: true", "hostPath: /var/run", "docker.sock",
+        )
+        last = self.base
+        for text in examples:
+            with self.subTest(text=text):
+                self.write("lib/plain.txt", text + "\n")
+                head = self.commit()
+                self.routes(self.route(sec_full=last, sec_last=last,
+                                       rev_full=last, rev_last=last), "full", "delta")
+                self.write("lib/plain.txt", "ordinary prose\n")
+                removed = self.commit()
+                self.routes(self.route(sec_full=head, sec_last=head,
+                                       rev_full=head, rev_last=head), "full", "delta")
+                last = removed
+
+    def test_additional_sensitive_paths_in_real_trees(self):
+        paths = (
+            "infra/docker-compose.yml", "infra/myCompose.YAML", "infra/compose.ycustomml",
+            ".env", ".env.local",
+            "CODEOWNERS", ".npmrc", ".pypirc", ".netrc", "nested/.tool/options",
+            "certs/site.PEM", "certs/site.key", "certs/site.crt", "certs/site.p12",
+            "server/site.conf", "scripts/custom_gate.py", "scripts/marker_detection.py",
+            "scripts/pre_hook.py", "scripts/guard.py", "scripts/dispatch.js",
+            "scripts/trust.rb", "scripts/claim.py", "scripts/release.py",
+        )
+        last = self.base
+        for path in paths:
+            with self.subTest(path=path):
+                self.write(path, "ordinary prose\n")
+                self.commit()
+                self.routes(self.route(sec_full=last, sec_last=last,
+                                       rev_full=last, rev_last=last), "full", "delta")
+                last = self.git("rev-parse", "HEAD")
+
+    def test_plain_documentation_can_be_non_sensitive(self):
+        self.write("docs/guide.md", "A short guide to writing clear prose.\n")
+        self.commit()
+        result = self.route()
+        self.routes(result)
+        self.assertFalse(result["sensitive"])
+
+    def test_sensitive_paths_and_content_patterns(self):
+        import review_checks as rc
+        for path in (".github/workflows/check.yml", "RUN.SH", "Dockerfile", "infra/main.tf",
+                     "AGENTS.md", "CLAUDE.md", "hooks/check.py", ".mcp.json", "plugin.json",
+                     "settings.json", "team.toml", "package.json", "Cargo.lock", "db/001.SQL",
+                     "lib/AUTH.py", "lib/session.py", "secrets/data", "credential.txt",
+                     "token.py", "crypto/key.py", "permission.py", "security.py",
+                     ".gitattributes", ".gitmodules", "merge_gate.py", "ff_gate.py",
+                     "review_checks.py", "release_gate.py"):
+            with self.subTest(path=path):
+                self.assertTrue(rc.SENSITIVE_PATH.search(path))
+        for text in ("subprocess.run(x)", "os.system(x)", "eval(x)", "exec(x)",
+                     "pickle.loads(x)", "deserialize(x)", "requests.get(x)", "fetch(x)",
+                     "curl x", "password=x", "verify=False", "--no-verify"):
+            with self.subTest(text=text):
+                self.assertTrue(rc.SENSITIVE_CONTENT.search(text))
+        self.write("lib/auth.py", "hello\n")
+        self.commit()
+        self.routes(self.route(), "full", "delta")
+
+    def test_added_and_removed_sensitive_content(self):
+        self.write("note.txt", "subprocess.run(command)\n")
+        sensitive_head = self.commit()
+        self.routes(self.route(), "full", "delta")
+        self.write("note.txt", "hello\n")
+        self.commit()
+        result = self.route(sec_full=sensitive_head, sec_last=sensitive_head,
+                            rev_full=sensitive_head, rev_last=sensitive_head)
+        self.routes(result, "full", "delta")
+
+    def test_routing_sensitivity_corrections(self):
+        cases = [
+            ("note.txt", text, True) for text in (
+                "spawnSync(x)", "execSync(x)", "spawnFile(x)", "execFileSync(x)",
+                "popenSync(x)", "new Function(x)", "node.innerHTML = x",
+                "dangerouslySetInnerHTML=x", "network_mode: host", 'network_mode: "host"',
+                "hostNetwork: true", "cap_add: [ALL]", "sudo tool", "chmod 755 tool",
+                "--dangerously-skip-checks")
+        ] + [
+            (path, "hello", True) for path in (
+                "action.yml", "action.yaml", "nested/action.yml", "nested/action.yaml",
+                "pipeline.txt", "build/pipelines/note.txt")
+        ] + [
+            (path, "hello", False) for path in (
+                "navigate.py", "navigation.py", "nested/reaction.yml")
+        ] + [
+            (path, "hello", True) for path in (
+                "author.py", "authors.py", "authored.py", "authoring.py",
+                "authorize.py", "authorization.py", "authority.py",
+                "merge_gate.py", "gate.py", "quality-gate")
+        ] + [
+            ("note.txt", text, False) for text in (
+                "navigate navigation", "new Widget(x)",
+                "node.outerHTML = x", "network_mode: bridge", "cap_drop: [ALL]", "pseudo chmode")
+        ] + [
+            ("note.txt", text, True) for text in (
+                "author authors authored authoring", "authorize", "authorization", "authority")
+        ] + [
+            ("link" + suffix, "https://example.com/guide", True)
+            for suffix in (".md", ".markdown", ".txt", ".text", ".py", ".json")
+        ] + [
+            ("note.md", text, True) for text in (
+                "fetch('https://example.com')", "https://example.com/authorization",
+                "https://example.com --dangerously-skip-checks")
+        ]
+        last = self.base
+        for index, (path, text, expected) in enumerate(cases):
+            with self.subTest(path=path, text=text):
+                # A new directory isolates each case without changing its basename.
+                dest = f"case{index}/{path}"
+                self.write(dest, text + "\n")
+                head = self.commit()
+                result = self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last)
+                self.assertEqual(result["status"], "computed", result)
+                self.assertEqual(result["sensitive"], expected, result)
+                self.routes(result, "full" if expected else "delta", "delta")
+                last = head
+
+    def test_url_only_line_changed_in_markdown_code_block_is_sensitive(self):
+        self.write("note.md", "```\nhttps://example.com/before\n```\n")
+        last = self.commit()
+        self.write("note.md", "```\nhttps://example.com/after\n```\n")
+        self.commit()
+        result = self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last)
+        self.assertTrue(result["sensitive"], result)
+        self.routes(result, "full", "delta")
+
+    def test_root_action_and_added_executable(self):
+        for path in ("action.yml", "action.yaml"):
+            last = self.git("rev-parse", "HEAD")
+            self.write(path, "hello\n")
+            self.commit()
+            self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last),
+                        "full", "delta")
+        last = self.git("rev-parse", "HEAD")
+        self.write("plain", "hello\n")
+        normal = self.commit()
+        self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last))
+        self.write("executable", "hello\n")
+        (self.repo / "executable").chmod(0o755)
+        self.commit()
+        self.routes(self.route(sec_full=normal, sec_last=normal, rev_full=normal, rev_last=normal),
+                    "full", "delta")
+
+    def test_base_hot_surfaces_exact_directory_glob_and_fallback(self):
+        self.configure_base('[review]\nhot_surfaces=["note.txt", "docs/", "*.data"]\n',
+                            ".claude/team.toml")
+        last = self.base
+        for path in ("note.txt", "docs/note.txt", "sample.data"):
+            self.write(path, path + "\n")
+            self.commit()
+            self.routes(self.route(sec_full=last, sec_last=last, rev_full=last, rev_last=last),
+                        "full", "delta")
+            last = self.git("rev-parse", "HEAD")
+
+    def test_hot_surface_component_globs_and_normalization(self):
+        cases = (
+            ("./Docs/", "docs/a.txt", True),
+            ("./Docs/", "docs/line\nname.txt", True),
+            ("/docs/*", "docs/deep/a.txt", True),
+            ("src/pay*nt?/", "src/payments/a.txt", True),
+            ("src/*/note.?xt", "src/one/note.txt", True),
+            ("src/*/note.?xt", "src/one/two/note.txt", False),
+            ("**/payments/**", "payments/x.txt", True),
+            ("**/payments/**", "src/payments/x.txt", True),
+            ("**/ledger/**", "ledger", True),
+            ("**/balance/**/**", "balance", True),
+            ("**", "root.txt", True),
+            ("src/**/note.txt", "src/note.txt", True),
+            ("src/**/note.txt", "src/one/two/note.txt", True),
+            ("docs/note.txt", "other/docs/note.txt", False),
+            ("src/.", "src/note.txt", True),
+            ("././src", "src/note.txt", True),
+            ("src/.", "other/src/note.txt", False),
+            ("././src", "other/src/note.txt", False),
+            (".", "any/depth/note.txt", True),
+            ("././", "any/depth/note.txt", True),
+            ("", "any/depth/note.txt", True),
+            ("/", "any/depth/note.txt", True),
+            ("*.ledger", "nested/book.ledger", True),
+            ("*.ledger", "nested/book.txt", False),
+            ("payments", "nested/payments/note.txt", True),
+            ("payments", "nested/repayments/note.txt", False),
+            ("/payments", "nested/payments/note.txt", False),
+            ("@team", "nested/@team/note.txt", True),
+            ("@team", "nested/team/note.txt", False),
+            ("two words", "nested/two words/note.txt", True),
+            ("two words", "nested/twowords/note.txt", False),
+            ("app/?id?/", "app/[id]/page.tsx", True),
+            ("café", "nested/café/note.txt", True),
+            ("café", "nested/cafe/note.txt", False),
+        )
+        for pattern, path, expected in cases:
+            with self.subTest(pattern=pattern, path=path):
+                self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
+                self.write(path, self.base + "\n")
+                self.commit()
+                result = self.route()
+                self.assertEqual(result["status"], "computed", result)
+                self.routes(result, "full" if expected else "delta", "delta")
+
+    def test_invalid_hot_surface_patterns_fail_closed(self):
+        for pattern in ("\t", "\n", "\0", "\x1f", "\x7f", "\x85", "{a,b}", "!docs", "docs\\a",
+                        "../docs", "a/../b", "a//b", "abc**def", "a/**b", "***",
+                        "[ab]", "db/[0-9]*.up", "app/[id]/", " ", "docs/ ",
+                        " docs", "docs ", " docs/", "docs /note.txt", "docs/ note.txt"):
+            with self.subTest(pattern=pattern):
+                self.configure_base('[review]\nhot_surfaces=' + json.dumps([pattern]) + '\n')
+                self.write("note.txt", self.base + "\n")
+                self.commit()
+                result = self.route()
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
+
+    def test_pr_cannot_remove_base_hot_surface(self):
+        self.configure_base('[review]\nhot_surfaces=["note.txt"]\n')
+        self.write(".agents/team.toml", '[review]\nhot_surfaces=[]\n')
+        changed = self.commit()
+        self.write("note.txt", "hello\n")
+        self.commit()
+        self.routes(self.route(sec_full=changed, sec_last=changed,
+                               rev_full=changed, rev_last=changed), "full", "delta")
+
+    def test_base_config_precedence_and_pr_config_is_ignored(self):
+        self.configure_base('[review]\nhot_surfaces=["note.txt"]\n', ".claude/team.toml")
+        self.configure_base('[review]\nhot_surfaces=[]\n')
+        self.write("note.txt", "hello\n")
+        self.commit()
+        self.routes(self.route())
+        self.write(".agents/team.toml", '[review]\nhot_surfaces=["note.txt"]\n')
+        changed = self.commit()
+        # Keep the PR config change out of the cumulative range to isolate its
+        # attempted effect on the next review. The base config remains trusted.
+        self.write("note.txt", "hello again\n")
+        self.commit()
+        self.routes(self.route(sec_full=changed, sec_last=changed,
+                               rev_full=changed, rev_last=changed))
+
+    def test_invalid_base_config_fails_closed(self):
+        for data in (b"[broken", b"\xff", b"review=1", b"[review]\nhot_surfaces=1",
+                     b'[review]\nhot_surfaces=[1]'):
+            with self.subTest(data=data):
+                self.configure_base(data)
+                self.write("note.txt", str(data) + "\n")
+                self.commit()
+                result = self.route()
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed")
+
+    def test_symlink_base_config_fails_closed(self):
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents/team.toml").symlink_to("missing")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        self.write("note.txt", "hello\n")
+        self.commit()
+        self.routes(self.route(), "full", "full")
+
+    def test_binary_fails_closed(self):
+        self.write("data.bin", b"\x00\x01")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertIn("binary", result["sec"]["reasons"][0])
+
+    def test_nul_blobs_fail_closed_despite_text_attributes(self):
+        for data, replacement in ((b"plain\n", b"changed\0line\n"),
+                                  (b"keep\0here\nold\n", b"keep\0here\nnew\n"),
+                                  (b"removed\0line\n", b"plain\n")):
+            with self.subTest(data=data, replacement=replacement):
+                self.write(".gitattributes", "sample.dat diff text\n")
+                self.write("sample.dat", data)
+                before = self.commit()
+                self.write("sample.dat", replacement)
+                self.commit()
+                result = self.route(sec_full=before, sec_last=before,
+                                    rev_full=before, rev_last=before)
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
+
+    def test_subdirectory_uses_root_config_and_blob_paths(self):
+        self.configure_base('[review]\nhot_surfaces=["docs/plain.txt"]\n')
+        self.write("docs/plain.txt", "ordinary prose\n")
+        self.commit()
+        result = self.route(cwd=self.repo / "docs")
+        self.routes(result, "full", "delta")
+        self.assertEqual(result["status"], "computed", result)
+        self.assertEqual(result["counts"], {"files": 1, "lines": 1})
+
+    def test_rename_uses_no_renames_and_checks_destination(self):
+        self.write("note.txt", "hello\n")
+        self.base = self.commit()
+        self.git("update-ref", "refs/heads/base", self.base)
+        self.git("mv", "note.txt", "auth.txt")
+        self.commit()
+        result = self.route()
+        self.routes(result, "full", "delta")
+        self.assertEqual(result["counts"], {"files": 2, "lines": 2})
+
+    def test_symlink_submodule_and_mode_change_are_sensitive(self):
+        (self.repo / "link").symlink_to("note.txt")
+        self.write("note.txt", "hello\n")
+        old = self.commit()
+        self.routes(self.route(), "full", "delta")
+        (self.repo / "note.txt").chmod(0o755)
+        head = self.commit()
+        self.routes(self.route(sec_full=old, sec_last=old, rev_full=old, rev_last=old),
+                    "full", "delta")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},module")
+        self.git("commit", "-qm", "module")
+        self.routes(self.route(sec_full=head, sec_last=head, rev_full=head, rev_last=head),
+                    "full", "delta")
+
+    def test_merge_and_nonancestor_fail_closed(self):
+        self.git("checkout", "-qb", "side")
+        self.write("side.txt", "side\n")
+        side = self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("main.txt", "main\n")
+        main = self.commit()
+        self.routes(self.route(sec_full=side, sec_last=side), "full", "full")
+        self.git("merge", "--no-ff", "-qm", "merge", "side")
+        result = self.route()
+        self.routes(result, "full", "full")
+        self.assertIn("merge commit", result["sec"]["reasons"][0])
+        self.routes(self.route(sec_full=main, sec_last=self.base), "full", "full")
+
+    def test_base_ref_mismatch_alone_fails_closed(self):
+        self.write("note.txt", "hello\n")
+        head = self.commit()
+        self.routes(self.route())
+        result = self.route(base_sha=head)
+        self.routes(result, "full", "full")
+        self.assertEqual(result["status"], "fail_closed")
+        self.assertIn("base-ref differs", result["sec"]["reasons"][0])
+
+    def test_last_sha_outside_head_history_alone_fails_closed(self):
+        self.git("checkout", "-qb", "side")
+        self.write("side.txt", "hello\n")
+        side = self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("note.txt", "hello\n")
+        self.commit()
+        self.routes(self.route())
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_last": side})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed")
+
+    def test_full_sha_not_ancestor_of_last_alone_fails_closed(self):
+        self.write("note.txt", "hello\n")
+        full = self.commit()
+        self.write("note.txt", "hello again\n")
+        self.commit()
+        self.routes(self.route(sec_full=full, sec_last=full, rev_full=full, rev_last=full))
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_full": full})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed")
+
+    def test_chained_deltas_use_each_last_full(self):
+        self.write("note.txt", "line\n" * 35)
+        last = self.commit()
+        self.write("note.txt", "line\n" * 65)
+        self.commit()
+        result = self.route(sec_last=last, rev_full=last, rev_last=last)
+        self.routes(result, "full", "delta")
+        self.assertFalse(result["small"])
+        self.assertFalse(result["sec"]["small"])
+        self.assertTrue(result["rev"]["small"])
+        self.assertEqual(result["sec"]["counts"], {"files": 1, "lines": 65})
+        self.assertEqual(result["rev"]["counts"], {"files": 1, "lines": 30})
+        self.assertEqual(result["sec"]["delta_from"], last)
+        self.assertEqual(result["counts"]["lines"], 65)
+        result = self.route(sec_full=last, sec_last=last, rev_last=last)
+        self.routes(result, "delta", "full")
+
+    def test_reviewer_sensitivity_uses_its_own_range(self):
+        self.write("note.txt", "accessToken\n")
+        last = self.commit()
+        self.write("guide.txt", "ordinary prose\n")
+        self.commit()
+        result = self.route(sec_full=last, sec_last=last)
+        self.routes(result)
+        self.assertTrue(result["sensitive"])
+        self.assertFalse(result["sec"]["sensitive"])
+        self.assertTrue(result["rev"]["sensitive"])
+        result = self.route(rev_full=last, rev_last=last)
+        self.routes(result, "full", "delta")
+        self.assertTrue(result["sec"]["sensitive"])
+        self.assertFalse(result["rev"]["sensitive"])
+
+    def test_failure_in_either_range_makes_both_full(self):
+        self.write("sample.dat", b"bad\0line\n")
+        before = self.commit()
+        self.write("guide.txt", "ordinary prose\n")
+        self.commit()
+        for kind in ("sec", "rev"):
+            with self.subTest(kind=kind):
+                result = self.route(**{kind + "_full": before, kind + "_last": before})
+                self.routes(result, "full", "full")
+                self.assertEqual(result["status"], "fail_closed", result)
+
+    def test_head_base_mismatch_empty_commit_and_odd_names(self):
+        for path in ("space name.txt", "tab\tname.txt", "line\nname.txt", "-leading.txt",
+                     'quote".txt', "carriage\rname.txt", "caf\u00e9.txt"):
+            self.write(path, "hello\n")
+        head = self.commit()
+        self.routes(self.route(), "full", "full")
+        self.assertEqual(self.route()["counts"], {"files": 7, "lines": 7})
+        self.routes(self.route(head_sha=self.base), "full", "full")
+        self.routes(self.route(base_sha=head), "full", "full")
+        self.commit()
+        result = self.route(sec_full=head, sec_last=head, rev_full=head, rev_last=head)
+        self.routes(result, "full", "full")
+        self.assertIn("empty range", result["sec"]["reasons"][0])
+
+    def test_crlf_sequences_are_distinct_from_lf(self):
+        self.write("crlf.txt", b"hello\r\n")
+        self.write("lf.txt", b"hello\n")
+        self.commit()
+        result = self.route()
+        self.routes(result)
+        self.assertEqual(result["counts"], {"files": 2, "lines": 2})
+
+    def test_route_usage_errors(self):
+        import subprocess
+        import review_checks as rc
+        for args in ([], ["--base-sha", "short"], ["--sec-verdict", "UNKNOWN"]):
+            run = subprocess.run([sys.executable, "-I", rc.__file__, "route", *args],
+                                 cwd=self.repo, text=True, capture_output=True)
+            self.assertEqual(run.returncode, 2)
+
+    def test_git_failure_unreadable_output_and_missing_tomllib_fail_closed(self):
+        import review_checks as rc
+        self.configure_base('[review]\nhot_surfaces=[]\n')
+        self.write("note.txt", "hello\n")
+        head = self.commit()
+        original = rc.git
+        def actual_git(*args):
+            # Keep real git objects, redirect only the repository location.
+            return original("-C", str(self.repo), *args)
+        args = dict(base_ref="base", base_sha=self.base, head_sha=head,
+                    sec_full=self.base, sec_last=self.base, sec_verdict="PASS",
+                    rev_full=self.base, rev_last=self.base, rev_verdict="PASS")
+        with patch.object(rc, "git", side_effect=actual_git):
+            with patch.dict(sys.modules, {"tomllib": None}):
+                self.routes(rc.route_check(**args), "full", "full")
+            def bad_git(*items):
+                if "ls-tree" in items:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="fixture")
+                return actual_git(*items)
+            with patch.object(rc, "git", side_effect=bad_git):
+                self.routes(rc.route_check(**args), "full", "full")
+            def unreadable_git(*items):
+                if "--raw" in items:
+                    return SimpleNamespace(returncode=0, stdout="truncated", stderr="")
+                return actual_git(*items)
+            with patch.object(rc, "git", side_effect=unreadable_git):
+                self.routes(rc.route_check(**args), "full", "full")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

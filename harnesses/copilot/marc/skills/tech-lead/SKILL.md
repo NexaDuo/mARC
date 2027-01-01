@@ -84,15 +84,17 @@ requirements for repositories without those environments.
    boundary, and via `dispatch_agent.py` only on `claude-code` (never
    `antigravity`/`copilot`/`codex`); fail closed if neither holds.
    (origin: #323 · 2026-09-23) (origin: #388 · 2026-11-11)
+<!-- rules:origin-required -->
 4. Before starting integration work, resolve the [integration profile](references/integration.md)
    from the trusted target checkout. The default `pr` uses
    [PR review and release](references/review-release.md); dispatch independent
-   `@sec` and `@rev` as soon as the PR exists. Explicit `ff` uses
+   `@sec` and `@rev` once the batch is closed (full scope, CI green at HEAD). Explicit `ff` uses
    [fast-forward integration](references/integration-ff.md); dispatch both reviews
    on the final candidate commit. Invalid or unreadable configuration blocks
    integration. Before integrating or tagging, recheck the profile and read
    [the shared invariants](references/invariants-card.md) plus its profile reminder.
-   Monitor the consuming repo’s validation and release phases to terminal state.
+   Monitor the consuming repo’s validation and release phases to terminal state. (origin: #602 · 2027-01-01)
+<!-- /rules:origin-required -->
 5. When saving lessons or artifacts, read [persistence.md](references/persistence.md).
    Installed caches are immutable; source improvements are context-gated.
    Read-only specialists stay comment-only; the operator persists artifacts

@@ -5,11 +5,10 @@ Use this procedure for the `pr` [integration profile](integration.md). Never sel
 Summarize: demand → issue/board link → specialist → status. Dispatches run in
 the background — stay responsive, resume an agent by its id for the next
 dependency-chain stage. Relay PR links and CI/deploy status as specialists
-report; keep board `Status` in sync. Not complete at PR-open — immediately
-dispatch `@sec` and `@rev` to review the PR, monitor CI to green, and follow
-through the repo's release phases to validated success.
+report; keep board `Status` in sync. Review only a closed batch, as defined
+below, and follow the repo's release phases to validated success.
 
-For each re-review, send the prior reviewed SHA, current HEAD, unresolved
+For each re-review, send the prior reviewed SHA, last full review SHA, current HEAD, unresolved
 finding IDs (`SEC-n`/`REV-n`), and any structurally failed optional pass from the prior
 handoff. Request the [compact return](dispatch.md#compact-return-and-continuation); inspect report
 sections on demand. Both independent verdicts must still cover current HEAD.
@@ -50,9 +49,51 @@ memory. This repo's PR author can't self-approve, so `reviewDecision` is
 always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16) (origin: #419 · 2026-11-25)
 
 <!-- rules:origin-required -->
-- **Autonomously dispatch pre-merge gates immediately upon PR open.** Dispatch
-  `@sec` and `@rev` in the background at once; don't ask permission. Done means
-  merged and validated. (origin: #243 · 2026-09-08)
+- **Review only a closed batch.** Dispatch `@sec` and `@rev` together, in the
+  background, without asking permission, once ALL hold: the issue's full scope
+  is delivered, CI is green at the exact PR HEAD, nothing is uncommitted or
+  unpushed, and the base is already in sync. A later base merge forces full
+  reviews. This supersedes only the "as soon as the PR opens" timing of #243;
+  its no-permission rule stays. If the repo has no CI, say so in the dispatch
+  and run its validation command at that SHA. If CI exists but has no workflow
+  runs for this PR, confirm from the workflow triggers that none applies,
+  state that in the dispatch and run the validation command at that SHA.
+  Neither case is called green; missing required checks still block merge.
+  "No checks found" is never read as green. Done means merged and validated.
+  Give parallel reviewers on one machine separate scratch directories in their dispatches.
+  (origin: #243 · 2026-09-08) (origin: #602 · 2027-01-01)
+- **Route re-review after corrections and validation at HEAD.** Run
+  `python3 "$(claude plugin list --json | python3 -I -c 'exec("import json, os, sys\nj = os.path.join\ntry:\n    d = json.loads(\"\\n\".join(x for x in sys.stdin.read().splitlines() if not x.lstrip().startswith(\"//\")))\nexcept Exception:\n    d = []\nif isinstance(d, dict):\n    d = d.get(\"imports\") or d.get(\"installed\") or d.get(\"installedPlugins\") or []\ncwd = os.path.realpath(os.getcwd())\ntop = cwd\nwhile not os.path.exists(j(top, \".git\")) and os.path.dirname(top) != top:\n    top = os.path.dirname(top)\nhere = {cwd, top if os.path.exists(j(top, \".git\")) else cwd}\nrank = {\"managed\": 4, \"local\": 3, \"project\": 2}\nlevels = {}\nfor p in d if isinstance(d, list) else []:\n    if not isinstance(p, dict) or p.get(\"enabled\") is False or p.get(\"installed\") is False:\n        continue\n    if (p.get(\"name\") or str(p.get(\"id\") or \"\").split(\"@\")[0]) != \"marc\":\n        continue\n    scope, pp = p.get(\"scope\"), p.get(\"projectPath\")\n    if pp or scope in (\"local\", \"project\"):\n        if not isinstance(pp, str) or not os.path.isabs(pp) or os.path.realpath(pp) not in here:\n            continue\n    r = p[\"path\"] if \"path\" in p else p.get(\"installPath\", p.get(\"cache_path\"))\n    m, v = p.get(\"marketplaceName\"), p.get(\"version\")\n    if r is None and all(isinstance(x, str) and x and x.strip(\".\") and \"/\" not in x for x in (m, v)):\n        r = j(os.environ.get(\"CODEX_HOME\") or os.path.expanduser(\"~/.codex\"), \"plugins\", \"cache\", m, \"marc\", v)\n    if isinstance(r, str) and os.path.isabs(r) and os.path.isdir(j(r, \"scripts\")):\n        levels.setdefault(rank.get(scope, 2 if pp else 1), set()).add(os.path.realpath(r))\nroots = levels[max(levels)] if levels else set()\nif len(roots) != 1:\n    why = \"ambiguous: several enabled marc plugin roots at the same scope\" if roots else \"no installed marc plugin root\"\n    sys.stderr.write(\"[mARC] \" + why + \" in the plugin list; refusing to fall back to the workspace\\n\")\nprint(j(roots.pop(), \"scripts\") if len(roots) == 1 else \"/marc-plugin-root-unresolved\")\n")')/review_checks.py" route --base-ref <ref>
+  --base-sha <sha> --head-sha <sha> --sec-full <sha> --sec-last <sha>
+  --sec-verdict <PASS|ADVISE|BLOCK> --rev-full <sha> --rev-last <sha>
+  --rev-verdict <PASS|ADVISE|BLOCK>` from the installed plugin copy or the
+  trusted base, never the PR's own copy. Give each re-review dispatch the
+  absolute path of that trusted `review_checks.py` and its routing inputs.
+  Take earlier SHAs from that reviewer kind's trusted posted markers, never
+  memory. A marker without a `scope:` line does not prove a full review:
+  use full for that reviewer and do not run `route` for it with a guessed SHA.
+  If either input pair lacks proven scope, skip routing and dispatch both in full.
+  Each reviewer verifies its own marker and reruns `route` when its scope is
+  proven. `full` means the whole PR diff; for `delta`, the reviewer computes
+  `<last reviewed>..HEAD` itself, checks it against the full PR diff and
+  revalidates open findings. Small means at most 5 changed files and 60 added
+  plus deleted lines since that reviewer's last full review. Only groups of
+  at most 6 files with the same basename and identical added and removed
+  sequences count once as mirrors; every path is checked for sensitivity.
+  Non-small means full for that reviewer; sensitive means full for security
+  in its own range; a prior BLOCK forces that reviewer full. Any inspection
+  failure forces both full. `route` is a heuristic floor: it can miss a
+  sensitive change in ordinary code, a delta review still reads every changed
+  line, and the reviewer expands to full when in doubt. Both always post a NEW
+  marker with a new reviewer id at the exact final SHA. Never reuse an older
+  verdict. On line 4, state `scope: full` or
+  `scope: delta since <sha>; last full <sha>`. The merge gate is unchanged and
+  does not check this line; it is for audit. Rounds stop when both verdicts at
+  exact HEAD are PASS or ADVISE and every finding is fixed, recorded under the
+  repository's ADVISE policy, or declined with a stated reason. Low findings
+  alone do not start another round. The bundled task pipeline is a known
+  exception: it still reviews right after opening the PR and reviews in full
+  each round; follow-up #604. (origin: #602 · 2027-01-01)
 - **The pre-merge gate is `@sec` AND `@rev` AND bots-adjudicated-at-HEAD;
   `merge_gate.py` enforces it.** Both `## marc:sec review` / `## marc:rev review`
   markers (legacy `@` forms are still accepted for now; new comments use `marc:`),
@@ -101,10 +142,13 @@ always empty; that's expected, don't re-block on it. (origin: #105 · 2026-07-16
   be verified. Include this constraint in affected specialist dispatches.
   (origin: #235 · 2026-12-18)
 - **Batch review findings into one fix spec with adversarial self-review.**
-  Send ALL findings of a review round in a single fix spec rather than
-  piecemeal. The fix dispatch must return an adversarial self-review: whether
+  Wait for both verdicts, then send ALL findings from both in one fix spec.
+  Include ADVISE records (#171) and low findings worth fixing in that same
+  commit round, because any commit moves HEAD and invalidates both verdicts.
+  This supersedes #391's batching procedure with the explicit wait for both
+  verdicts and one correction round. The fix dispatch must return an adversarial self-review: whether
   each finding is closed and what new liveness, auth, or regression paths the
-  fix might open. (origin: #391 · 2026-11-11)
+  fix might open. (origin: #391 · 2026-11-11) (origin: #602 · 2027-01-01)
 - **Re-read the operating-invariants card before tagging or merging.** Treat
   `invariants-card.md` as a checkpoint at that
   moment, not just a post-compaction reminder. (origin: #41 · 2026-07-21)
