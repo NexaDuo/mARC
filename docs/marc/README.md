@@ -83,6 +83,10 @@ practice).
 - [2027-01-02-advisory-store-only-python.md](2027-01-02-advisory-store-only-python.md) — advisory REV-3 (PR #610): Store-only Python users lose the non-guard hooks.
 - [2027-01-02-advisory-antigravity-workspace-python.md](2027-01-02-advisory-antigravity-workspace-python.md) — advisory SEC-8 (PR #610): Antigravity hooks cannot recognise a Python inside the workspace.
 - [2027-01-02-advisory-hard-linked-python.md](2027-01-02-advisory-hard-linked-python.md) — advisory SEC-9 (PR #610): a hard link to a Python of the checkout is not recognised.
+- [2027-01-02-advisory-linked-python-other-causes.md](2027-01-02-advisory-linked-python-other-causes.md) — advisory SEC-10 and REV-9 (PR #610): the file link refusal has gaps.
+- [2027-01-02-advisory-wrapper-or-other-checkout.md](2027-01-02-advisory-wrapper-or-other-checkout.md) — advisory SEC-11 (PR #610): a wrapper script or another checkout is not recognised.
+- [2027-01-02-advisory-relative-entry-stops-hooks.md](2027-01-02-advisory-relative-entry-stops-hooks.md) — advisory REV-10 (PR #610): a local `python3` can stop the other hooks.
+- [2027-01-02-advisory-guard-message-wording.md](2027-01-02-advisory-guard-message-wording.md) — advisory REV-11 (PR #610): the guard message assumes a shortcut.
 
 ## Landing process (write policy)
 
