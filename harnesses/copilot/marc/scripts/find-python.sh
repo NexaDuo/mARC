@@ -2,13 +2,14 @@
 # Sourced by the hook entrypoints. Functions only, shell builtins only.
 # marc_find_python sets marc_python to the first acceptable python3 on PATH and
 # returns nonzero when there is none. Refused: empty and relative entries, the
-# Windows Store shortcut (judged by its directory, before any file test; a python3
-# file link to it is not followed, see #611), and the checkout
+# Windows Store shortcut (judged by its directory, before any file test), and the checkout
 # of the current and of the project directory, which is everything in the
 # outermost directory at or above them that holds .git. Without .git, only those
 # start directories themselves are refused, not what is below them. A directory
 # equal to or above HOME is never a checkout root, so a repository at or above
 # HOME is not treated as a checkout, even when HOME is inside it.
+# A python3 file that is a link is judged by its own location (#611), except after
+# a shortcut was passed over: there it is refused, because its target is unknown.
 # Every variable is prefixed marc_fp_ so that callers keep their own.
 
 marc_fp_is_alias() {
@@ -55,14 +56,15 @@ marc_fp_parent() {
     esac
 }
 
-# marc_fp_out: physical form of directory $1. The trailing x keeps a directory
+# marc_fp_out: physical form of directory $1. cd -P, because a logical cd drops
+# link/.. as text while the system follows the link. The trailing x keeps a directory
 # name that ends in a newline intact.
 marc_fp_physical() {
     case $1 in
         /* | [A-Za-z]:[\\/]*) marc_fp_out=$1 ;;
         *) marc_fp_out=./$1 ;;
     esac
-    marc_fp_out=$(CDPATH='' cd -- "$marc_fp_out" 2>/dev/null && pwd -P && printf x) || return 1
+    marc_fp_out=$(CDPATH='' cd -P -- "$marc_fp_out" 2>/dev/null && pwd -P && printf x) || return 1
     marc_fp_out=${marc_fp_out%x}
     marc_fp_out=${marc_fp_out%?}
 }
@@ -148,6 +150,7 @@ marc_find_python() {
     # Without a working -ef the checkout cannot be recognised: accept nothing.
     # shellcheck disable=SC3013
     [ / -ef / ] 2>/dev/null || return 1
+    marc_fp_passed=
     marc_fp_rest=${PATH:-}:
     while [ -n "$marc_fp_rest" ]; do
         marc_fp_lex=${marc_fp_rest%%:*}
@@ -157,11 +160,18 @@ marc_find_python() {
             *) continue ;;
         esac
         marc_fp_file=${marc_fp_lex%/}/python3
-        marc_fp_is_alias "$marc_fp_file" && continue
+        if marc_fp_is_alias "$marc_fp_file"; then
+            if [ -e "$marc_fp_file" ] || [ -L "$marc_fp_file" ]; then marc_fp_passed=1; fi
+            continue
+        fi
         if [ ! -f "$marc_fp_file" ] || [ ! -x "$marc_fp_file" ]; then continue; fi
         marc_fp_physical "$marc_fp_lex" || continue
         marc_fp_phys=$marc_fp_out
-        marc_fp_is_alias "${marc_fp_phys%/}/python3" && continue
+        if marc_fp_is_alias "${marc_fp_phys%/}/python3"; then
+            marc_fp_passed=1
+            continue
+        fi
+        if [ -n "$marc_fp_passed" ] && [ -L "$marc_fp_file" ]; then continue; fi
 
         marc_fp_home=
         marc_fp_homep=

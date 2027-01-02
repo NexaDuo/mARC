@@ -247,6 +247,36 @@ class Selection(Fixture):
         link = self.symlink(self.root / "innocent", self.alias)
         self.assertEqual(self.find(link, self.real), "real")
 
+    def test_dot_dot_after_a_link_is_followed_like_the_system_does(self):
+        repo = self.checkout("repo")
+        self.python("repo/sub/bin")
+        self.python("bin")  # Where link/../bin would be if read as plain text.
+        self.symlink(self.root / "jump", self.dir("repo/sub/deep"))
+        found = self.find(posix(self.root / "jump") + "/../bin", self.real, cwd=repo)
+        self.assertNotEqual(found, "repo/sub/bin")
+
+    def file_link(self, relative, target: Path) -> Path:
+        directory = self.dir(relative)
+        try:
+            (directory / "python3").symlink_to(target / "python3")
+        except OSError:
+            self.skipTest("this Windows account cannot create file links")
+        return directory
+
+    def test_linked_python_is_refused_only_after_the_shortcut(self):
+        repo = self.checkout("repo")
+        self.python("repo/bin")
+        link = self.file_link("linked-python", repo / "bin")
+        self.assertIsNone(self.find(self.alias, link, cwd=repo))
+        self.assertEqual(self.find(self.alias, link, self.real, cwd=repo), "real")
+        innocent = self.symlink(self.root / "innocent", self.alias)
+        self.assertIsNone(self.find(innocent, link, cwd=repo))
+        # As before without a shortcut, or with its directory but no python3 in it.
+        system = self.file_link("usr-bin", self.real)
+        empty = self.dir("other/Microsoft/WindowsApps")
+        self.assertEqual(self.find(system), "real")
+        self.assertEqual(self.find(empty, system), "real")
+
     def test_shortcut_path_is_refused_as_written(self):
         # Resolves to an ordinary directory, so only the check of the written
         # path can refuse it.
@@ -427,6 +457,17 @@ class Entrypoints(Fixture):
                 self.assertIn("started Python but it failed",
                               self.reason(self.guard(first, self.real)))
                 self.assertTrue(all(line.startswith(f"exit-{code} ") for line in self.ran()))
+
+    def test_guard_decides_under_an_inherited_errexit(self):
+        script = self.plugin() / "scripts/read-guard.sh"
+        failing, blocking = self.python("failing", 1), self.python("blocking", 2)
+        for shell in shells():
+            def run(python):
+                return self.run_shell('"$1" -e "$2" --pre', posix(shell), posix(script),
+                                      path=self.path_of(self.alias, python), shell=shell)
+            with self.subTest(shell=shell):
+                self.assertIn("started Python but it failed", self.reason(run(failing)))
+                self.assertEqual(run(blocking).returncode, 2)
 
     def test_guard_keeps_the_block_exit_code(self):
         result = self.guard(self.python("blocking", 2), self.real)

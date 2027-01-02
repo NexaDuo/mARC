@@ -80,7 +80,6 @@ practice).
 - [2027-01-02-advisory-project-without-git.md](2027-01-02-advisory-project-without-git.md) — advisory SEC-2 (PR #610): a project without `.git` is protected only at its start directory.
 - [2027-01-02-advisory-python-file-symlink.md](2027-01-02-advisory-python-file-symlink.md) — advisory SEC-3 (PR #610): a `python3` file symlink is judged by its own location.
 - [2027-01-02-advisory-guard-dirname-from-path.md](2027-01-02-advisory-guard-dirname-from-path.md) — advisory SEC-4 (PR #610): the guard locates itself with `dirname` from PATH.
-- [2027-01-02-advisory-guard-inherited-errexit.md](2027-01-02-advisory-guard-inherited-errexit.md) — advisory SEC-5 (PR #610): an inherited shell option can skip the `ask`.
 - [2027-01-02-advisory-store-only-python.md](2027-01-02-advisory-store-only-python.md) — advisory REV-3 (PR #610): Store-only Python users lose the non-guard hooks.
 
 ## Landing process (write policy)

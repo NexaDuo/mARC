@@ -21,8 +21,10 @@ marc_python=
 marc_find_python ||
     ask 'mARC read guard found no usable Python. Install Python 3 and put it on PATH outside the project (the Microsoft Store shortcut does not count). Confirm this call meanwhile.'
 # One attempt only: a started interpreter may already have consumed the input.
-output=$("$marc_python" -I "$dir/read_guard.py")
-case $? in
+# The || keeps an inherited errexit from ending the script before the decision.
+status=0
+output=$("$marc_python" -I "$dir/read_guard.py") || status=$?
+case $status in
     0) [ -z "$output" ] || printf '%s\n' "$output" ;;
     2) exit 2 ;;
     *) ask 'mARC read guard started Python but it failed. Confirm this call or repair Python from a trusted terminal.' ;;
