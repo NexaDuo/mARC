@@ -83,8 +83,8 @@ marc_fp_within() {
     done
 }
 
-# Is $1 a bare //server? Git Bash reports any //server/name as existing, so its
-# /.git means nothing. A //dir that is only another spelling of /dir is not one.
+# Is $1 a bare //server? For some servers Git Bash reports every //server/name as
+# existing, so its /.git means nothing. A //dir that is only another spelling of /dir is not one.
 marc_fp_bare_server() {
     case $1 in
         //*) marc_fp_b=${1#//} ;;

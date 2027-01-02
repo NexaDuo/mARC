@@ -263,6 +263,26 @@ class Selection(Fixture):
                          "base/user/.local/bin")
         self.assertTrue((base / ".git").is_dir())
 
+    def test_git_above_the_home_as_written_is_not_a_checkout(self):
+        self.checkout("homes")
+        self.python("data/user/bin")
+        home = self.symlink(self.root / "homes" / "user", self.root / "data" / "user")
+        env = {"HOME": str(home), "CLAUDE_PROJECT_DIR": str(home)}
+        self.assertEqual(self.find(home / "bin", env=env), "data/user/bin")
+
+    def test_checkout_search_skips_a_bare_server(self):
+        # Stands in for a server whose every name seems to exist (Git Bash).
+        self.checkout("server")
+        session = posix(self.dir("server/share/project"))
+        script = ('. "$1"; marc_fp_home=; marc_fp_homep=; '
+                  'marc_fp_checkout "$2"; echo "[${marc_fp_top##*/}]"; '
+                  'marc_fp_bare_server() { case $1 in */server) return 0 ;; esac; return 1; }; '
+                  'marc_fp_checkout "$2"; echo "[$marc_fp_top]"')
+        for shell in shells():
+            result = self.run_shell(script, posix(SCRIPTS / "find-python.sh"), session,
+                                    path=self.tools, shell=shell)
+            self.assertEqual(result.stdout.splitlines(), ["[server]", "[]"], result.stderr)
+
     def test_only_a_bare_server_is_not_a_checkout_root(self):
         script = ('. "$1"; shift; for p in "$@"; do '
                   'if marc_fp_bare_server "$p"; then echo yes; else echo no; fi; done')
