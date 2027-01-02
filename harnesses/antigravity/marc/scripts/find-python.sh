@@ -15,11 +15,11 @@ marc_fp_is_alias() {
     return 1
 }
 
-# marc_fp_out: $1, with a Windows drive path rewritten to forward slashes.
+# marc_fp_out: $1, with a Windows drive or UNC path rewritten to forward slashes.
 marc_fp_slashes() {
     marc_fp_out=$1
     case $marc_fp_out in
-        [A-Za-z]:[\\/]*)
+        [A-Za-z]:[\\/]* | \\\\*)
             while :; do
                 case $marc_fp_out in
                     *\\*) marc_fp_out=${marc_fp_out%%\\*}/${marc_fp_out#*\\} ;;

@@ -277,6 +277,14 @@ class Selection(Fixture):
                 "[//server/share] //server /", "[/a/] /", "[word]",
             ], result.stderr)
 
+    def test_windows_project_paths_are_rewritten_to_forward_slashes(self):
+        script = '. "$1"; shift; for p in "$@"; do marc_fp_slashes "$p"; printf "%s\\n" "$marc_fp_out"; done'
+        for shell in shells():
+            result = self.run_shell(script, posix(SCRIPTS / "find-python.sh"), "C:\\a\\b",
+                                    "\\\\server\\share\\repo", "/a\\b", path=self.tools, shell=shell)
+            self.assertEqual(result.stdout.splitlines(),
+                             ["C:/a/b", "//server/share/repo", "/a\\b"], result.stderr)
+
     def test_caller_variables_and_directory_survive(self):
         self.checkout("repo")
         result = self.run_shell(

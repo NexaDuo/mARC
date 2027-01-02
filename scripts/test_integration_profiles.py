@@ -52,10 +52,12 @@ class IntegrationProfiles(unittest.TestCase):
                             if profile == "timeout":
                                 (hook_root / "scripts/ff_gate.py").write_text("import time; time.sleep(10)\n", encoding="utf-8")
                         if profile == "missing-python":
-                            shim = Path(tmp) / "python3"
+                            # Not the project directory itself: the hook refuses that (#609).
+                            shim = Path(tmp) / "bin/python3"
+                            shim.parent.mkdir()
                             shim.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
                             shim.chmod(0o755)
-                            env["PATH"] = tmp + os.pathsep + env["PATH"]
+                            env["PATH"] = str(shim.parent) + os.pathsep + env["PATH"]
                         output = subprocess.run(
                             ["sh", str(hook_root / "hooks/invariants-card.sh")], input='{"source":"compact"}',
                             cwd=tmp, env=env, capture_output=True, check=True, text=True, timeout=10,
