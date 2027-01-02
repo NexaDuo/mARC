@@ -2,8 +2,12 @@
 # Sourced by the hook entrypoints. Functions only, shell builtins only.
 # marc_find_python sets marc_python to the first acceptable python3 on PATH and
 # returns nonzero when there is none. Refused: empty and relative entries, the
-# Windows Store shortcut (before any file test, never executed), and anything in
-# the current directory, the project directory or their checkout.
+# Windows Store shortcut (before any file test, never executed), and the checkout
+# of the current and of the project directory, which is everything in the
+# outermost directory at or above them that holds .git. Without .git, only those
+# start directories themselves are refused, not what is below them. A directory
+# equal to or above HOME is never a checkout root, so a repository at or above
+# HOME is not treated as a checkout, even when HOME is inside it.
 # Every variable is prefixed marc_fp_ so that callers keep their own.
 
 marc_fp_is_alias() {
@@ -78,14 +82,35 @@ marc_fp_within() {
     done
 }
 
-# marc_fp_top: outermost ancestor of $1 holding .git, ignoring / and any
-# directory equal to or above HOME. Empty when there is none.
+# Is $1 a bare //server? Git Bash reports any //server/name as existing, so its
+# /.git means nothing. A //dir that is only another spelling of /dir is not one.
+marc_fp_bare_server() {
+    case $1 in
+        //*) marc_fp_b=${1#//} ;;
+        *) return 1 ;;
+    esac
+    while :; do
+        case $marc_fp_b in
+            */) marc_fp_b=${marc_fp_b%/} ;;
+            *) break ;;
+        esac
+    done
+    case $marc_fp_b in
+        '' | */*) return 1 ;;
+    esac
+    # shellcheck disable=SC3013
+    ! [ "$1" -ef "/$marc_fp_b" ]
+}
+
+# marc_fp_top: outermost ancestor of $1 holding .git, ignoring /, a bare //server
+# and any directory equal to or above HOME. Empty when there is none.
 marc_fp_checkout() {
     marc_fp_top=
     marc_fp_c=$1
     while :; do
         if { [ -e "${marc_fp_c%/}/.git" ] || [ -L "${marc_fp_c%/}/.git" ]; } &&
             ! marc_fp_same "$marc_fp_c" / &&
+            ! marc_fp_bare_server "$marc_fp_c" &&
             ! marc_fp_within "$marc_fp_home" "$marc_fp_c" &&
             ! marc_fp_within "$marc_fp_homep" "$marc_fp_c"; then
             marc_fp_top=$marc_fp_c

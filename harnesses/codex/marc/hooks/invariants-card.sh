@@ -1,7 +1,7 @@
 #!/bin/sh
 # The catalog matcher already limits this hook to compact SessionStart.
 # Native form in Git Bash (pwd -W), see scripts/read-guard.sh.
-root=$(CDPATH='' cd -P -- "$(dirname -- "$0")/.." && { pwd -W 2>/dev/null || pwd -P; }) || exit 0
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && cd -P . && { pwd -W 2>/dev/null || pwd -P; }) || exit 0
 helper="$root/scripts/find-python.sh"
 marc_python=
 # shellcheck source=/dev/null

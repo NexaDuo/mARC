@@ -96,6 +96,14 @@ class Fixture(unittest.TestCase):
             (directory / ".git").mkdir()
         return directory
 
+    def symlink(self, link: Path, target: Path):
+        if WINDOWS:  # A junction needs no privilege and MSYS resolves it.
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        return link
+
     def path_of(self, *entries) -> str:
         return ":".join([e if isinstance(e, str) else posix(e) for e in entries] + [self.tools])
 
@@ -103,7 +111,8 @@ class Fixture(unittest.TestCase):
                   stdin=""):
         """Run `script` with PATH set inside the shell (Git's bash.exe edits it)."""
         clean = {k: v for k, v in os.environ.items()
-                 if k not in PROJECT_VARS and k not in ("PWD", "OLDPWD", "HOME", "CDPATH")}
+                 if k not in PROJECT_VARS and k not in (
+                     "PWD", "OLDPWD", "HOME", "CDPATH", "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT")}
         clean.update(MARC_LOG=self.log.as_posix(), MARC_ALIAS_MARK=self.alias_mark.as_posix())
         if home:
             clean["HOME"] = str(self.home)
@@ -221,14 +230,6 @@ class Selection(Fixture):
                 env = {} if value is None else {"HOME": value}
                 self.assertEqual(self.find(self.real, home=False, env=env), "real")
 
-    def symlink(self, link: Path, target: Path):
-        if WINDOWS:  # A junction needs no privilege and MSYS resolves it.
-            import _winapi
-            _winapi.CreateJunction(str(target), str(link))
-        else:
-            link.symlink_to(target, target_is_directory=True)
-        return link
-
     def test_symlinked_path_directory_into_the_checkout(self):
         repo = self.checkout("repo")
         inside = self.python("repo/bin")
@@ -245,6 +246,50 @@ class Selection(Fixture):
     def test_symlink_to_the_shortcut_directory_is_refused(self):
         link = self.symlink(self.root / "innocent", self.alias)
         self.assertEqual(self.find(link, self.real), "real")
+
+    def test_shortcut_path_is_refused_as_written(self):
+        # Resolves to an ordinary directory, so only the check of the written
+        # path can refuse it.
+        self.dir("linked/Microsoft")
+        link = self.symlink(self.root / "linked/Microsoft/WindowsApps", self.python("ordinary"))
+        self.assertEqual(self.find(link, self.real), "real")
+
+    def test_git_above_the_physical_home_is_not_a_checkout(self):
+        base = self.checkout("base")
+        user = self.dir("base/user")
+        tool = self.python("base/user/.local/bin")
+        link = self.symlink(self.root / "home-link", user)
+        self.assertEqual(self.find(tool, cwd=user, env={"HOME": str(link)}),
+                         "base/user/.local/bin")
+        self.assertTrue((base / ".git").is_dir())
+
+    def test_only_a_bare_server_is_not_a_checkout_root(self):
+        script = ('. "$1"; shift; for p in "$@"; do '
+                  'if marc_fp_bare_server "$p"; then echo yes; else echo no; fi; done')
+        cases = {"//marc-no-server": "yes", "//marc-no-server/": "yes",
+                 "//marc-no-server/share": "no", "//marc-no-server/share/": "no",
+                 "//": "no", "/marc-no-server": "no", "C:/": "no"}
+        if not WINDOWS:  # There //usr is /usr, which may well hold a checkout.
+            cases["//usr"] = "no"
+        for shell in shells():
+            result = self.run_shell(script, posix(SCRIPTS / "find-python.sh"), *cases,
+                                    path=self.tools, shell=shell,
+                                    env={"MSYS_NO_PATHCONV": "1", "MSYS2_ARG_CONV_EXCL": "*"})
+            self.assertEqual(dict(zip(cases, result.stdout.splitlines())), cases, result.stderr)
+
+    @unittest.skipUnless(WINDOWS, "UNC paths (real Git Bash only)")
+    def test_unc_start_directory(self):
+        def unc(path: Path) -> str:
+            return f"//localhost/{path.drive[0]}$/" + "/".join(path.parts[1:])
+
+        if not os.path.isdir(unc(self.root)):
+            self.skipTest("the administrative share of localhost is not reachable")
+        session = unc(self.dir("session"))
+        self.assertEqual(self.find(unc(self.real), env={"CLAUDE_PROJECT_DIR": session}), "real")
+        repo = self.checkout("repo")
+        venv = self.python("repo/bin")
+        self.assertEqual(self.find(unc(venv), unc(self.real),
+                                   env={"CLAUDE_PROJECT_DIR": unc(repo)}), "real")
 
     @unittest.skipIf(WINDOWS, "Windows file names cannot contain a newline")
     def test_checkout_name_ending_in_a_newline(self):
@@ -380,6 +425,38 @@ class Entrypoints(Fixture):
         result = self.run_file(script, "--pre", path=self.path_of(native),
                                env={"MSYS_NO_PATHCONV": "1", "MSYS2_ARG_CONV_EXCL": "*"})
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_linked_hooks_directory_keeps_the_plugin_root(self):
+        plugin = self.plugin()
+        # Nothing next to the link target that the scripts could load instead.
+        target = self.dir("detached") / "hooks"
+        shutil.move(plugin / "hooks", target)
+        self.symlink(plugin / "hooks", target)
+        for name, (args, worker) in self.HOOKS.items():
+            for shell in shells():
+                with self.subTest(name=name, shell=shell):
+                    result = self.run_file(plugin / "hooks" / name, *args, shell=shell,
+                                           path=self.path_of(self.real))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    ran = self.ran()
+                    self.assertEqual(len(ran), 1, ran)
+                    self.assertIn(f"/plugin/scripts/{worker}", ran[0])
+
+    def test_outdated_hooks_export_the_plugin_root(self):
+        plugin = self.plugin()
+        exported = self.dir("exported")
+        self.write(exported / "python3",
+                   "#!/bin/sh\nprintf '%s\\n' \"${CLAUDE_PLUGIN_ROOT-unset}\" >> \"$MARC_LOG\"\n")
+        for name in ("outdated-check.sh", "outdated-recheck.sh"):
+            for shell in shells():
+                with self.subTest(name=name, shell=shell):
+                    result = self.run_file(plugin / "hooks" / name, shell=shell,
+                                           path=self.path_of(exported))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    ran = self.ran()
+                    self.assertEqual(len(ran), 1, ran)
+                    self.assertTrue(os.path.isdir(ran[0]), ran)
+                    self.assertTrue(os.path.samefile(ran[0], plugin), ran)
 
     def test_guard_asks_without_its_helper(self):
         self.assertIn("could not start", self.reason(self.guard(self.real, helper=False)))
