@@ -42,9 +42,11 @@ date whose `YY.M.D` is already taken.
   - A `python3` that is a file link is refused only after the shortcut, or after an
     empty or relative PATH entry with a `python3`. An exported `python3` shell
     function, a literal `~/` entry for the shortcut, or a failing Python in the
-    checkout does not turn that refusal on.
-- If an empty or relative PATH entry holds a `python3` and the system Python is a
-  file link, the hooks that are not guards no longer run (#611).
+    checkout does not turn that refusal on. Otherwise such a link is accepted even
+    if it points into the checkout, as before.
+- If an empty or relative PATH entry with a `python3` comes before a system Python
+  that is a file link, and no other acceptable Python follows, the hooks that are
+  not guards no longer run (#611).
 - The guard's advice about linked Pythons mentions the shortcut even when there is
   none, and the hook scripts still find their own directory with the `dirname` on
   PATH (#611).
