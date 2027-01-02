@@ -1,4 +1,8 @@
 #!/bin/sh
 # Compatibility entrypoint for provider catalogs that still use a shell.
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 0
-python3 -I "$root/scripts/hook_support.py" token-guard 2>/dev/null || true
+# Native form in Git Bash (pwd -W), see scripts/read-guard.sh.
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && cd -P . && { pwd -W 2>/dev/null || pwd -P; }) || exit 0
+helper="$root/scripts/find-python.sh"
+marc_python=
+# shellcheck source=/dev/null
+{ [ -r "$helper" ] && . "$helper" && marc_find_python && "$marc_python" -I "$root/scripts/hook_support.py" token-guard 2>/dev/null; } || true

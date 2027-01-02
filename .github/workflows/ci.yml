@@ -653,6 +653,11 @@ jobs:
           python3 core/scripts/test_hook_runtime.py
           python3 core/scripts/test_hook_ports.py
 
+      - name: Hook python3 selection (#609)
+        run: |
+          shellcheck core/scripts/find-python.sh core/scripts/read-guard.sh
+          python3 core/scripts/test_find_python.py
+
       # 7. Wordmark parity gate: the block-letter "mARC" wordmark is a copy-paste
       #    duplicate across two surfaces (README banner and docs/index.html hero).
       #    They MUST stay byte-identical so the brand mark never drifts. (Decision on issue #11, REVISED 2026-07-04 by maintainer:
@@ -1444,6 +1449,16 @@ jobs:
       - run: |
           python core/scripts/test_hook_runtime.py
           python core/scripts/test_hook_ports.py
+      # Its own step: under pwsh only the last command of a script sets the result.
+      - name: Hook python3 selection under Git Bash (#609)
+        run: python core/scripts/test_find_python.py
+
+  hook-python-macos:
+    name: Hook python3 selection — macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 core/scripts/test_find_python.py
 
   dispatch-runner-windows:
     name: Dispatch — Windows detached job containment
