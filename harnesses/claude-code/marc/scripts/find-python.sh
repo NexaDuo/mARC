@@ -2,7 +2,8 @@
 # Sourced by the hook entrypoints. Functions only, shell builtins only.
 # marc_find_python sets marc_python to the first acceptable python3 on PATH and
 # returns nonzero when there is none. Refused: empty and relative entries, the
-# Windows Store shortcut (before any file test, never executed), and the checkout
+# Windows Store shortcut (judged by its directory, before any file test; a python3
+# file link to it is not followed, see #611), and the checkout
 # of the current and of the project directory, which is everything in the
 # outermost directory at or above them that holds .git. Without .git, only those
 # start directories themselves are refused, not what is below them. A directory
