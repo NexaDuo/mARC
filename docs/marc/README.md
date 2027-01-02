@@ -76,6 +76,12 @@ practice).
 - [2026-11-25-decision-npx-launcher.md](2026-11-25-decision-npx-launcher.md) — accepted release-bound npx launcher, native flows refined by P1–P4 probes, publication trust model and #161 partial supersession (#424).
 - [2026-11-25-brief-director-contact-adapters.md](2026-11-25-brief-director-contact-adapters.md) — research brief: how each harness reaches or resumes a session, and harness-neutral fallbacks; basis of the director's contact-adapter model (#433).
 - [2026-11-25-brief-codex-app-server-steer.md](2026-11-25-brief-codex-app-server-steer.md) — brief: a second Codex app-server client can steer a running turn (director live test plus local schema check); transport, auth and local-injection caveats; basis of the `app-server-steer` contact adapter (#444).
+- [2027-01-02-advisory-home-inside-checkout.md](2027-01-02-advisory-home-inside-checkout.md) — advisory SEC-1 (PR #610): HOME inside a checkout lifts the checkout refusal.
+- [2027-01-02-advisory-project-without-git.md](2027-01-02-advisory-project-without-git.md) — advisory SEC-2 (PR #610): a project without `.git` is protected only at its start directory.
+- [2027-01-02-advisory-python-file-symlink.md](2027-01-02-advisory-python-file-symlink.md) — advisory SEC-3 (PR #610): a `python3` file symlink is judged by its own location.
+- [2027-01-02-advisory-guard-dirname-from-path.md](2027-01-02-advisory-guard-dirname-from-path.md) — advisory SEC-4 (PR #610): the guard locates itself with `dirname` from PATH.
+- [2027-01-02-advisory-guard-inherited-errexit.md](2027-01-02-advisory-guard-inherited-errexit.md) — advisory SEC-5 (PR #610): an inherited shell option can skip the `ask`.
+- [2027-01-02-advisory-store-only-python.md](2027-01-02-advisory-store-only-python.md) — advisory REV-3 (PR #610): Store-only Python users lose the non-guard hooks.
 
 ## Landing process (write policy)
 
