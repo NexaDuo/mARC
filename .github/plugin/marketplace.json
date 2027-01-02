@@ -14,7 +14,7 @@
         "source": "github",
         "repo": "NexaDuo/mARC",
         "path": "harnesses/copilot/marc",
-        "ref": "v27.1.1"
+        "ref": "v27.1.2"
       }
     }
   ]

@@ -8,6 +8,47 @@ date whose `YY.M.D` is already taken.
 
 ## [Unreleased]
 
+## [27.1.2] - 2027-01-02
+
+### Fixed
+- On Windows with Git Bash, the read guard asked for permission on every Bash and
+  Read call when the Microsoft Store shortcut was the first `python3` on PATH,
+  even with a real Python after it. The guard and the other shell hooks now keep
+  searching PATH and take the first acceptable `python3`. The shortcut itself is
+  still refused. When nothing is acceptable, the guard still asks and says what to
+  do (#609).
+- With an inherited `errexit` shell option, the guard asks when Python fails
+  instead of ending without a decision (#609).
+
+### Changed
+- The guard and hooks no longer use a Python inside the current directory, the
+  project directory or their Git checkout. An active in-project `.venv` is skipped
+  in favour of the next Python on PATH, on every system. Without `.git`, only the
+  start directories themselves are refused, and a repository at or above the home
+  directory is not treated as a checkout (#609).
+- If the Store shortcut is the only Python, the hooks that are not guards no
+  longer run it: project configuration reports that it could not load, and token
+  guard and telemetry do not run (#609).
+
+### Known limits
+- Accepted low risks reach further in this release because the search goes on where
+  the guard used to ask. Each depends on a PATH entry, link, script or function the
+  user created, and all are tracked in #611:
+  - On Antigravity, the hooks can use a Python inside the workspace if PATH already
+    points at it. No permission decision is involved.
+  - A hard link or bind mount, outside the checkout, to a Python inside it is
+    accepted. So are a wrapper script that starts it and a Python in another
+    checkout.
+  - A `python3` that is a file link is refused only after the shortcut, or after an
+    empty or relative PATH entry with a `python3`. An exported `python3` shell
+    function, a literal `~/` entry for the shortcut, or a failing Python in the
+    checkout does not turn that refusal on.
+- If an empty or relative PATH entry holds a `python3` and the system Python is a
+  file link, the hooks that are not guards no longer run (#611).
+- The guard's advice about linked Pythons mentions the shortcut even when there is
+  none, and the hook scripts still find their own directory with the `dirname` on
+  PATH (#611).
+
 ## [27.1.1] - 2027-01-01
 
 ### Added
