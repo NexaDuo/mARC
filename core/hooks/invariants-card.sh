@@ -1,7 +1,11 @@
 #!/bin/sh
 # The catalog matcher already limits this hook to compact SessionStart.
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 0
-if python3 -I "$root/scripts/hook_runtime.py" invariants-card 2>/dev/null; then
+# Native form in Git Bash (pwd -W), see scripts/read-guard.sh.
+root=$(CDPATH='' cd -P -- "$(dirname -- "$0")/.." && { pwd -W 2>/dev/null || pwd -P; }) || exit 0
+helper="$root/scripts/find-python.sh"
+marc_python=
+# shellcheck source=/dev/null
+if [ -r "$helper" ] && . "$helper" && marc_find_python && "$marc_python" -I "$root/scripts/hook_runtime.py" invariants-card 2>/dev/null; then
   exit 0
 fi
 refs="$root/skills/tech-lead/references"
