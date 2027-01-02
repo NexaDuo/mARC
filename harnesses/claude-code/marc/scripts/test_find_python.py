@@ -271,11 +271,25 @@ class Selection(Fixture):
         self.assertEqual(self.find(self.alias, link, self.real, cwd=repo), "real")
         innocent = self.symlink(self.root / "innocent", self.alias)
         self.assertIsNone(self.find(innocent, link, cwd=repo))
+        # A shortcut that is a link the system cannot follow, as in Git Bash.
+        dangling = self.dir("dangling/Microsoft/WindowsApps")
+        (dangling / "python3").symlink_to(self.root / "nowhere")
+        self.assertIsNone(self.find(dangling, link, cwd=repo))
+        # An empty or relative entry whose python3 comes first asked before, too.
+        self.python("session")
+        self.python("session/rel")
+        for first in ("", "rel"):
+            with self.subTest(first=first):
+                session = self.root / "session"
+                self.assertIsNone(self.find(first, link, cwd=session,
+                                            env={"CLAUDE_PROJECT_DIR": str(repo)}))
+                self.assertEqual(self.find(first, self.real, cwd=session), "real")
         # As before without a shortcut, or with its directory but no python3 in it.
         system = self.file_link("usr-bin", self.real)
         empty = self.dir("other/Microsoft/WindowsApps")
         self.assertEqual(self.find(system), "real")
         self.assertEqual(self.find(empty, system), "real")
+        self.assertEqual(self.find("", "missing", system), "real")
 
     def test_shortcut_path_is_refused_as_written(self):
         # Resolves to an ordinary directory, so only the check of the written
@@ -446,7 +460,7 @@ class Entrypoints(Fixture):
 
     def test_guard_asks_and_says_what_to_do_with_only_the_shortcut(self):
         reason = self.reason(self.guard(self.alias))
-        for words in ("Install Python", "on PATH outside the project", "Microsoft Store"):
+        for words in ("Install Python", "is a link", "on PATH outside the project", "Microsoft Store"):
             self.assertIn(words, reason)
         self.assertEqual(self.guard(self.alias, mode="").stdout, "")
 

@@ -19,7 +19,7 @@ marc_python=
 # shellcheck source=/dev/null
 . "$dir/find-python.sh"
 marc_find_python ||
-    ask 'mARC read guard found no usable Python. Install Python 3 and put it on PATH outside the project (the Microsoft Store shortcut does not count). Confirm this call meanwhile.'
+    ask 'mARC read guard found no usable Python. Install Python 3 and put it on PATH outside the project (the Microsoft Store shortcut does not count). If that python3 is a link, put its directory before the shortcut. Confirm this call meanwhile.'
 # One attempt only: a started interpreter may already have consumed the input.
 # The || keeps an inherited errexit from ending the script before the decision.
 status=0

@@ -9,7 +9,8 @@
 # equal to or above HOME is never a checkout root, so a repository at or above
 # HOME is not treated as a checkout, even when HOME is inside it.
 # A python3 file that is a link is judged by its own location (#611), except after
-# a shortcut was passed over: there it is refused, because its target is unknown.
+# a shortcut, or a python3 in an empty or relative entry, was passed over: there
+# it is refused, because its target is unknown.
 # Every variable is prefixed marc_fp_ so that callers keep their own.
 
 marc_fp_is_alias() {
@@ -157,7 +158,10 @@ marc_find_python() {
         marc_fp_rest=${marc_fp_rest#*:}
         case $marc_fp_lex in
             /*) ;;
-            *) continue ;;
+            *)
+                marc_fp_file=${marc_fp_lex:-.}/python3
+                if [ -f "$marc_fp_file" ] && [ -x "$marc_fp_file" ]; then marc_fp_passed=1; fi
+                continue ;;
         esac
         marc_fp_file=${marc_fp_lex%/}/python3
         if marc_fp_is_alias "$marc_fp_file"; then

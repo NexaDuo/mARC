@@ -81,6 +81,8 @@ practice).
 - [2027-01-02-advisory-python-file-symlink.md](2027-01-02-advisory-python-file-symlink.md) — advisory SEC-3 (PR #610): a `python3` file symlink is judged by its own location.
 - [2027-01-02-advisory-guard-dirname-from-path.md](2027-01-02-advisory-guard-dirname-from-path.md) — advisory SEC-4 (PR #610): the guard locates itself with `dirname` from PATH.
 - [2027-01-02-advisory-store-only-python.md](2027-01-02-advisory-store-only-python.md) — advisory REV-3 (PR #610): Store-only Python users lose the non-guard hooks.
+- [2027-01-02-advisory-antigravity-workspace-python.md](2027-01-02-advisory-antigravity-workspace-python.md) — advisory SEC-8 (PR #610): Antigravity hooks cannot recognise a Python inside the workspace.
+- [2027-01-02-advisory-hard-linked-python.md](2027-01-02-advisory-hard-linked-python.md) — advisory SEC-9 (PR #610): a hard link to a Python of the checkout is not recognised.
 
 ## Landing process (write policy)
 
